@@ -1,8 +1,10 @@
 # Custom bytecode codec 分步落地计划
 
-日期：2026-11-25。设计依据：[custom-bytecode-codec-hook.md](custom-bytecode-codec-hook.md)。
+起始日期：2026-11-25；更新：2026-11-26。设计依据：[custom-bytecode-codec-hook.md](custom-bytecode-codec-hook.md)。
 
 本轮从仓库 `e436cc3`（1.5.2，QuickJS 2026-06-04）开始。设计文档中的 `>= 1.6.0` 是目标版本，不是当前基线。未签发新版本，提交使用 `git -c commit.gpgsign=false commit --no-gpg-sign`。
+
+当前进度：阶段 1、2 已实现并完成下述本机验证；阶段 3–5 待实施。Windows/Apple 编译与运行仍待对应 CI/平台验收。阶段 2 的确切接口和所有权规则见[原生契约](custom-bytecode-codec-native-contract.md)。
 
 ## 文档检查结论
 
@@ -15,7 +17,7 @@
 - 第三阶段的 toy 编码和自定义 dispatch 要分别证明其覆盖范围；仅解码回标准字节码，不能证明自定义调度及暂停恢复契约成立。
 - 历史审查中的 T1–T7、Apple 源文件转发（S1-3）、跨平台独立测试库（S3-1）和深层对象转换（S3-2）仍是后续治理项。本轮优先实施新设计的构建前置条件；worker 初始化失败传播纳入第 3 步，已有源码同步约束继续保留。
 
-## 1. 构建与符号边界（本轮实施）
+## 1. 构建与符号边界（已实现）
 
 改动：
 
@@ -34,7 +36,7 @@
 - 现有 Linux Debug/Release 构建及测试通过；ELF 无 `JS_*` / `__JS_*` 导出，`ffi.h` 全部 FFI 符号保留。
 - Android 本机构建和 ELF 检查；Apple/Windows 编译结果由对应 CI 验收。本机无法执行的平台必须明确记为待验收。
 
-## 2. 原生 hook 契约与 FFI
+## 2. 原生 hook 契约与 FFI（已实现）
 
 先确定编译期接口：头文件包含点、前置声明、C 链接桥接函数签名、flags 所有权、模块注册返回值和异常契约。
 
@@ -60,7 +62,7 @@
 
 前四步及对应 CI 通过后，更新 Wiki bytecode/security 页面、CHANGELOG、版本与 Podspec；执行 Wiki dry-run、元数据/源码同步检查和发布预检查。发布版本标签和上传包作为独立发布操作处理，不把当前构建基础工作视为完成整个 codec 功能。
 
-## 本轮验证记录
+## 阶段 1 验证记录（2026-11-25）
 
 第一阶段代码已落地，Windows/Apple 平台编译待 CI 验收；第二至第五阶段尚未实施。
 
@@ -82,3 +84,38 @@
 本机环境：Linux x64，Flutter 3.44.1 / Dart 3.12.1。首次 Android `flutter build apk --debug` 使用 Android Studio 的 JDK 25.0.3，在 Gradle 阶段报错；改为单命令 `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./gradlew assembleDebug` 验证，不改变全局配置。
 
 CI 新增独立构建检查、Linux/Android ELF 检查和 Android job，并为 Windows、Apple SPM、CocoaPods、Android 增加默认/配置头文件构建矩阵；Android CI 固定 JDK 17。CocoaPods 沿用非阻塞策略。配置模式使用仅供构建验证的头文件，不代表运行期 codec 已实现。当前没有执行 Android 设备运行测试、推送、执行远程 CI、创建版本标签或发布；本轮基准随套件运行，不构成前后对照的性能结论。
+
+## 阶段 2 实现与验证（2026-11-26）
+
+基线 `1ff078e`。本轮完成原生部分，Dart/Isolate API 留在阶段 3。
+
+- 为宿主定义 static read/call/free 三个 hook，核心提供私有隐藏的 C 链接注册桥接；`JS_CallInternal` 的普通/恢复入口分别分派，主体调度保持上游实现。
+- 字段置于 debug 之前，沿用编译/反序列化的清零路径；free hook 先于上游指令 atom 扫描执行。
+- 新增 `jsHasCustomCodec`、`jsRegisterCustomModule`、`jsNewRuntimeEx`、`jsSecureZero`；旧构造 ABI 保留，新增构造处理分配失败。未启用时注册返回明确 TypeError；启用时拒绝空输入、非模块及无异常的失败返回，resolve 和注册全程应用 timeout。
+- 可选擦除表处理对齐、长度/记账溢出、内存上限和 realloc 失败语义；free 和 realloc 在系统释放前擦除。owned ArrayBuffer/TypedArray 对正常释放、封装失败、transfer、销毁分别保持擦除所有权。QuickJS arena 内部尚未归还的小块不保证即时覆盖，外部副本也不在此保证内。
+- `build_codec_header.h` 升级为 hook 契约夹具，源码容器编译后标记函数并委托标准解释器。它验证入口契约，**没有实现自定义 opcode 或 dispatch**。独立脚本接入两个原生可执行测试；导出检查同时拒绝泄漏私有 codec 桥接符号。
+
+| 检查 | 结果 |
+| --- | --- |
+| 独立 GCC 构建矩阵 | 4 组默认/启用、Debug/Release 均通过；每组执行模块 hook 和擦除 allocator 测试，Debug 启用 DUMP_LEAKS |
+| Clang Debug / AddressSanitizer | 两个原生测试均通过；包括恢复偏移、剥离调试信息、闭包/递归、混合 ESM、finally、unhandled rejection、注册超时及失败清理 |
+| 擦除观察与失败注入 | 在真实 free 之前检查字节；覆盖 realloc 扩缩容/归零/溢出/分配失败、运行时初始化失败、memoryLimit、owned-buffer 封装失败和转移；不读取已释放内存 |
+| 默认 Flutter 全量套件 | 243 通过、1 默认跳过；30 秒压力 89,912 次操作、0 错误 |
+| 启用 hook 的 Flutter 全量套件 | 通过 `FLUTTER_QJS_NEXT_LIBRARY` 加载启用夹具的 Clang 库；243 通过、1 默认跳过；30 秒压力 100,696 次操作、0 错误 |
+| Linux Debug/Release 构建 | 均通过；默认两种产物和启用库的 96 个 FFI 导出完整，无 engine/codec bridge 符号泄漏 |
+| Android 默认/启用 AAR | JDK 17 的 `:flutter_qjs_next:assembleDebug` 均通过；两种 AAR 的 4 个 ABI 均保留 96 个 FFI 导出且无 engine/codec bridge 泄漏；未执行设备运行 |
+| `flutter analyze` | 仓库与 example 均通过 |
+| 原生副本与包元数据 | 检查通过；Apple 副本由 sync-native 生成 |
+| 前后基准 | 修改前/后各独立执行默认 8 轮，均通过；下表列出热路径均值和标准差，变化在本轮波动范围内 |
+
+基准单位为 µs/op（均值 ± σ，Debug）。这是一组本机前后抽样，不证明所有平台或所有负载都没有性能变化。
+
+| 热路径 | 修改前 | 修改后 |
+| --- | --- | --- |
+| evaluate tiny，auto jobs on | 4.9 ± 1.6 | 4.8 ± 1.6 |
+| evaluate tiny，auto jobs off | 4.6 ± 1.5 | 4.4 ± 1.4 |
+| invoke host `(a,b)=>a+b` | 1.3 ± 1.0 | 1.1 ± 0.9 |
+
+原生测试还确认：极低内存上限下，QuickJS 可能来不及分配 OOM Error 而抛出 null，这是上游异常回退语义，测试同时接受明确 OOM Error 与该哨兵。
+
+本轮原始日志和保留的测试构建位于 `/tmp/flutter-qjs-codec-phase2/`（本机临时验证产物，不随包发布）。本轮没有远程 CI、Windows/Apple 实机测试、版本发布或下游应用集成。下一阶段接入 Dart ABI 检查、可选构造参数与 NULL 创建失败处理、scratch finally 擦除、模块注册及 Isolate 初始化错误传播。

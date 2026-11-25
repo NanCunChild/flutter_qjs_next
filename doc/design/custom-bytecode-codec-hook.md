@@ -1,10 +1,11 @@
 # Design & Implementation Plan: Compile-Time Custom Bytecode Codec Hook
 
-- **Status:** Build plumbing implemented; runtime hooks and codec contract proposed (platform CI validation pending)
+- **Status:** Build plumbing, native hooks, FFI and scrubbing allocator implemented; Dart/Isolate and custom-dispatch codec matrix pending (platform CI validation pending)
 - **Target baseline:** Embedded QuickJS `2026-06-04` (`flutter_qjs_next` >= `1.6.0`)
 - **Scope:** Generic compile-time extensibility hooks, FFI/Isolate module registration plumbing, symbol visibility hardening, and standalone CI stability verification.
 
 Implementation sequencing, specification clarifications, and validation status are tracked in [custom-bytecode-codec-implementation.md](custom-bytecode-codec-implementation.md).
+The implemented native header and ownership contract is specified in [custom-bytecode-codec-native-contract.md](custom-bytecode-codec-native-contract.md).
 
 > **Note:** This document lives under `doc/design/` (outside `doc/wiki/`) so `scripts/sync-wiki.sh` does not publish unreleased API documentation to the public GitHub Wiki before implementation and testing are complete.
 
@@ -18,7 +19,7 @@ Some embedders need custom binary module containers, custom bytecode encodings, 
 
 Following the `SQLITE_HAS_CODEC` pattern from SQLite:
 - **`flutter_qjs_next` provides only the mechanism:** optional compile-time `#ifdef` hooks, build-system header forwarding across all 5 platforms, a clean FFI/Dart registration entry point, optional zeroing allocator hooks, and strict native symbol hiding.
-- **Default builds remain 100% unchanged:** when `FLUTTER_QJS_CUSTOM_CODEC_HEADER` is not set, generated machine code, binary size, and runtime performance are identical to upstream QuickJS.
+- **Default interpreter paths remain upstream:** without `FLUTTER_QJS_CUSTOM_CODEC_HEADER`, custom bytecode fields and dispatch branches are preprocessed out. Symbol hiding and new FFI entry points change the linked binary; performance is verified separately.
 - **Downstream hosts supply the policy:** an embedder may point `FLUTTER_QJS_CUSTOM_CODEC_HEADER` at a host-generated C header during native compilation.
 
 ---
@@ -32,6 +33,7 @@ Following the `SQLITE_HAS_CODEC` pattern from SQLite:
    - `android/build.gradle`: forward Gradle property `flutterQjsCustomCodecHeader` (falling back to `System.getenv("FLUTTER_QJS_CUSTOM_CODEC_HEADER")`) into `externalNativeBuild.cmake.arguments`.
    - `linux/CMakeLists.txt` & `windows/CMakeLists.txt`: inherit `FLUTTER_QJS_CUSTOM_CODEC_HEADER` via `quickjs.cmake`.
    - `ios/flutter_qjs_next.podspec` & `macos/flutter_qjs_next.podspec`: inspect `ENV['FLUTTER_QJS_CUSTOM_CODEC_HEADER']` and append `QJS_CUSTOM_CODEC_HEADER` to `pod_target_xcconfig['GCC_PREPROCESSOR_DEFINITIONS']`.
+   - Apple `Package.swift` manifests (the primary path): validate the same environment setting and append the definition to both C and C++ settings.
 
 2. **Preventing internal `JS_*` symbol leakage:**
    - Add `-fvisibility=hidden` (GCC/Clang) to the `quickjs` static library target in `cxx/quickjs.cmake` so internal QuickJS functions are hidden even before linking.
@@ -39,40 +41,42 @@ Following the `SQLITE_HAS_CODEC` pattern from SQLite:
 
 ### 2.2 Surgical Hooks in `cxx/quickjs/quickjs.c`
 
-To avoid merge conflicts on future QuickJS upgrades, `quickjs.c` must not rewrite the ~2,200-line `JS_CallInternal` body. Only four minimal `#ifdef QJS_CUSTOM_CODEC_HEADER` touchpoints are introduced:
+To avoid merge conflicts on future QuickJS upgrades, `quickjs.c` must not rewrite the `JS_CallInternal` interpreter body. The extension consists of the following small hook groups (including forward declarations and a separate async/generator resume site):
 
 1. **`JSFunctionBytecode` extension slot & cleanup:**
    ```c
    typedef struct JSFunctionBytecode {
        JSGCObjectHeader header; /* must come first */
-       /* ... existing upstream fields ... */
+       /* ... existing non-debug upstream fields ... */
    #ifdef QJS_CUSTOM_CODEC_HEADER
        uint8_t custom_flags;
        void *custom_opaque;
    #endif
+       struct { /* ... upstream debug fields ... */ } debug;
    } JSFunctionBytecode;
    ```
-   In `free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)`, invoke `qjs_custom_free_bytecode(rt, b)` when `b->custom_flags != 0` before freeing `b`.
+   The fields must precede `debug`, because stripped functions allocate only up to that offset. In `free_function_bytecode`, invoke `qjs_custom_free_bytecode(rt, b)` when flags are nonzero, before the upstream instruction atom scan or other field cleanup. The host restores a standard buffer or detaches it after handling its atoms.
 
-2. **3-line fast-path delegation at the top of `JS_CallInternal`:**
+2. **Conditional delegation after obtaining bytecode in `JS_CallInternal`:**
    ```c
    #ifdef QJS_CUSTOM_CODEC_HEADER
        if (js_unlikely(b->custom_flags != 0)) {
-           return qjs_custom_call_internal(caller_ctx, func_obj, this_val,
+           return qjs_custom_call_internal(caller_ctx, func_obj, this_obj,
                                            new_target, argc, argv, flags);
        }
    #endif
    ```
    - Standard JS modules and Web APIs have `custom_flags == 0` and run on the untouched upstream `dispatch_table`.
-   - Generator / `async` resumptions (`async_func_resume` -> `JS_CallInternal`) automatically re-enter `qjs_custom_call_internal` with the saved bytecode offset in `JSAsyncFunctionState`.
+   - Generator / `async` resumptions use a second delegation site before mutating the saved frame. In this path `func_obj` carries `JSAsyncFunctionState *`, rather than an ordinary function object; the host must honor its saved offset, stack, and completion protocol.
    - `try / catch / finally` unwinding uses `JS_TAG_CATCH_OFFSET` values on the runtime operand stack `sp` rather than scanning `byte_code_buf`.
 
 3. **Optional zeroing allocator mode (`JS_NewRuntime2`):**
-   - Allow `jsNewRuntime` (or an extended `jsNewRuntimeEx` FFI entry) to opt into a scrubbing `JSMallocFunctions` table that zeroes freed blocks (`explicit_bzero` on Linux/Android, `memset_s` on Apple, `SecureZeroMemory` on Windows) before releasing memory to the system allocator, including owned `ArrayBuffer` backing stores.
+   - `jsNewRuntimeEx` selects a scrubbing `JSMallocFunctions` table. `jsSecureZero` uses volatile stores plus a compiler fence, with no new libc dependency on Android API 21. Realloc allocates/copies/wipes/frees; failures preserve the old block. Owned ArrayBuffers get a separate scrubbing finalizer, also on wrapper failure.
+   - QuickJS's small-object arena is wiped when the backing block is returned to the system, not on each individual small-object free. The precise scope and excluded copies are documented in the native contract.
    - Off by default so high-throughput `JsEnginePool` workloads pay zero scrubbing cost unless requested.
 
 4. **Single tail `#include` in `cxx/quickjs/quickjs.c`:**
-   - Include `QJS_CUSTOM_CODEC_HEADER` at the end of `quickjs.c` (with `extern "C"` linkage exports only for the internal bridge functions consumed by `cxx/ffi.cpp`).
+   - Include `QJS_CUSTOM_CODEC_HEADER` at the end of `quickjs.c`. The host supplies static read/call/free hooks; the core provides a private, hidden C-linkage bridge for `cxx/ffi.cpp` to check the returned module, resolve its graph, and release the extra reference.
    - Because it is compiled as part of `quickjs.c`'s translation unit, the custom header can call internal static helpers (`js_closure`, `JS_GetPropertyInternal`, `js_poll_interrupts`, `__JS_NewAtomInit`, etc.) without exposing them outside the object file, and can provide both Clang/GCC computed-goto (`#if !defined(_MSC_VER)`) and MSVC `switch` dispatch paths.
 
 ### 2.3 FFI & Dart Runtime Surface
@@ -111,6 +115,8 @@ All phases below must pass inside `flutter_qjs_next` **before** any downstream a
 
 ### Phase 3: Reference Toy Codec Test Harness (Public, Vendor-Neutral)
 To test every hook contract thoroughly in public CI without embedding any proprietary codec, add a minimal test-only fixture header under `example/test/fixtures/toy_xor_codec.h` (e.g., magic header check + deterministic byte-XOR + 16-bit inverted opcode table supporting both GCC/Clang computed-goto and MSVC `switch`).
+
+The implemented `build_codec_header.h` is an earlier native contract fixture: it marks functions compiled from a source container and delegates to the upstream interpreter. It does not implement this phase's custom opcodes or prove a custom dispatch loop.
 
 - **Test matrix required to pass under `-DDUMP_LEAKS` (Debug) and Release:**
   1. **Language semantics:** closures, recursion, `TypedArray` views, `BigInt`, object/Map operations, and tail calls.

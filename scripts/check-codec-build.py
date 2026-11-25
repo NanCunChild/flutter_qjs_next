@@ -26,6 +26,17 @@ set_target_properties(codec_probe PROPERTIES CXX_VISIBILITY_PRESET hidden)
 target_compile_definitions(codec_probe PRIVATE EXPECT_CODEC=${EXPECT_CODEC})
 target_link_libraries(codec_probe PRIVATE quickjs)
 set_property(TARGET codec_probe APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--exclude-libs,ALL")
+add_executable(codec_contract "${QJS_ROOT}/example/test/native/codec_contract_test.cpp")
+target_include_directories(codec_contract PRIVATE "${QJS_ROOT}/cxx")
+target_compile_definitions(codec_contract PRIVATE EXPECT_CODEC=${EXPECT_CODEC})
+target_link_libraries(codec_contract PRIVATE codec_probe)
+add_executable(scrubbing_allocator "${QJS_ROOT}/example/test/native/scrubbing_allocator_test.cpp")
+target_link_libraries(scrubbing_allocator PRIVATE quickjs)
+set_property(TARGET scrubbing_allocator APPEND_STRING PROPERTY LINK_FLAGS
+    " -Wl,--wrap=free,--wrap=malloc,--wrap=JS_NewArrayBuffer,--wrap=JS_NewTypedArray")
+enable_testing()
+add_test(NAME codec_contract COMMAND codec_contract)
+add_test(NAME scrubbing_allocator COMMAND scrubbing_allocator)
 """
 
 # Compile in both C and C++: the bridge must inherit the exact same macro as
@@ -113,9 +124,13 @@ def main():
         (source / "probe.cpp").write_text(PROBE)
         header = source / "headers with spaces" / "codec probe.h"
         header.parent.mkdir()
-        header.write_text("#define CODEC_BUILD_PROBE 1\n")
+        fixture = ROOT / "example/test/fixtures/build_codec_header.h"
+        implementation = ("#ifdef QJS_CUSTOM_CODEC_IMPLEMENTATION\n"
+                          f'#include "{fixture}"\n'
+                          "#endif\n")
+        header.write_text("#define CODEC_BUILD_PROBE 1\n" + implementation)
         alternate = source / "alternate.h"
-        alternate.write_text("#define CODEC_BUILD_PROBE 2\n")
+        alternate.write_text("#define CODEC_BUILD_PROBE 2\n" + implementation)
         env_header = {**env, "FLUTTER_QJS_CUSTOM_CODEC_HEADER": str(header)}
 
         cases = [
@@ -136,6 +151,8 @@ def main():
             library = build / "libcodec_probe.so"
             SYMBOLS.check_symbols(library)
             runtime_smoke(library)
+            run(["ctest", "--test-dir", str(build), "--output-on-failure", "--timeout", "15"], case_env)
+            print("  Module hook contract and scrubbing allocator checks passed", flush=True)
 
         # Exercise relative CMake paths, which resolve against CMAKE_SOURCE_DIR.
         run(["cmake", "-S", str(source), "-B", str(work / "relative"), "-G", "Ninja",

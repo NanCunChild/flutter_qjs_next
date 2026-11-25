@@ -29,6 +29,14 @@ extern "C" {
 
   DLLEXPORT JSRuntime *jsNewRuntime(JSChannel channel, int64_t timeout);
 
+  /* Preserves jsNewRuntime's ABI. Nonzero scrub_memory_on_free selects the
+     scrubbing backing allocator and scrubbing owned-buffer finalizers. */
+  DLLEXPORT JSRuntime *jsNewRuntimeEx(JSChannel channel, int64_t timeout,
+                                      int32_t scrub_memory_on_free);
+
+  /* Wipe len bytes with non-elidable writes; NULL is a no-op. */
+  DLLEXPORT void jsSecureZero(void *ptr, size_t len);
+
   DLLEXPORT uint32_t jsNewClass(JSContext *ctx, const char *name);
 
   DLLEXPORT void *jsGetObjectOpaque(JSValue *obj, uint32_t classid);
@@ -216,6 +224,14 @@ extern "C" {
      registered). Returns 0, or -1 with a pending exception. */
   DLLEXPORT int32_t jsReadModuleBytecode(JSContext *ctx, size_t length, uint8_t *buf,
                                          int32_t resolve);
+
+  DLLEXPORT int32_t jsHasCustomCodec(void);
+
+  /* Borrows buf for this call only. Returns 0, or -1 with a pending exception.
+     Registration does not evaluate the module. flags belongs to the codec. */
+  DLLEXPORT int32_t jsRegisterCustomModule(JSContext *ctx, const uint8_t *buf,
+                                           size_t len, int32_t flags,
+                                           int32_t resolve);
 
   DLLEXPORT JSValue *EvaluateBytecode(JSContext *ctx, size_t length, uint8_t *buf);
 

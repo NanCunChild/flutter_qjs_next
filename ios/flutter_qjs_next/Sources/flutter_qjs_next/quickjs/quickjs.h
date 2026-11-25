@@ -1017,6 +1017,16 @@ JSValue JS_EvalFunction(JSContext *ctx, JSValue fun_obj);
    returns a module. */
 int JS_ResolveModule(JSContext *ctx, JSValueConst obj);
 
+#ifdef QJS_CUSTOM_CODEC_HEADER
+/* Private bridge for flutter_qjs_next, hidden by the native build. The host
+   implements qjs_custom_read_module inside quickjs.c, not this entry point. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
+int qjs_custom_register_module(JSContext *ctx, const uint8_t *buf, size_t len,
+                               int32_t flags, int32_t resolve);
+#endif
+
 /* only exported for os.Worker() */
 JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels);
 /* only exported for os.Worker() */

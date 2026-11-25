@@ -21,15 +21,15 @@ def check_symbols(library: Path, nm: str = "nm") -> None:
     )
     exported = {line.split()[0].split("@")[0] for line in output.splitlines() if line.strip()}
     missing = required - exported
-    leaked = {name for name in exported if name.startswith("JS_") or name.startswith("__JS_")}
+    leaked = {name for name in exported if name.startswith(("JS_", "__JS_", "qjs_custom_"))}
     if missing or leaked:
         problems = []
         if missing:
             problems.append("missing FFI exports: " + ", ".join(sorted(missing)))
         if leaked:
-            problems.append("exported QuickJS internals: " + ", ".join(sorted(leaked)))
+            problems.append("exported engine internals: " + ", ".join(sorted(leaked)))
         raise RuntimeError(f"{library}: " + "; ".join(problems))
-    print(f"{library}: {len(required)} FFI exports intact; no JS_* / __JS_* exports", flush=True)
+    print(f"{library}: {len(required)} FFI exports intact; no engine / codec bridge exports", flush=True)
 
 
 if __name__ == "__main__":

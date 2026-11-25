@@ -8,8 +8,10 @@
 #include "ffi.h"
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <functional>
 #include <future>
+#include <new>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -107,11 +109,98 @@ extern "C"
     return new JSValue(JS_NULL);
   }
 
+  DLLEXPORT void jsSecureZero(void *ptr, size_t len)
+  {
+    if (!ptr)
+      return;
+    /* Volatile stores work on every supported compiler and Android API 21,
+       without a dependency on newer libc explicit_bzero implementations. */
+    volatile uint8_t *bytes = static_cast<volatile uint8_t *>(ptr);
+    while (len-- != 0)
+      *bytes++ = 0;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+  }
+
+  union ScrubAllocationHeader {
+    size_t size;
+    std::max_align_t alignment;
+  };
+
+  static void *js_scrub_malloc(JSMallocState *s, size_t size)
+  {
+    if (size == 0 || size > SIZE_MAX - sizeof(ScrubAllocationHeader))
+      return nullptr;
+    size_t total = size + sizeof(ScrubAllocationHeader);
+    if (s->malloc_size > s->malloc_limit || total > s->malloc_limit - s->malloc_size)
+      return nullptr;
+    auto *header = static_cast<ScrubAllocationHeader *>(malloc(total));
+    if (!header)
+      return nullptr;
+    header->size = size;
+    s->malloc_count++;
+    s->malloc_size += total;
+    return header + 1;
+  }
+
+  static size_t js_scrub_malloc_usable_size(const void *ptr)
+  {
+    return ptr ? (static_cast<const ScrubAllocationHeader *>(ptr) - 1)->size : 0;
+  }
+
+  static void js_scrub_free(JSMallocState *s, void *ptr)
+  {
+    if (!ptr)
+      return;
+    auto *header = static_cast<ScrubAllocationHeader *>(ptr) - 1;
+    size_t total = header->size + sizeof(*header);
+    s->malloc_count--;
+    s->malloc_size -= total;
+    jsSecureZero(header, total);
+    free(header);
+  }
+
+  static void *js_scrub_realloc(JSMallocState *s, void *ptr, size_t size)
+  {
+    if (!ptr)
+      return js_scrub_malloc(s, size);
+    if (size == 0) {
+      js_scrub_free(s, ptr);
+      return nullptr;
+    }
+    if (size > SIZE_MAX - sizeof(ScrubAllocationHeader))
+      return nullptr;
+    auto *old_header = static_cast<ScrubAllocationHeader *>(ptr) - 1;
+    size_t old_size = old_header->size;
+    size_t remaining = s->malloc_size - old_size - sizeof(*old_header);
+    size_t total = size + sizeof(*old_header);
+    if (remaining > s->malloc_limit || total > s->malloc_limit - remaining)
+      return nullptr;
+    /* libc realloc may release or shrink the old block before it can be
+       wiped. Allocate/copy/wipe/free instead, preserving ptr on failure. */
+    auto *header = static_cast<ScrubAllocationHeader *>(malloc(total));
+    if (!header)
+      return nullptr;
+    header->size = size;
+    memcpy(header + 1, ptr, size < old_size ? size : old_size);
+    s->malloc_size = remaining + total;
+    jsSecureZero(old_header, old_size + sizeof(*old_header));
+    free(old_header);
+    return header + 1;
+  }
+
+  static const JSMallocFunctions scrub_malloc_funcs = {
+    js_scrub_malloc,
+    js_scrub_free,
+    js_scrub_realloc,
+    js_scrub_malloc_usable_size,
+  };
+
   struct RuntimeOpaque {
       JSChannel * channel;
       int64_t timeout; /* ms, 0 = off */
       int64_t start_ms; /* monotonic ms when outermost call began; 0 = inactive */
       int call_depth; /* nested js_begin_call / end */
+      bool scrub_memory_on_free;
   };
 
   JSModuleDef *js_module_loader(
@@ -180,8 +269,22 @@ extern "C"
 
   DLLEXPORT JSRuntime *jsNewRuntime(JSChannel channel, int64_t timeout)
   {
-    JSRuntime *rt = JS_NewRuntime();
-    RuntimeOpaque *opaque = new RuntimeOpaque({channel, timeout, 0, 0});
+    return jsNewRuntimeEx(channel, timeout, 0);
+  }
+
+  DLLEXPORT JSRuntime *jsNewRuntimeEx(JSChannel channel, int64_t timeout,
+                                      int32_t scrub_memory_on_free)
+  {
+    JSRuntime *rt = scrub_memory_on_free ? JS_NewRuntime2(&scrub_malloc_funcs, nullptr)
+                                        : JS_NewRuntime();
+    if (!rt)
+      return nullptr;
+    auto *opaque = new (std::nothrow) RuntimeOpaque({channel, timeout, 0, 0,
+                                                    scrub_memory_on_free != 0});
+    if (!opaque) {
+      JS_FreeRuntime(rt);
+      return nullptr;
+    }
     JS_SetRuntimeOpaque(rt, opaque);
     JS_SetHostPromiseRejectionTracker(rt, js_promise_rejection_tracker, opaque);
     JS_SetModuleLoaderFunc(rt, nullptr, js_module_loader, opaque);
@@ -458,12 +561,30 @@ extern "C"
     free(ptr);
   }
 
+  static void js_free_scrubbed_owned_buffer(JSRuntime *rt, void *opaque, void *ptr)
+  {
+    jsSecureZero(ptr, reinterpret_cast<uintptr_t>(opaque));
+    js_free_owned_buffer(rt, nullptr, ptr);
+  }
+
+  static JSValue js_new_owned_array_buffer(JSContext *ctx, uint8_t *buf, size_t len)
+  {
+    auto *runtime = static_cast<RuntimeOpaque *>(JS_GetRuntimeOpaque(JS_GetRuntime(ctx)));
+    bool scrub = runtime && runtime->scrub_memory_on_free;
+    JSFreeArrayBufferDataFunc *free_func = scrub ? js_free_scrubbed_owned_buffer
+                                                : js_free_owned_buffer;
+    /* Capture the original allocation length, including across transfer() and
+       runtime teardown (where RuntimeOpaque has already been released). */
+    void *opaque = scrub ? reinterpret_cast<void *>(static_cast<uintptr_t>(len)) : nullptr;
+    JSValue ret = JS_NewArrayBuffer(ctx, buf, len, free_func, opaque, 0);
+    if (JS_IsException(ret))
+      free_func(JS_GetRuntime(ctx), opaque, buf);
+    return ret;
+  }
+
   DLLEXPORT JSValue *jsNewArrayBufferOwned(JSContext *ctx, uint8_t *buf, size_t len)
   {
-    JSValue ret = JS_NewArrayBuffer(ctx, buf, len, js_free_owned_buffer, NULL, 0);
-    if (JS_IsException(ret))
-      free(buf);
-    return new JSValue(ret);
+    return new JSValue(js_new_owned_array_buffer(ctx, buf, len));
   }
 
   DLLEXPORT JSValue *jsNewArray(JSContext *ctx)
@@ -561,12 +682,9 @@ extern "C"
   DLLEXPORT JSValue *jsNewTypedArrayOwned(JSContext *ctx, uint8_t *buf, size_t len, int32_t type)
   {
     bridge_owned_typed_array_calls.fetch_add(1);
-    JSValue arrayBuffer = JS_NewArrayBuffer(ctx, buf, len, js_free_owned_buffer, NULL, 0);
+    JSValue arrayBuffer = js_new_owned_array_buffer(ctx, buf, len);
     if (JS_IsException(arrayBuffer))
-    {
-      free(buf);
       return new JSValue(arrayBuffer);
-    }
     JSValueConst argv[3] = {arrayBuffer, JS_UNDEFINED, JS_UNDEFINED};
     JSValue ta = JS_NewTypedArray(ctx, 3, argv, (JSTypedArrayEnum)type);
     JS_FreeValue(ctx, arrayBuffer);
@@ -835,6 +953,30 @@ extern "C"
     if (resolve && JS_ResolveModule(ctx, obj) < 0)
       ret = -1;
     JS_FreeValue(ctx, obj);
+    js_end_call(rt);
+    return ret;
+  }
+
+  DLLEXPORT int32_t jsHasCustomCodec(void)
+  {
+#ifdef QJS_CUSTOM_CODEC_HEADER
+    return 1;
+#else
+    return 0;
+#endif
+  }
+
+  DLLEXPORT int32_t jsRegisterCustomModule(JSContext *ctx, const uint8_t *buf,
+                                           size_t len, int32_t flags, int32_t resolve)
+  {
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    js_begin_call(rt);
+#ifdef QJS_CUSTOM_CODEC_HEADER
+    int32_t ret = qjs_custom_register_module(ctx, buf, len, flags, resolve);
+#else
+    JS_ThrowTypeError(ctx, "custom bytecode codec is not enabled in this build");
+    int32_t ret = -1;
+#endif
     js_end_call(rt);
     return ret;
   }

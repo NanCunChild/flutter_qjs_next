@@ -734,6 +734,11 @@ typedef struct JSFunctionBytecode {
     JSValue *cpool; /* constant pool (self pointer) */
     int cpool_count;
     int closure_var_count;
+#ifdef QJS_CUSTOM_CODEC_HEADER
+    /* Keep extension state before debug: stripped functions stop there. */
+    uint8_t custom_flags;
+    void *custom_opaque;
+#endif
     struct {
         /* debug info, move to separate structure to save memory? */
         JSAtom filename;
@@ -1178,6 +1183,15 @@ static JSValue js_call_bound_function(JSContext *ctx, JSValueConst func_obj,
 static JSValue JS_CallInternal(JSContext *ctx, JSValueConst func_obj,
                                JSValueConst this_obj, JSValueConst new_target,
                                int argc, JSValue *argv, int flags);
+#ifdef QJS_CUSTOM_CODEC_HEADER
+/* Defined by the host header at the end of this translation unit. */
+static JSValue qjs_custom_call_internal(JSContext *ctx, JSValueConst func_obj,
+                                      JSValueConst this_obj, JSValueConst new_target,
+                                      int argc, JSValue *argv, int flags);
+static void qjs_custom_free_bytecode(JSRuntime *rt, JSFunctionBytecode *b);
+static JSValue qjs_custom_read_module(JSContext *ctx, const uint8_t *buf,
+                                    size_t len, int32_t flags);
+#endif
 static JSValue JS_CallConstructorInternal(JSContext *ctx,
                                           JSValueConst func_obj,
                                           JSValueConst new_target,
@@ -17815,6 +17829,12 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             sf = &s->frame;
             p = JS_VALUE_GET_OBJ(sf->cur_func);
             b = p->u.func.function_bytecode;
+#ifdef QJS_CUSTOM_CODEC_HEADER
+            /* The host receives the saved frame before cur_sp is cleared. */
+            if (unlikely(b->custom_flags != 0))
+                return qjs_custom_call_internal(caller_ctx, func_obj, this_obj,
+                                                new_target, argc, argv, flags);
+#endif
             ctx = b->realm;
             var_refs = p->u.func.var_refs;
             local_buf = arg_buf = sf->arg_buf;
@@ -17845,6 +17865,12 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                          (JSValueConst *)argv, flags);
     }
     b = p->u.func.function_bytecode;
+
+#ifdef QJS_CUSTOM_CODEC_HEADER
+    if (unlikely(b->custom_flags != 0))
+        return qjs_custom_call_internal(caller_ctx, func_obj, this_obj,
+                                        new_target, argc, argv, flags);
+#endif
 
     if (unlikely(argc < b->arg_count || (flags & JS_CALL_FLAG_COPY_ARGV))) {
         arg_allocated_size = b->arg_count;
@@ -36304,6 +36330,12 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
 static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
 {
     int i;
+
+#ifdef QJS_CUSTOM_CODEC_HEADER
+    /* Restore or detach any nonstandard instruction buffer before atom scan. */
+    if (b->custom_flags != 0)
+        qjs_custom_free_bytecode(rt, b);
+#endif
 
 #if 0
     {
@@ -61485,3 +61517,38 @@ static int js_proxy_isMap(JSContext *ctx, JSValueConst obj)
     return JS_IsMap(ctx, s->target);
 }
 
+
+#ifdef QJS_CUSTOM_CODEC_HEADER
+/* Hosts may share constants with a build probe, while keeping implementation
+   definitions exclusive to this translation unit. */
+#define QJS_CUSTOM_CODEC_IMPLEMENTATION 1
+#include QJS_CUSTOM_CODEC_HEADER
+#undef QJS_CUSTOM_CODEC_IMPLEMENTATION
+
+int qjs_custom_register_module(JSContext *ctx, const uint8_t *buf, size_t len,
+                               int32_t flags, int32_t resolve)
+{
+    JSValue obj;
+    int ret = 0;
+
+    if (!buf || len == 0) {
+        JS_ThrowTypeError(ctx, "custom module buffer is empty or null");
+        return -1;
+    }
+    obj = qjs_custom_read_module(ctx, buf, len, flags);
+    if (JS_IsException(obj)) {
+        if (!JS_HasException(ctx))
+            JS_ThrowInternalError(ctx, "custom codec failed without an exception");
+        return -1;
+    }
+    if (JS_VALUE_GET_TAG(obj) != JS_TAG_MODULE) {
+        JS_FreeValue(ctx, obj);
+        JS_ThrowTypeError(ctx, "custom bytecode is not a module");
+        return -1;
+    }
+    if (resolve && JS_ResolveModule(ctx, obj) < 0)
+        ret = -1;
+    JS_FreeValue(ctx, obj);
+    return ret;
+}
+#endif
