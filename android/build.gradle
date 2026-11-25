@@ -10,6 +10,13 @@ allprojects {
 
 apply plugin: 'com.android.library'
 
+// Resolve relative Gradle paths against the plugin project, before CMake runs
+// in its generated build directory. An explicit empty property disables it.
+def customCodecHeader = project.findProperty('flutterQjsCustomCodecHeader')
+if (customCodecHeader == null) {
+    customCodecHeader = System.getenv('FLUTTER_QJS_CUSTOM_CODEC_HEADER')
+}
+
 android {
     if (project.android.hasProperty("namespace")) {
         namespace = 'io.github.nancunchild.flutter_qjs_next'
@@ -31,6 +38,11 @@ android {
 
     defaultConfig {
         minSdk = 21
+        externalNativeBuild {
+            cmake {
+                arguments "-DFLUTTER_QJS_CUSTOM_CODEC_HEADER=${customCodecHeader ? project.file(customCodecHeader).absolutePath : ''}"
+            }
+        }
     }
 
     dependencies {

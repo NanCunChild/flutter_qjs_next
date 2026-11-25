@@ -20,6 +20,8 @@ jobs:
         run: sh scripts/check-native-sync.sh
       - name: Podspec versions match pubspec.yaml
         run: sh scripts/check-package-metadata.sh
+      - name: Codec build configuration and FFI symbol boundary
+        run: python3 scripts/check-codec-build.py
 
   linux:
     runs-on: ubuntu-latest
@@ -41,9 +43,16 @@ jobs:
       - name: Test
         working-directory: example
         run: flutter test
+      - name: Native FFI exports and hidden QuickJS symbols
+        run: python3 scripts/check-native-symbols.py example/build/linux/x64/debug/bundle/lib/libflutter_qjs_next_plugin.so
 
   windows:
     runs-on: windows-latest
+    strategy:
+      matrix:
+        codec: [default, configured]
+    env:
+      FLUTTER_QJS_CUSTOM_CODEC_HEADER: ${{ matrix.codec == 'configured' && format('{0}/example/test/fixtures/build_codec_header.h', github.workspace) || '' }}
     steps:
       - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
@@ -55,6 +64,11 @@ jobs:
 
   apple-spm:
     runs-on: macos-latest
+    strategy:
+      matrix:
+        codec: [default, configured]
+    env:
+      FLUTTER_QJS_CUSTOM_CODEC_HEADER: ${{ matrix.codec == 'configured' && format('{0}/example/test/fixtures/build_codec_header.h', github.workspace) || '' }}
     steps:
       - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
@@ -68,11 +82,16 @@ jobs:
         working-directory: example
         run: flutter build ios --simulator --debug
 
-  # Known issue, see doc/wiki/guides/platforms.md "CocoaPods". Reports whether
-  # the CocoaPods path builds without failing the workflow.
+  # Secondary CocoaPods path remains best effort; see platforms.md. Keep both
+  # default and configured builds visible without failing the workflow.
   apple-cocoapods:
     runs-on: macos-latest
     continue-on-error: true
+    strategy:
+      matrix:
+        codec: [default, configured]
+    env:
+      FLUTTER_QJS_CUSTOM_CODEC_HEADER: ${{ matrix.codec == 'configured' && format('{0}/example/test/fixtures/build_codec_header.h', github.workspace) || '' }}
     steps:
       - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
@@ -82,3 +101,29 @@ jobs:
       - name: Build example (macOS)
         working-directory: example
         run: flutter build macos --debug
+
+  android:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        codec: [default, configured]
+    env:
+      FLUTTER_QJS_CUSTOM_CODEC_HEADER: ${{ matrix.codec == 'configured' && format('{0}/example/test/fixtures/build_codec_header.h', github.workspace) || '' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Use the verified Android JDK
+        run: flutter config --jdk-dir="$JAVA_HOME"
+      - name: Build example (Android)
+        working-directory: example
+        run: flutter build apk --debug
+      - name: Check packaged native symbols (all ABIs)
+        run: |
+          unzip -q example/build/app/outputs/flutter-apk/app-debug.apk 'lib/*/libflutter_qjs_next.so' -d "$RUNNER_TEMP/qjs-apk"
+          python3 scripts/check-native-symbols.py "$RUNNER_TEMP"/qjs-apk/lib/*/libflutter_qjs_next.so

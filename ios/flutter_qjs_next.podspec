@@ -25,6 +25,19 @@ This plugin is a simple js engine for flutter using the `quickjs` project. Plugi
     'CLANG_CXX_LANGUAGE_STANDARD' => 'c++17',
     'HEADER_SEARCH_PATHS' => '"${PODS_TARGET_SRCROOT}/cxx"',
   }
+  codec_header = ENV['FLUTTER_QJS_CUSTOM_CODEC_HEADER']
+  if codec_header && !codec_header.empty?
+    codec_header = File.expand_path(codec_header, __dir__)
+    unless File.file?(codec_header)
+      raise "FLUTTER_QJS_CUSTOM_CODEC_HEADER must name an existing file: #{codec_header}"
+    end
+    if codec_header.match?(/[";\r\n]/)
+      raise 'FLUTTER_QJS_CUSTOM_CODEC_HEADER contains unsupported characters'
+    end
+    s.pod_target_xcconfig = s.pod_target_xcconfig.merge(
+      'GCC_PREPROCESSOR_DEFINITIONS' => "$(inherited) QJS_CUSTOM_CODEC_HEADER=\\\"#{codec_header.gsub(' ', '\\ ')}\\\""
+    )
+  end
   s.user_target_xcconfig = {
     'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386',
   }

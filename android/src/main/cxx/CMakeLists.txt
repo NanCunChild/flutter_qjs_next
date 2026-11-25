@@ -22,6 +22,8 @@ add_library( # Sets the name of the library.
              # Provides a relative path to your source file(s).
              ${CXX_LIB_DIR}/ffi.cpp )
 
+set_target_properties(${JNI_LIB_NAME} PROPERTIES CXX_VISIBILITY_PRESET hidden)
+
 # Searches for a specified prebuilt library and stores the path as a
 # variable. Because CMake includes system libraries in the search path by
 # default, you only need to specify the name of the public NDK library
@@ -42,6 +44,7 @@ find_library( # Sets the name of the path variable.
 # Android 16KB Page Size Compatibility
 # Sets max page size to 16KB (16384 bytes = 2^14) for all architectures
 target_link_options(${JNI_LIB_NAME} PRIVATE 
+    "-Wl,--exclude-libs,ALL"
     "-Wl,--hash-style=both"
     "-Wl,-z,max-page-size=16384"
 )

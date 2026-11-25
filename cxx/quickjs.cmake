@@ -2,6 +2,33 @@ cmake_minimum_required(VERSION 3.10)
 set(CXX_LIB_DIR ${CMAKE_CURRENT_LIST_DIR})
 set(CMAKE_CXX_STANDARD 17)
 
+# An explicit cache value (including an empty one) takes precedence over the
+# environment. Consumers inherit the definition by linking against quickjs.
+if(NOT DEFINED FLUTTER_QJS_CUSTOM_CODEC_HEADER)
+    set(FLUTTER_QJS_CUSTOM_CODEC_HEADER "$ENV{FLUTTER_QJS_CUSTOM_CODEC_HEADER}")
+endif()
+set(QJS_CUSTOM_CODEC_HEADER_PATH "")
+if(NOT "${FLUTTER_QJS_CUSTOM_CODEC_HEADER}" STREQUAL "")
+    get_filename_component(QJS_CUSTOM_CODEC_HEADER_PATH
+        "${FLUTTER_QJS_CUSTOM_CODEC_HEADER}" ABSOLUTE
+        BASE_DIR "${CMAKE_SOURCE_DIR}")
+    if(NOT EXISTS "${QJS_CUSTOM_CODEC_HEADER_PATH}" OR
+       IS_DIRECTORY "${QJS_CUSTOM_CODEC_HEADER_PATH}")
+        message(FATAL_ERROR
+            "FLUTTER_QJS_CUSTOM_CODEC_HEADER must name an existing file: ${QJS_CUSTOM_CODEC_HEADER_PATH}")
+    endif()
+    # Quotes, list separators and newlines cannot be safely forwarded through
+    # every supported build system. Spaces in paths are supported.
+    if("${QJS_CUSTOM_CODEC_HEADER_PATH}" MATCHES "[\";\r\n]")
+        message(FATAL_ERROR
+            "FLUTTER_QJS_CUSTOM_CODEC_HEADER contains unsupported characters")
+    endif()
+endif()
+# Resolve before assigning the FILEPATH type: CMake otherwise converts a
+# relative, untyped -D value against the process cwd instead of the source dir.
+set(FLUTTER_QJS_CUSTOM_CODEC_HEADER "${QJS_CUSTOM_CODEC_HEADER_PATH}"
+    CACHE FILEPATH "Optional host-provided QuickJS codec header" FORCE)
+
 # quickjs
 set(QUICK_JS_LIB_DIR ${CXX_LIB_DIR}/quickjs)
 file (STRINGS "${QUICK_JS_LIB_DIR}/VERSION.txt" QUICKJS_VERSION)
@@ -14,6 +41,13 @@ add_library(quickjs STATIC
 )
 
 project(quickjs LANGUAGES C)
+# Hide upstream functions at compilation, including when this archive is
+# linked into a shared library whose own sources already use hidden visibility.
+set_target_properties(quickjs PROPERTIES C_VISIBILITY_PRESET hidden)
+if(NOT "${FLUTTER_QJS_CUSTOM_CODEC_HEADER}" STREQUAL "")
+    target_compile_definitions(quickjs PUBLIC
+        "QJS_CUSTOM_CODEC_HEADER=\"${QJS_CUSTOM_CODEC_HEADER_PATH}\"")
+endif()
 target_compile_options(quickjs PRIVATE "-DCONFIG_VERSION=\"${QUICKJS_VERSION}\"")
 # DUMP_LEAKS enables runtime leak detection asserts; only in Debug builds.
 target_compile_options(quickjs PRIVATE "$<$<CONFIG:Debug>:-DDUMP_LEAKS>")
