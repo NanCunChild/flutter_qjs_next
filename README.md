@@ -41,10 +41,12 @@ void main() {
 | Parameter | Meaning | Default |
 |-----------|---------|---------|
 | `stackSize` | JS stack size in bytes | 1 MiB |
-| `timeout` | Interrupt after this many **ms** of wall-clock JS work (`null`/`0` = off) | off |
+| `timeout` | Interrupt after this many **ms** of wall-clock JS work in an outermost engine call — **per call**, not cumulative across async chunks (`null`/`0` = off) | off |
 | `memoryLimit` | Heap limit in bytes (`0` = unlimited) | **64 MiB** |
 
 Each `getJavascriptRuntime()` is a **separate** QuickJS engine (own heap, channels, `ReceivePort`). Create many only when you need isolation; otherwise reuse one runtime or use a pool.
+
+For a worker-isolate engine (`IsolateQjs`), use `wallDeadline` for a whole-run deadline, `executionBudget` for cumulative JS time across awaits, and `interrupt()` / `terminate()` for host-driven cancellation. See [Runtime API](doc/wiki/api/runtime.md#isolateqjs).
 
 ### Multi-engine pool
 

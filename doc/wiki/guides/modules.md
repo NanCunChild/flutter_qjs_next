@@ -66,8 +66,25 @@ await qjs.evaluate("import {answer} from './util.js'; globalThis.out = answer;",
     name: 'main.js', evalFlags: JSEvalFlag.MODULE);
 ```
 
-Keep `moduleHandler` for specifiers that genuinely cannot be known up front; it
-is consulted only when `moduleSources` has no entry for the name.
+For sources that become known only per invocation, pass them to `evaluate` (or
+`evaluateBundleEntry`):
+
+```dart
+await qjs.evaluate(
+  "import { answer } from './util.js'; globalThis.out = answer;",
+  name: 'main.js',
+  evalFlags: JSEvalFlag.MODULE,
+  moduleSources: {'util.js': 'export const answer = 42;'},
+);
+```
+
+The sources are installed in the worker before evaluation and remain available
+to later imports in the same worker lifecycle. Keep `moduleHandler` for
+specifiers that genuinely cannot be known up front; it is consulted only when
+none of the local source maps has an entry for the name, and the worker polls
+the shared interrupt handle while waiting (so `interrupt()` / `terminate()`
+unblock a stuck module request). Missing modules surface with
+`JSError.code == 'module_not_found'` and `category == 'ModuleError'`.
 
 ## Behavior notes
 

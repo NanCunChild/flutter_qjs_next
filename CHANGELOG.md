@@ -1,3 +1,11 @@
+## Unreleased
+
+* **Feat:** atomic native `JsInterruptHandle` (`jsNewInterruptHandle`, `jsSetInterruptHandle`, cancel / monotonic relative deadline / cumulative execution budget / reason) shared between the host isolate and a worker runtime. `QuickJsRuntime2` accepts an optional `interruptHandle`; `JsInterruptReason` and `JSError.interruptReason` / `code` / `category` preserve structured failure reasons across isolates.
+* **Feat:** `IsolateQjs` lifecycle: `wallDeadline` and `executionBudget` constructor options, `interrupt()`, idempotent `close()`, `terminate({grace})` with forced-kill fallback, `onError`/`onExit` cleanup, per-session host-function registries with pending-call cancellation, worker command serialization, and per-evaluate `moduleSources` (plus stable `module_not_found` tagging). Added `memoryUsage()`, `pendingHostCallCount`, and `lastInterruptReason`.
+* **Fix:** QuickJS now polls `js_poll_interrupts` in the JSON parser/stringifier and source tokenizer as well as the interpreter/regexp engine, so `timeout` / deadlines / cancellation can interrupt large `JSON.parse`, `JSON.stringify`, and compilation instead of running to completion. `JSON.parse`/`JSON.stringify` timeouts report `JsInterruptReason.timeout`.
+* **Fix:** host-function failures preserve `code` / `category` / `interruptReason` across the isolate bridge and JS `Error` objects instead of degrading to an empty-name generic `Error`; `IsolateQjs.timeout`'s doc comment now describes the timeout instead of the stack size.
+* **Docs:** verified and corrected `doc/design/elecon-runtime-integration.md`, and documented the new interrupt/lifecycle APIs.
+
 ## 1.5.2
 
 * **Breaking:** the minimum Flutter version is now `3.44.0` (was `3.0.0`), matching the Swift Package Manager path, which is the primary iOS/macOS build. CocoaPods remains supported as a secondary path: both podspecs ship with the package, their `s.version` tracks `pubspec.yaml` (`scripts/check-package-metadata.sh` checks it in CI), and CocoaPods 1.17.0 was verified to build the example and to run the podspecs' `prepare_command`.

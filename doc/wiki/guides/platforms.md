@@ -27,6 +27,8 @@ The upstream files themselves carry only small marked changes. `grep -n '_MSC_VE
 | `cutils.h` `#pragma pack` | `__attribute__((packed))` is gone with `__attribute__`; these three structs read unaligned integers out of byte buffers |
 | `quickjs.c` `JSClosureVar.closure_type` | **Not a style fix.** MSVC gives an enum bitfield a *signed* underlying type, so this 3-bit field read `JS_CLOSURE_GLOBAL` (5) back as `-3`, no case of the switch in `js_closure2()` matched, and the first global variable reference in any script took the process down. The other enum bitfields in the file are 8 bits wide, so they still hold every value their enums define. |
 
+Interrupt polling patches (all platforms): `quickjs.c` calls `js_poll_interrupts` from the source tokenizer (`next_token`), JSON tokenizer/parser/string scanner (`json_next_token`, `json_parse_value`, `json_parse_string`), and JSON stringifier (`JS_ToQuotedString`, `js_json_to_str`), in addition to the upstream interpreter and regexp polls. Keep these when re-applying upstream QuickJS updates.
+
 Build flags (`cxx/quickjs.cmake`, `windows/CMakeLists.txt`): the QuickJS C library needs `/std:c11 /experimental:c11atomics` for `<stdatomic.h>` behind `Atomics.*`, and the plugin needs C++20, because `quickjs.h` builds JSValues with compound literals that MSVC's C++ front end only accepts from C++20 on.
 
 A QuickJS upgrade overwrites these files. Re-apply the marked changes and check that `flutter build windows --debug` still runs a script, not only that it links — a Windows build that compiles can still fail on the first line of JavaScript, which is how this went unnoticed before (see `doc/review/2026-09-22-code-review.md`, S3).

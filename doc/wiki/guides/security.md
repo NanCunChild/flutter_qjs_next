@@ -21,7 +21,12 @@ final js = getJavascriptRuntime(
 );
 ```
 
-- Prefer a **positive `timeout`** for third-party or user-edited scripts.  
+- Prefer a **positive `timeout`** for third-party or user-edited scripts. It is
+  per outermost call; for cumulative limits across `await`s / host calls use
+  `IsolateQjs(executionBudget: ...)` (or `wallDeadline:`), and
+  `interrupt()` / `terminate()` for host-driven cancellation. QuickJS
+  interpreter, regexp, parser/tokenizer and JSON parse/stringify poll the
+  native interrupt handler.
 - Keep the **default `memoryLimit`** unless you have a measured reason to raise it.  
 - Treat `memoryLimit` as a per-runtime QuickJS heap budget, not a process RSS
   limit. For multiple engines, account for the aggregate budget and pool
@@ -55,7 +60,7 @@ final js = getJavascriptRuntime(
 | Control | Does **not** mean |
 |---------|-------------------|
 | `allowUrl` | Protection against a malicious *handler*, DNS rebinding, or SSRF through hosts you allowed |
-| `timeout` | Full fairness under all native callbacks |
+| `timeout` / `executionBudget` | Full fairness under arbitrary host/native callbacks; `timeout` alone is per outer call, not cumulative across async chunks |
 | `memoryLimit` | A cap on Dart heap, Flutter memory, process RSS, or all bridge allocations |
 | Bytecode | Integrity or authenticity of code |
 | Separate runtimes | Isolation of host process or OS credentials |

@@ -71,6 +71,24 @@ create → evaluate… → (optional close / reinitialize) → dispose
 | `reinitialize()` | close + clear maps + new id + init (pool `hard` reset) |
 | `dispose()` | Final: no reopen; port closed; channels removed |
 
+### `IsolateQjs` lifecycle
+
+`IsolateQjs` creates one worker isolate per lifecycle. `close()` is graceful and
+idempotent (a later `evaluate()` recreates the worker); `terminate()` cancels
+the shared native handle, rejects pending host calls, waits up to `grace`, and
+falls back to `Isolate.kill(priority: Isolate.immediate)`. Host-function
+handlers are scoped to the worker session and released on close/terminate even
+if the worker never sends its final `#free` messages.
+
+- `await qjs.memoryUsage()` returns the worker's QuickJS `JsMemoryUsage` (null
+  when no worker is running); `getMemoryUsage()` on `QuickJsRuntime2` is the
+  synchronous equivalent on the same isolate.
+- `pendingHostCallCount` reports host-function calls currently awaited by the
+  bridge; `lastInterruptReason` reports the last `JsInterruptReason`.
+- `readNativeHeapUsage()` / `trimNativeHeap()` are **process-wide**. They are
+  not per-isolate metrics; use them alongside `memoryUsage()` when diagnosing
+  repeated create/destroy cycles.
+
 ## Common leak / RSS patterns
 
 1. Never calling **`dispose()`** on owned runtimes  

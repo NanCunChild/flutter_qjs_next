@@ -1,6 +1,6 @@
 # Elecon integration suggestions: interruption, termination, and per-call lifecycle
 
-Status: suggestion note from integrating `flutter_qjs_next` in a Flutter host that runs each trusted school script in a fresh background `IsolateQjs`. Verified against the 1.5.2 source tree; corrections and implementation constraints are folded in below.
+Status: suggestion note from integrating `flutter_qjs_next` in a Flutter host that runs each trusted school script in a fresh background `IsolateQjs`. Verified against the 1.5.2 source tree; corrections and implementation constraints are folded in below. The interrupt handle, deterministic lifecycle, structured errors, per-evaluate module sources, and metrics described here are implemented in the current tree (see `CHANGELOG.md`).
 
 ## Usage profile
 
@@ -57,30 +57,30 @@ The deadline is a **relative delay** in the native monotonic clock domain (`GetT
 
 The host calls `jsInterruptHandleCancel` through FFI from the Dart isolate; no message needs to pass through the blocked QuickJS isolate. This also lets the host distinguish user/lifecycle cancellation from timeout when the worker returns. QuickJS still throws an uncatchable `InternalError: interrupted`; the Dart layer attaches the structured reason from the handle rather than relying on the message text. `js_interrupt_handler` also has to stay armed after one trigger until the run is reset = no catch/resume bypass, and JSON/source parser paths need `js_poll_interrupts` calls (see gap 2).
 
-Suggested Dart surface:
+Implemented Dart surface:
 
 ```dart
 class IsolateQjs {
   IsolateQjs({
-    Duration? wallTimeout,          // optional: per-call compatibility name or deprecated alias
-    Duration? wallDeadline,         // optional absolute run deadline
-    Duration? executionBudget,      // cumulative JS execution budget across async yields
-    Duration? wallTimeoutPerCall,   // explicit if retained
+    int? timeout,                  // existing per-call wall-clock timeout (ms)
+    Duration? wallDeadline,        // whole-run wall deadline from first evaluate
+    Duration? executionBudget,     // cumulative JS execution budget across awaits
   });
 
   /// Immediately requests cooperative interruption from the host isolate.
   void interrupt([String reason = 'cancelled']);
 
-  /// Interrupts any running JS, waits for close, and optionally kills the
-  /// worker isolate if it does not exit within the grace period.
+  /// Interrupts any running JS, rejects pending host calls, waits for close,
+  /// and force-kills the worker as a fallback within the grace period.
   Future<void> terminate({Duration grace = const Duration(seconds: 1)});
 
   Future<JsMemoryUsage?> memoryUsage();
-  int get nativeHeapUsage;
+  int get pendingHostCallCount;
+  JsInterruptReason get lastInterruptReason;
 }
 ```
 
-Keep `timeout` as a deprecated alias for whichever semantics exist today for source compatibility, but document exact semantics in one place. Add `JsEvalException`/reason (cancelled / timeout / wallDeadline / executionBudget / memoryLimit / stack) rather than only `JSError`.
+`timeout` keeps its existing per-call semantics and is documented as such. `JSError` now carries optional `code`, `category`, and `interruptReason` (`cancelled` / `wallDeadline` / `executionBudget` / `timeout` / `memoryLimit` / `stack`), and `JsInterruptHandle` is exported for native/runtime-level integration. `readNativeHeapUsage()` / `trimNativeHeap()` remain process-wide top-level APIs rather than per-isolate getters.
 
 ### 2. Deterministic `close`/`terminate` state machine
 
@@ -92,23 +92,23 @@ Keep `timeout` as a deprecated alias for whichever semantics exist today for sou
 ### 3. Module loading and ESM fast paths
 
 - Keep `bundle`/`moduleSources` as the first choice for fixed graphs.
-- Add an option to register/update a module source map for a single `evaluate` (or a `moduleSourceProvider` callback that can be served without parking the worker in a polling loop), or allow the host to pass a small map of module sources alongside a script import. For dynamic package chunks, exposing a `registerModuleSource(name, source)` path or a direct source-injection message would avoid `1 ms` polling sleeps and reduce compile latency variance.
+- Add an option to register/update a module source map for a single `evaluate` (implemented as `evaluate(..., moduleSources: {...})` / `evaluateBundleEntry(moduleSources: {...})`; sources are installed before evaluation and retained for later imports in the same worker lifecycle). A host-side `moduleSourceProvider` callback still cannot avoid the synchronous-loader round trip without an asynchronous module-loader change. For dynamic package chunks, a direct source-injection message avoids `1 ms` polling sleeps and reduces compile latency variance.
 - Make module-load failures produce a stable error code (`module_not_found` / `module_source_unavailable`) and check cancellation while waiting for host module resolution.
 
 ### 4. Host-function cancellation and structured errors
 
-- Allow a host function to reject with a structured error that preserves `code`, `category`, and cancellation semantics across the async bridge; today `JSError` serializes only `message`/`stack`, and JS sees an empty-name generic `Error` unless the host layer encodes its own shape.
+- Allow a host function to reject with a structured error that preserves `code`, `category`, and cancellation semantics across the async bridge. Implemented by extending `JSError` serialization and JS `Error` properties (`name`/`code`/`category`/`interruptReason`), including across isolate encode/decode.
 - Ensure pending async host calls are abandoned promptly on `terminate()` and their Dart receive ports/refs are cleaned; late resolutions must not touch a destroyed runtime.
-- Add an optional per-host-call cancellation signal in the bridge metadata so a host can race user cancellation without a generic timeout exception.
+- Pending host calls are raced against the per-session cancellation signal so `interrupt()` / wall deadline / `terminate()` reject them promptly with a structured cancellation error. A dedicated per-call token API is still the next step if hosts need to pass caller-specific cancellation tokens into individual invocations.
 
 ### 5. Metrics and tests
 
 Expose on `IsolateQjs` (or document the supported path):
 
-- current QuickJS heap usage / limit via async worker RPC;
+- current QuickJS heap usage / limit via async worker RPC (`memoryUsage()`);
 - native heap usage and trim (process-wide APIs `readNativeHeapUsage()` / `trimNativeHeap()`, documented as process-wide, not per isolate);
-- pending host-call count;
-- last interrupt reason.
+- pending host-call count (`pendingHostCallCount`);
+- last interrupt reason (`lastInterruptReason`).
 
 Regression matrix to add in `example/test`:
 
