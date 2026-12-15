@@ -19,7 +19,30 @@ dynamic _parseJSException(Pointer<JSContext> ctx, [Pointer<JSValue>? perr]) {
   // A failing native call does not always leave an exception behind. Callers
   // `throw` this, so returning null would surface as a TypeError with no clue
   // about what actually failed.
-  return err ?? JSError('QuickJS reported a failure without an exception');
+  err ??= JSError('QuickJS reported a failure without an exception');
+  if (err is JSError && err.interruptReason == null) {
+    final reason = jsTakeRuntimeInterruptReason(jsGetRuntime(ctx));
+    if (reason != JsInterruptReason.none) {
+      err.interruptReason = reason;
+    }
+  }
+  return err;
+}
+
+String? _readOptionalStringProperty(
+  Pointer<JSContext> ctx,
+  Pointer<JSValue> obj,
+  String name,
+) {
+  final prop = _jsGetPropertyValue(ctx, obj, name);
+  try {
+    final tag = jsValueGetTag(prop);
+    if (tag == JSTag.UNDEFINED || tag == JSTag.NULL) return null;
+    if (tag != JSTag.STRING && tag != JSTag.STRING_ROPE) return null;
+    return jsToCString(ctx, prop);
+  } finally {
+    jsFreeValue(ctx, prop);
+  }
 }
 
 void _definePropertyValue(
@@ -163,9 +186,19 @@ Pointer<JSValue> _dartToJs(
   if (val is Exception) return _dartToJs(ctx, JSError(val));
   if (val is JSError) {
     final ret = jsNewError(ctx);
-    _definePropertyValue(ctx, ret, "name", "");
+    _definePropertyValue(ctx, ret, "name", val.category ?? "Error");
     _definePropertyValue(ctx, ret, "message", val.message);
     _definePropertyValue(ctx, ret, "stack", val.stack);
+    if (val.code != null) {
+      _definePropertyValue(ctx, ret, "code", val.code!);
+    }
+    if (val.category != null) {
+      _definePropertyValue(ctx, ret, "category", val.category!);
+    }
+    final reason = val.interruptReason;
+    if (reason != null && reason != JsInterruptReason.none) {
+      _definePropertyValue(ctx, ret, "interruptReason", reason.name);
+    }
     return ret;
   }
   if (val is _JSObject) return jsDupValue(ctx, val._val!);
@@ -359,7 +392,25 @@ dynamic _jsToDart(
             ? jsToCString(ctx, pstack)
             : null;
         jsFreeValue(ctx, pstack);
-        return JSError(err, stack);
+        final code = _readOptionalStringProperty(ctx, val, 'code');
+        final category =
+            _readOptionalStringProperty(ctx, val, 'category') ??
+            _readOptionalStringProperty(ctx, val, 'name');
+        final reasonName = _readOptionalStringProperty(
+          ctx,
+          val,
+          'interruptReason',
+        );
+        JsInterruptReason? reason;
+        if (reasonName != null) {
+          for (final candidate in JsInterruptReason.values) {
+            if (candidate.name == reasonName) {
+              reason = candidate;
+              break;
+            }
+          }
+        }
+        return JSError(err, stack, code, category, reason);
       } else if (jsIsPromise(ctx, val) != 0) {
         final jsPromiseThen = _jsGetPropertyValue(ctx, val, 'then');
         final _JSFunction promiseThen = _jsToDart(

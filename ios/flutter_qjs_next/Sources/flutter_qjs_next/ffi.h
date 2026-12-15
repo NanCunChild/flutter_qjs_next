@@ -19,6 +19,31 @@ extern "C" {
 
   typedef void *JSChannel(JSContext *ctx, size_t type, void *argv);
 
+  enum JSInterruptReasonCode {
+    JSInterruptReason_NONE = 0,
+    JSInterruptReason_CANCELLED = 1,
+    JSInterruptReason_WALL_DEADLINE = 2,
+    JSInterruptReason_EXECUTION_BUDGET = 3,
+    JSInterruptReason_TIMEOUT = 4,
+  };
+
+  typedef struct JSInterruptHandle JSInterruptHandle;
+
+  /* Shared, lock-free interruption control block. The host owns the handle;
+     attach it to a runtime with jsSetInterruptHandle. All setters/getters are
+     safe from the spawning isolate while JS runs on the worker thread. */
+  DLLEXPORT JSInterruptHandle *jsNewInterruptHandle(void);
+  DLLEXPORT void jsFreeInterruptHandle(JSInterruptHandle *handle);
+  DLLEXPORT void jsSetInterruptHandle(JSRuntime *rt, JSInterruptHandle *handle);
+  DLLEXPORT void jsInterruptHandleCancel(JSInterruptHandle *handle);
+  /* delay_ms <= 0 disables the deadline. Relative to the native monotonic clock. */
+  DLLEXPORT void jsInterruptHandleSetDeadlineIn(JSInterruptHandle *handle, int64_t delay_ms);
+  /* budget_ms <= 0 disables the cumulative JS-execution budget. */
+  DLLEXPORT void jsInterruptHandleResetBudget(JSInterruptHandle *handle, int64_t budget_ms);
+  DLLEXPORT int32_t jsInterruptHandleReason(JSInterruptHandle *handle);
+  /* Last interrupt reason observed on this runtime, cleared by the read. */
+  DLLEXPORT int32_t jsRuntimeTakeInterruptReason(JSRuntime *rt);
+
   DLLEXPORT JSValue *jsThrow(JSContext *ctx, JSValue *obj);
 
   DLLEXPORT JSValue *jsEXCEPTION();

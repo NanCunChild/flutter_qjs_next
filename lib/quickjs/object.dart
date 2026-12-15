@@ -91,10 +91,31 @@ class _DartObject extends JSRef implements JSRefLeakable {
 class JSError extends _IsolateEncodable {
   late String message;
   late String stack;
-  JSError(Object? message, [Object? stack]) {
+
+  /// Optional stable machine-readable error code (for example
+  /// `module_not_found` or a host-defined value).
+  String? code;
+
+  /// Optional error category / name (for example `ModuleError` or
+  /// `CancellationError`).
+  String? category;
+
+  /// Set when execution stopped because a native interrupt fired.
+  JsInterruptReason? interruptReason;
+
+  JSError(
+    Object? message, [
+    Object? stack,
+    this.code,
+    this.category,
+    this.interruptReason,
+  ]) {
     if (message is JSError) {
       this.message = message.message;
       this.stack = message.stack;
+      code ??= message.code;
+      category ??= message.category;
+      interruptReason ??= message.interruptReason;
     } else {
       this.message = message.toString();
       this.stack = (stack ?? StackTrace.current).toString();
@@ -108,14 +129,33 @@ class JSError extends _IsolateEncodable {
 
   static JSError? _decode(Map obj) {
     if (obj.containsKey(#jsError)) {
-      return JSError(obj[#jsError], obj[#jsErrorStack]);
+      final rawReason = obj[#jsInterruptReason];
+      JsInterruptReason? reason;
+      if (rawReason is int &&
+          rawReason >= 0 &&
+          rawReason < JsInterruptReason.values.length) {
+        reason = JsInterruptReason.values[rawReason];
+      }
+      return JSError(
+        obj[#jsError],
+        obj[#jsErrorStack],
+        obj[#jsErrorCode] as String?,
+        obj[#jsErrorCategory] as String?,
+        reason,
+      );
     }
     return null;
   }
 
   @override
   Map _encode() {
-    return {#jsError: message, #jsErrorStack: stack};
+    return {
+      #jsError: message,
+      #jsErrorStack: stack,
+      #jsErrorCode: code,
+      #jsErrorCategory: category,
+      #jsInterruptReason: interruptReason?.index,
+    };
   }
 }
 
@@ -194,36 +234,75 @@ class _JSFunction extends _JSObject implements JSInvokable, _IsolateEncodable {
   }
 }
 
+/// Per-IsolateQjs host-call session used to abandon pending calls on close or
+/// termination and to keep handler registries scoped to one worker lifecycle.
+class _IsolateHostSession {
+  bool closed = false;
+  int pendingHostCalls = 0;
+  JsInterruptReason cancelReason = JsInterruptReason.cancelled;
+  final Completer<void> _closed = Completer<void>();
+
+  Future<void> get closedFuture => _closed.future;
+
+  void close({JsInterruptReason reason = JsInterruptReason.cancelled}) {
+    if (!closed) cancelReason = reason;
+    closed = true;
+    if (!_closed.isCompleted) _closed.complete();
+  }
+
+  JSError cancelledError(String message) =>
+      JSError(message, null, 'cancelled', 'CancellationError', cancelReason);
+}
+
 /// Dart function wrapper for isolate
 class IsolateFunction extends JSInvokable implements _IsolateEncodable {
   int? _isolateId;
+  int? _localId;
   SendPort? _port;
   JSInvokable? _invokable;
+  _IsolateHostSession? _session;
   IsolateFunction._fromId(this._isolateId, this._port);
 
-  IsolateFunction._new(this._invokable) {
-    _handlers.add(this);
+  static int _nextLocalId = 1;
+
+  IsolateFunction._new(this._invokable, {_IsolateHostSession? session})
+    : _session = session {
+    _localId = _nextLocalId++;
+    _handlers[_localId!] = this;
   }
   IsolateFunction(Function func) : this._new(_DartFunction(func));
 
+  IsolateFunction._withSession(Function func, _IsolateHostSession session)
+    : this._new(_DartFunction(func), session: session);
+
   static ReceivePort? _invokeHandler;
-  static Set<IsolateFunction> _handlers = Set();
+  static final Map<int, IsolateFunction> _handlers = {};
 
   static SendPort get _handlePort {
     if (_invokeHandler == null) {
       _invokeHandler = ReceivePort();
       _invokeHandler!.listen((msg) async {
         final msgPort = msg[#port];
+        final body = msg[#msg];
+        final isControl = body == #dup || body == #free || body == #destroy;
+        final handler = _handlers[msg[#handler]];
         try {
-          final handler = _handlers.firstWhereOrNull(
-            (v) => identityHashCode(v) == msg[#handler],
-          );
-          if (handler == null) throw JSError('handler released');
-          final ret = _encodeData(await handler._handle(msg[#msg]));
+          if (handler == null) {
+            if (isControl) {
+              if (msgPort != null) msgPort.send(null);
+              return;
+            }
+            throw JSError('handler released');
+          }
+          if (isControl) {
+            final ret = _encodeData(await handler._handle(body));
+            if (msgPort != null) msgPort.send(ret);
+            return;
+          }
+          final ret = _encodeData(await handler._handle(body));
           if (msgPort != null) msgPort.send(ret);
         } catch (e) {
-          final err = _encodeData(e);
-          if (msgPort != null) msgPort.send({#error: err});
+          if (msgPort != null) msgPort.send({#error: _encodeData(e)});
         }
       });
     }
@@ -236,6 +315,7 @@ class IsolateFunction extends JSInvokable implements _IsolateEncodable {
     final evaluatePort = ReceivePort();
     port.send({#handler: _isolateId, #msg: msg, #port: evaluatePort.sendPort});
     final result = await evaluatePort.first;
+    evaluatePort.close();
     if (result is Map && result.containsKey(#error)) {
       throw _decodeData(result[#error]);
     }
@@ -243,7 +323,8 @@ class IsolateFunction extends JSInvokable implements _IsolateEncodable {
   }
 
   void _destroy() {
-    _handlers.remove(this);
+    final id = _localId;
+    if (id != null) _handlers.remove(id);
     _invokable?.free();
     _invokable = null;
   }
@@ -263,7 +344,27 @@ class IsolateFunction extends JSInvokable implements _IsolateEncodable {
     }
     final List args = _decodeData(msg[#args]);
     final thisVal = _decodeData(msg[#thisVal]);
-    return _invokable?.invoke(args, thisVal);
+    final session = _session;
+    if (session == null) {
+      return _invokable?.invoke(args, thisVal);
+    }
+    if (session.closed) {
+      throw session.cancelledError('host call cancelled');
+    }
+    session.pendingHostCalls++;
+    final work = Future<dynamic>.sync(() => _invokable?.invoke(args, thisVal));
+    // Keep late failures from an abandoned host Future from becoming unhandled.
+    work.then<void>((_) {}, onError: (_) {});
+    try {
+      return await Future.any<dynamic>([
+        work,
+        session.closedFuture.then<dynamic>((_) {
+          throw session.cancelledError('host call cancelled');
+        }),
+      ]);
+    } finally {
+      session.pendingHostCalls--;
+    }
   }
 
   @override
@@ -283,7 +384,7 @@ class IsolateFunction extends JSInvokable implements _IsolateEncodable {
   @override
   Map _encode() {
     return {
-      #jsFunctionId: _isolateId ?? identityHashCode(this),
+      #jsFunctionId: _isolateId ?? _localId ?? identityHashCode(this),
       #jsFunctionPort: _port ?? IsolateFunction._handlePort,
     };
   }

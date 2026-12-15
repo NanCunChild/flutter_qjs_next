@@ -22883,6 +22883,8 @@ static __exception int next_token(JSParseState *s)
     if (js_check_stack_overflow(s->ctx->rt, 0)) {
         return js_parse_error(s, "stack overflow");
     }
+    if (unlikely(js_poll_interrupts(s->ctx)))
+        return -1;
 
     free_token(s, &s->token);
 
@@ -23361,6 +23363,8 @@ static int json_parse_string(JSParseState *s, const uint8_t **pp, int sep)
 
     p = *pp;
     for(;;) {
+        if (unlikely(js_poll_interrupts(s->ctx)))
+            goto fail;
         if (p >= s->buf_end) {
             goto end_of_input;
         }
@@ -23530,6 +23534,8 @@ static __exception int json_next_token(JSParseState *s)
     if (js_check_stack_overflow(s->ctx->rt, 0)) {
         return js_parse_error(s, "stack overflow");
     }
+    if (unlikely(js_poll_interrupts(s->ctx)))
+        return -1;
 
     free_token(s, &s->token);
 
@@ -49563,6 +49569,8 @@ static JSValue json_parse_value(JSParseState *s, JSONParseRecord *pr)
             }
             if (s->token.val != '}') {
                 for(;;) {
+                    if (unlikely(js_poll_interrupts(ctx)))
+                        goto fail;
                     if (s->token.val == TOK_STRING) {
                         prop_name = JS_ValueToAtom(ctx, s->token.u.str.str);
                         if (prop_name == JS_ATOM_NULL)
@@ -49627,6 +49635,8 @@ static JSValue json_parse_value(JSParseState *s, JSONParseRecord *pr)
             if (s->token.val != ']') {
                 idx = 0;
                 for(;;) {
+                    if (unlikely(js_poll_interrupts(ctx)))
+                        goto fail;
                     if (pr) {
                         if (js_resize_array(ctx, (void **)&pr->u.array.elements, sizeof(pr->u.array.elements[0]),
                                             &pr_size, pr->u.array.count + 1))
@@ -49999,6 +50009,8 @@ static int JS_ToQuotedString(JSContext *ctx, StringBuffer *b, JSValueConst val1)
     if (string_buffer_putc8(b, '\"'))
         goto fail;
     for(i = 0; i < p->len; ) {
+        if (unlikely(js_poll_interrupts(ctx)))
+            goto fail;
         c = string_getc(p, &i);
         switch(c) {
         case '\t':
@@ -50129,6 +50141,8 @@ static int js_json_to_str(JSContext *ctx, JSONStringifyContext *jsc,
         JS_ThrowStackOverflow(ctx);
         goto exception;
     }
+    if (unlikely(js_poll_interrupts(ctx)))
+        goto exception;
 
     if (JS_IsObject(val)) {
         p = JS_VALUE_GET_OBJ(val);
@@ -50188,6 +50202,8 @@ static int js_json_to_str(JSContext *ctx, JSONStringifyContext *jsc,
                 goto exception;
             string_buffer_putc8(jsc->b, '[');
             for(i = 0; i < len; i++) {
+                if (unlikely(js_poll_interrupts(ctx)))
+                    goto exception;
                 if (i > 0)
                     string_buffer_putc8(jsc->b, ',');
                 string_buffer_concat_value(jsc->b, sep);
@@ -50225,6 +50241,8 @@ static int js_json_to_str(JSContext *ctx, JSONStringifyContext *jsc,
             string_buffer_putc8(jsc->b, '{');
             has_content = FALSE;
             for(i = 0; i < len; i++) {
+                if (unlikely(js_poll_interrupts(ctx)))
+                    goto exception;
                 JS_FreeValue(ctx, prop);
                 prop = JS_GetPropertyInt64(ctx, tab, i);
                 if (JS_IsException(prop))

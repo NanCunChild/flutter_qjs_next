@@ -20,6 +20,8 @@ export 'ffi.dart'
         JSEvalFlag,
         JSRef,
         JSTypedArrayType,
+        JsInterruptHandle,
+        JsInterruptReason,
         JsTypedArrayTransfer,
         NativeHeapUsage,
         readBridgeStats,
@@ -64,6 +66,10 @@ class QuickJsRuntime2 extends JavascriptRuntime {
   /// Interrupt after this many ms of wall-clock JS work (`null`/`0` = off).
   final int? timeout;
 
+  /// Optional shared interrupt handle attached to the native runtime.
+  /// Not owned or disposed by this runtime.
+  final JsInterruptHandle? interruptHandle;
+
   /// Heap limit bytes (`null`/`0` = unlimited).
   final int? memoryLimit;
 
@@ -84,6 +90,7 @@ class QuickJsRuntime2 extends JavascriptRuntime {
     this.moduleHandler,
     int? stackSize,
     this.timeout,
+    this.interruptHandle,
     int? memoryLimit = kDefaultJsMemoryLimit,
     this.hostPromiseRejectionHandler,
     this.autoExecutePendingJobs = true,
@@ -166,6 +173,10 @@ class QuickJsRuntime2 extends JavascriptRuntime {
     if (stackSize > 0) jsSetMaxStackSize(rt, stackSize);
     if (resolvedMemoryLimit > 0) {
       jsSetMemoryLimit(rt, resolvedMemoryLimit);
+    }
+    final interrupt = interruptHandle;
+    if (interrupt != null) {
+      interrupt.attachToRuntime(rt);
     }
     _rt = rt;
     _ctx = jsNewContext(rt);
@@ -592,6 +603,13 @@ class QuickJsRuntime2 extends JavascriptRuntime {
     final rt = _rt;
     if (rt == null || _disposed) return false;
     return jsIsJobPending(rt) != 0;
+  }
+
+  /// Last native interruption reason observed on this runtime, clearing it.
+  JsInterruptReason takeInterruptReason() {
+    final rt = _rt;
+    if (rt == null || _disposed) return JsInterruptReason.none;
+    return jsTakeRuntimeInterruptReason(rt);
   }
 
   @override

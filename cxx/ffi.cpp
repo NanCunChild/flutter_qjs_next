@@ -30,6 +30,15 @@
 #include <windows.h>
 #endif
 
+struct JSInterruptHandle {
+  std::atomic<int32_t> cancel_requested{0};
+  std::atomic<int32_t> triggered_reason{0};
+  std::atomic<int64_t> deadline_ms{0};
+  std::atomic<int64_t> budget_ms{0};
+  std::atomic<int64_t> budget_used_ms{0};
+  std::atomic<int64_t> active_since_ms{0};
+};
+
 extern "C"
 {
 
@@ -201,6 +210,8 @@ extern "C"
       int64_t start_ms; /* monotonic ms when outermost call began; 0 = inactive */
       int call_depth; /* nested js_begin_call / end */
       bool scrub_memory_on_free;
+      JSInterruptHandle *interrupt; /* not owned */
+      int32_t last_interrupt_reason;
   };
 
   JSModuleDef *js_module_loader(
@@ -257,14 +268,157 @@ extern "C"
     ((RuntimeOpaque *)opaque)->channel(ctx, JSChannelType_PROMISE_TRACK, &reason);
   }
 
+  static int32_t js_interrupt_effective_reason(JSInterruptHandle *handle,
+                                               int64_t now,
+                                               bool include_budget) {
+    if (!handle)
+      return JSInterruptReason_NONE;
+    int32_t triggered = handle->triggered_reason.load(std::memory_order_acquire);
+    if (triggered != 0)
+      return triggered;
+    if (handle->cancel_requested.load(std::memory_order_acquire))
+      return JSInterruptReason_CANCELLED;
+    int64_t deadline = handle->deadline_ms.load(std::memory_order_acquire);
+    if (deadline != 0 && now >= deadline)
+      return JSInterruptReason_WALL_DEADLINE;
+    if (include_budget) {
+      int64_t budget = handle->budget_ms.load(std::memory_order_acquire);
+      if (budget > 0) {
+        int64_t used = handle->budget_used_ms.load(std::memory_order_acquire);
+        int64_t active = handle->active_since_ms.load(std::memory_order_acquire);
+        if (active != 0 && now > active)
+          used += now - active;
+        if (used >= budget)
+          return JSInterruptReason_EXECUTION_BUDGET;
+      }
+    }
+    return JSInterruptReason_NONE;
+  }
+
+  static int32_t js_interrupt_record_reason(JSInterruptHandle *handle,
+                                            int32_t reason) {
+    if (reason == 0 || !handle)
+      return reason;
+    int32_t expected = 0;
+    if (handle->triggered_reason.compare_exchange_strong(
+            expected, reason, std::memory_order_acq_rel)) {
+      return reason;
+    }
+    return expected;
+  }
+
+  static void js_interrupt_begin_window(JSInterruptHandle *handle) {
+    if (!handle)
+      return;
+    int64_t now = js_monotonic_ms();
+    int64_t expected = 0;
+    handle->active_since_ms.compare_exchange_strong(
+        expected, now, std::memory_order_acq_rel);
+  }
+
+  static void js_interrupt_end_window(JSInterruptHandle *handle) {
+    if (!handle)
+      return;
+    int64_t since = handle->active_since_ms.load(std::memory_order_acquire);
+    if (since == 0)
+      return;
+    int64_t now = js_monotonic_ms();
+    if (now > since)
+      handle->budget_used_ms.fetch_add(now - since, std::memory_order_acq_rel);
+    handle->active_since_ms.store(0, std::memory_order_release);
+  }
+
   int js_interrupt_handler(JSRuntime * rt, void * opaque) {
     RuntimeOpaque *op = (RuntimeOpaque *)opaque;
-    if (op->timeout && op->start_ms &&
-        (js_monotonic_ms() - op->start_ms) > op->timeout) {
+    int64_t now = js_monotonic_ms();
+    int32_t reason = js_interrupt_effective_reason(op->interrupt, now, true);
+    if (reason != 0) {
+      reason = js_interrupt_record_reason(op->interrupt, reason);
+      op->last_interrupt_reason = reason;
+      return 1;
+    }
+    if (op->timeout && op->start_ms && (now - op->start_ms) > op->timeout) {
       op->start_ms = 0;
+      op->last_interrupt_reason = JSInterruptReason_TIMEOUT;
       return 1;
     }
     return 0;
+  }
+
+  DLLEXPORT JSInterruptHandle *jsNewInterruptHandle(void) {
+    return new (std::nothrow) JSInterruptHandle();
+  }
+
+  DLLEXPORT void jsFreeInterruptHandle(JSInterruptHandle *handle) {
+    delete handle;
+  }
+
+  DLLEXPORT void jsSetInterruptHandle(JSRuntime *rt, JSInterruptHandle *handle) {
+    if (!rt)
+      return;
+    RuntimeOpaque *opaque = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
+    if (opaque)
+      opaque->interrupt = handle;
+  }
+
+  DLLEXPORT void jsInterruptHandleCancel(JSInterruptHandle *handle) {
+    if (!handle)
+      return;
+    handle->cancel_requested.store(1, std::memory_order_release);
+  }
+
+  DLLEXPORT void jsInterruptHandleSetDeadlineIn(JSInterruptHandle *handle,
+                                                int64_t delay_ms) {
+    if (!handle)
+      return;
+    if (delay_ms <= 0) {
+      handle->deadline_ms.store(0, std::memory_order_release);
+      int32_t expected = JSInterruptReason_WALL_DEADLINE;
+      handle->triggered_reason.compare_exchange_strong(
+          expected, 0, std::memory_order_acq_rel);
+      return;
+    }
+    int64_t now = js_monotonic_ms();
+    int64_t deadline =
+        now > INT64_MAX - delay_ms ? INT64_MAX : now + delay_ms;
+    handle->deadline_ms.store(deadline, std::memory_order_release);
+    int32_t expected = JSInterruptReason_WALL_DEADLINE;
+    handle->triggered_reason.compare_exchange_strong(
+        expected, 0, std::memory_order_acq_rel);
+  }
+
+  DLLEXPORT void jsInterruptHandleResetBudget(JSInterruptHandle *handle,
+                                              int64_t budget_ms) {
+    if (!handle)
+      return;
+    handle->budget_used_ms.store(0, std::memory_order_release);
+    handle->budget_ms.store(budget_ms > 0 ? budget_ms : 0,
+                            std::memory_order_release);
+    int32_t expected = JSInterruptReason_EXECUTION_BUDGET;
+    handle->triggered_reason.compare_exchange_strong(
+        expected, 0, std::memory_order_acq_rel);
+  }
+
+  DLLEXPORT int32_t jsInterruptHandleReason(JSInterruptHandle *handle) {
+    if (!handle)
+      return JSInterruptReason_NONE;
+    int32_t stored = handle->triggered_reason.load(std::memory_order_acquire);
+    if (stored != 0)
+      return stored;
+    int32_t reason = js_interrupt_effective_reason(
+        handle, js_monotonic_ms(), true);
+    return reason == 0 ? 0 : js_interrupt_record_reason(handle, reason);
+  }
+
+  DLLEXPORT int32_t jsRuntimeTakeInterruptReason(JSRuntime *rt) {
+    if (!rt)
+      return JSInterruptReason_NONE;
+    RuntimeOpaque *opaque = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
+    if (!opaque)
+      return JSInterruptReason_NONE;
+    int32_t reason = opaque->last_interrupt_reason;
+    opaque->last_interrupt_reason = JSInterruptReason_NONE;
+    return reason;
   }
 
   DLLEXPORT JSRuntime *jsNewRuntime(JSChannel channel, int64_t timeout)
@@ -280,7 +434,9 @@ extern "C"
     if (!rt)
       return nullptr;
     auto *opaque = new (std::nothrow) RuntimeOpaque({channel, timeout, 0, 0,
-                                                    scrub_memory_on_free != 0});
+                                                    scrub_memory_on_free != 0,
+                                                    nullptr,
+                                                    JSInterruptReason_NONE});
     if (!opaque) {
       JS_FreeRuntime(rt);
       return nullptr;
@@ -463,8 +619,10 @@ extern "C"
     RuntimeOpaque *opaque = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
     if (!opaque)
       return;
-    if (opaque->call_depth == 0)
+    if (opaque->call_depth == 0) {
       opaque->start_ms = js_monotonic_ms();
+      js_interrupt_begin_window(opaque->interrupt);
+    }
     opaque->call_depth++;
   }
 
@@ -473,8 +631,10 @@ extern "C"
     if (!opaque || opaque->call_depth <= 0)
       return;
     opaque->call_depth--;
-    if (opaque->call_depth == 0)
+    if (opaque->call_depth == 0) {
       opaque->start_ms = 0;
+      js_interrupt_end_window(opaque->interrupt);
+    }
   }
 
   DLLEXPORT void jsBeginCall(JSContext *ctx)

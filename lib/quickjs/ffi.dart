@@ -126,6 +126,171 @@ abstract base class JSRuntime extends Opaque {}
 
 abstract base class JSPropertyEnum extends Opaque {}
 
+abstract base class JSInterruptHandleOpaque extends Opaque {}
+
+/// Why a runtime interrupted JS execution.
+enum JsInterruptReason {
+  none,
+  cancelled,
+  wallDeadline,
+  executionBudget,
+  timeout,
+  memoryLimit,
+  stack,
+}
+
+const int _nativeReasonCancelled = 1;
+const int _nativeReasonWallDeadline = 2;
+const int _nativeReasonExecutionBudget = 3;
+const int _nativeReasonTimeout = 4;
+
+JsInterruptReason jsInterruptReasonFromNative(int value) {
+  switch (value) {
+    case _nativeReasonCancelled:
+      return JsInterruptReason.cancelled;
+    case _nativeReasonWallDeadline:
+      return JsInterruptReason.wallDeadline;
+    case _nativeReasonExecutionBudget:
+      return JsInterruptReason.executionBudget;
+    case _nativeReasonTimeout:
+      return JsInterruptReason.timeout;
+    default:
+      return JsInterruptReason.none;
+  }
+}
+
+final Pointer<JSInterruptHandleOpaque> Function() _jsNewInterruptHandle =
+    _qjsLib
+        .lookup<NativeFunction<Pointer<JSInterruptHandleOpaque> Function()>>(
+          'jsNewInterruptHandle',
+        )
+        .asFunction();
+final void Function(Pointer<JSInterruptHandleOpaque>)
+_jsFreeInterruptHandle = _qjsLib
+    .lookup<NativeFunction<Void Function(Pointer<JSInterruptHandleOpaque>)>>(
+      'jsFreeInterruptHandle',
+    )
+    .asFunction();
+final void Function(Pointer<JSRuntime>, Pointer<JSInterruptHandleOpaque>)
+_jsSetInterruptHandle = _qjsLib
+    .lookup<
+      NativeFunction<
+        Void Function(Pointer<JSRuntime>, Pointer<JSInterruptHandleOpaque>)
+      >
+    >('jsSetInterruptHandle')
+    .asFunction();
+final void Function(Pointer<JSInterruptHandleOpaque>)
+_jsInterruptHandleCancel = _qjsLib
+    .lookup<NativeFunction<Void Function(Pointer<JSInterruptHandleOpaque>)>>(
+      'jsInterruptHandleCancel',
+    )
+    .asFunction();
+final void Function(Pointer<JSInterruptHandleOpaque>, int)
+_jsInterruptHandleSetDeadlineIn = _qjsLib
+    .lookup<
+      NativeFunction<Void Function(Pointer<JSInterruptHandleOpaque>, Int64)>
+    >('jsInterruptHandleSetDeadlineIn')
+    .asFunction();
+final void Function(Pointer<JSInterruptHandleOpaque>, int)
+_jsInterruptHandleResetBudget = _qjsLib
+    .lookup<
+      NativeFunction<Void Function(Pointer<JSInterruptHandleOpaque>, Int64)>
+    >('jsInterruptHandleResetBudget')
+    .asFunction();
+final int Function(Pointer<JSInterruptHandleOpaque>)
+_jsInterruptHandleReason = _qjsLib
+    .lookup<NativeFunction<Int32 Function(Pointer<JSInterruptHandleOpaque>)>>(
+      'jsInterruptHandleReason',
+    )
+    .asFunction();
+final int Function(Pointer<JSRuntime>) _jsRuntimeTakeInterruptReason = _qjsLib
+    .lookup<NativeFunction<Int32 Function(Pointer<JSRuntime>)>>(
+      'jsRuntimeTakeInterruptReason',
+    )
+    .asFunction();
+
+/// Consume the last native interrupt reason recorded for [rt].
+JsInterruptReason jsTakeRuntimeInterruptReason(Pointer<JSRuntime> rt) =>
+    jsInterruptReasonFromNative(_jsRuntimeTakeInterruptReason(rt));
+
+/// Shared interrupt control block passed between the host isolate and a worker.
+///
+/// Create with [JsInterruptHandle.create], pass [address] to the worker (which
+/// uses [JsInterruptHandle.fromAddress] and must not dispose it), and only
+/// call [dispose] on the owning isolate after the worker runtime is gone.
+class JsInterruptHandle {
+  Pointer<JSInterruptHandleOpaque>? _ptr;
+  final bool _owned;
+
+  JsInterruptHandle._(this._ptr, this._owned);
+
+  factory JsInterruptHandle.create() {
+    final ptr = _jsNewInterruptHandle();
+    if (ptr.address == 0) {
+      throw StateError('Failed to allocate JSInterruptHandle');
+    }
+    return JsInterruptHandle._(ptr, true);
+  }
+
+  /// Borrow a handle allocated by another isolate. Never dispose this wrapper.
+  factory JsInterruptHandle.fromAddress(int address) {
+    if (address == 0) {
+      throw ArgumentError.value(address, 'address', 'must not be zero');
+    }
+    return JsInterruptHandle._(
+      Pointer<JSInterruptHandleOpaque>.fromAddress(address),
+      false,
+    );
+  }
+
+  int get address => _ptr?.address ?? 0;
+  bool get isDisposed => _ptr == null;
+
+  Pointer<JSInterruptHandleOpaque> get _requirePtr {
+    final ptr = _ptr;
+    if (ptr == null) throw StateError('JsInterruptHandle was disposed');
+    return ptr;
+  }
+
+  /// Attach this handle to a native runtime (worker-thread operation).
+  void attachToRuntime(Pointer<JSRuntime> rt) {
+    _jsSetInterruptHandle(rt, _requirePtr);
+  }
+
+  /// Request cooperative interruption from any isolate.
+  void cancel() => _jsInterruptHandleCancel(_requirePtr);
+
+  /// Set a wall deadline relative to now. `null` or non-positive disables it.
+  void setDeadlineIn(Duration? delay) {
+    _jsInterruptHandleSetDeadlineIn(
+      _requirePtr,
+      delay == null ? 0 : delay.inMilliseconds,
+    );
+  }
+
+  /// Reset cumulative JS-execution budget to [budget] (from zero).
+  /// `null` or non-positive disables the budget.
+  void resetBudget(Duration? budget) {
+    _jsInterruptHandleResetBudget(
+      _requirePtr,
+      budget == null ? 0 : budget.inMilliseconds,
+    );
+  }
+
+  JsInterruptReason get reason =>
+      jsInterruptReasonFromNative(_jsInterruptHandleReason(_requirePtr));
+
+  void dispose() {
+    final ptr = _ptr;
+    if (ptr == null) return;
+    if (!_owned) {
+      throw StateError('Cannot dispose a borrowed JsInterruptHandle');
+    }
+    _ptr = null;
+    _jsFreeInterruptHandle(ptr);
+  }
+}
+
 final DynamicLibrary _qjsLib = _openQuickJsLibrary();
 
 /// Exports that only exist in native builds matching this Dart code. Flutter
@@ -545,6 +710,42 @@ class JsMemoryUsage {
     required this.propCount,
     required this.propSize,
   });
+
+  /// Plain-map form for crossing an isolate boundary.
+  Map<String, int> toMap() => {
+    'mallocSize': mallocSize,
+    'mallocLimit': mallocLimit,
+    'memoryUsedSize': memoryUsedSize,
+    'mallocCount': mallocCount,
+    'memoryUsedCount': memoryUsedCount,
+    'atomCount': atomCount,
+    'atomSize': atomSize,
+    'strCount': strCount,
+    'strSize': strSize,
+    'objCount': objCount,
+    'objSize': objSize,
+    'propCount': propCount,
+    'propSize': propSize,
+  };
+
+  factory JsMemoryUsage.fromMap(Map<dynamic, dynamic> map) {
+    int read(String key) => (map[key] as num?)?.toInt() ?? 0;
+    return JsMemoryUsage(
+      mallocSize: read('mallocSize'),
+      mallocLimit: read('mallocLimit'),
+      memoryUsedSize: read('memoryUsedSize'),
+      mallocCount: read('mallocCount'),
+      memoryUsedCount: read('memoryUsedCount'),
+      atomCount: read('atomCount'),
+      atomSize: read('atomSize'),
+      strCount: read('strCount'),
+      strSize: read('strSize'),
+      objCount: read('objCount'),
+      objSize: read('objSize'),
+      propCount: read('propCount'),
+      propSize: read('propSize'),
+    );
+  }
 
   @override
   String toString() =>
