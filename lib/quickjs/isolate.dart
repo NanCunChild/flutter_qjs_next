@@ -222,7 +222,9 @@ class IsolateQjs {
   /// Max stack size for quickjs.
   final int? stackSize;
 
-  /// Max stack size for quickjs.
+  /// Interrupt after this many milliseconds of wall-clock JS work in an
+  /// outermost engine call (`null`/`0` = off). This is a per-call timeout; it
+  /// is not cumulative across async chunks.
   final int? timeout;
 
   /// Max memory for quickjs.
