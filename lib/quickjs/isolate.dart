@@ -106,22 +106,52 @@ dynamic _decodeData(dynamic data, {Map<dynamic, dynamic>? cache}) {
   return data;
 }
 
+dynamic _normalizeIsolateError(dynamic error, {JsInterruptReason? reason}) {
+  if (error is JSError) {
+    if (reason != null && reason != JsInterruptReason.none) {
+      error.interruptReason ??= reason;
+    }
+    final message = error.message;
+    if (error.interruptReason == null) {
+      if (message.contains('InternalError: out of memory')) {
+        error.interruptReason = JsInterruptReason.memoryLimit;
+      } else if (message.contains('InternalError: stack overflow')) {
+        error.interruptReason = JsInterruptReason.stack;
+      }
+    }
+    if (error.code == null &&
+        (message.contains('could not load module') ||
+            message.contains('Module Not found'))) {
+      error.code = 'module_not_found';
+      error.category ??= 'ModuleError';
+    }
+  }
+  return error;
+}
+
 void _runJsIsolate(Map spawnMessage) async {
   SendPort sendPort = spawnMessage[#port];
   ReceivePort port = ReceivePort();
   sendPort.send(port.sendPort);
+  final interruptAddress = spawnMessage[#interruptHandle] as int? ?? 0;
+  final interruptHandle = interruptAddress == 0
+      ? null
+      : JsInterruptHandle.fromAddress(interruptAddress);
+  final wallDeadlineMs = spawnMessage[#wallDeadlineMs] as int?;
+  final executionBudgetMs = spawnMessage[#executionBudgetMs] as int?;
   // Sources the worker can resolve on its own. Anything found here costs no
   // isolate round trip, which is the whole point of [IsolateQjs.moduleSources]
   // and [IsolateQjs.bundle].
-  final Map<String, String> localSources =
-      (spawnMessage[#moduleSources] as Map?)?.cast<String, String>() ??
-      const {};
+  final Map<String, String> localSources = Map<String, String>.from(
+    (spawnMessage[#moduleSources] as Map?)?.cast<String, String>() ?? const {},
+  );
   final bundleBytes = spawnMessage[#bundle] as Uint8List?;
   final hasRemoteHandler = spawnMessage[#hasModuleHandler] == true;
   final qjs = QuickJsRuntime2(
     stackSize: spawnMessage[#stackSize],
     timeout: spawnMessage[#timeout],
     memoryLimit: spawnMessage[#memoryLimit],
+    interruptHandle: interruptHandle,
     hostPromiseRejectionHandler: (reason) {
       sendPort.send({
         #type: #hostPromiseRejection,
@@ -131,21 +161,47 @@ void _runJsIsolate(Map spawnMessage) async {
     moduleHandler: (name) {
       final local = localSources[name];
       if (local != null) return local;
-      if (!hasRemoteHandler) throw JSError('Module Not found: $name');
+      if (!hasRemoteHandler) {
+        throw JSError(
+          'Module Not found: $name',
+          null,
+          'module_not_found',
+          'ModuleError',
+        );
+      }
       // Fallback: QuickJS's module loader is synchronous, but host resolution
       // lives on another isolate. The reply is a native source string pointer
       // written into [slot] (0 = pending, -1 = error) and the worker parks with
       // 1ms sleeps. Every module costs at least one such round trip, so prefer
-      // [IsolateQjs.bundle] / [IsolateQjs.moduleSources] for known graphs.
+      // [IsolateQjs.bundle] / [IsolateQjs.moduleSources] / the per-evaluate
+      // `moduleSources` argument for known graphs.
       final slot = calloc<IntPtr>();
       slot.value = 0;
       sendPort.send({#type: #module, #name: name, #slot: slot.address});
       while (slot.value == 0) {
         sleep(const Duration(milliseconds: 1));
+        if (interruptHandle != null &&
+            interruptHandle.reason != JsInterruptReason.none) {
+          calloc.free(slot);
+          throw JSError(
+            'Module load interrupted: $name',
+            null,
+            'cancelled',
+            'CancellationError',
+            interruptHandle.reason,
+          );
+        }
       }
       final addr = slot.value;
       calloc.free(slot);
-      if (addr == -1) throw JSError('Module Not found: $name');
+      if (addr == -1) {
+        throw JSError(
+          'Module Not found: $name',
+          null,
+          'module_not_found',
+          'ModuleError',
+        );
+      }
       final ret = Pointer<Utf8>.fromAddress(addr);
       final retString = ret.toDartString();
       malloc.free(ret);
@@ -158,7 +214,24 @@ void _runJsIsolate(Map spawnMessage) async {
       ? null
       : JsModuleBundle.fromBytes(bundleBytes);
   bundle?.install(qjs);
-  port.listen((msg) async {
+  var interruptsArmed = false;
+  void armInterrupts() {
+    if (interruptsArmed) return;
+    interruptsArmed = true;
+    final handle = interruptHandle;
+    if (handle == null) return;
+    if (executionBudgetMs != null && executionBudgetMs > 0) {
+      handle.resetBudget(Duration(milliseconds: executionBudgetMs));
+    }
+    if (wallDeadlineMs != null && wallDeadlineMs > 0) {
+      handle.setDeadlineIn(Duration(milliseconds: wallDeadlineMs));
+    }
+  }
+
+  var closed = false;
+  Future<void> commandQueue = Future.value();
+
+  Future<void> processMessage(dynamic msg) async {
     dynamic data;
     SendPort? msgPort = msg[#port];
     try {
@@ -180,6 +253,11 @@ void _runJsIsolate(Map spawnMessage) async {
       }
       switch (msg[#type]) {
         case #evaluate:
+          armInterrupts();
+          final perRunSources = msg[#moduleSources];
+          if (perRunSources is Map) {
+            localSources.addAll(perRunSources.cast<String, String>());
+          }
           // QuickJsRuntime2.evaluate wraps the result in a JsEvalResult and
           // reports errors via isError instead of throwing. Unwrap here so the
           // error travels back through the #error channel and Promises resolve
@@ -189,16 +267,25 @@ void _runJsIsolate(Map spawnMessage) async {
             name: msg[#name],
             evalFlags: msg[#flag],
           );
-          if (r.isError) throw r.rawResult;
+          if (r.isError) throw _normalizeIsolateError(r.rawResult);
           data = await r.rawResult;
           break;
         case #evaluateBundleEntry:
+          armInterrupts();
+          final perRunSources = msg[#moduleSources];
+          if (perRunSources is Map) {
+            localSources.addAll(perRunSources.cast<String, String>());
+          }
           if (bundle == null) throw JSError('IsolateQjs has no module bundle');
           final r = qjs.evaluateBytecode(bundle.modules[bundle.entry]!);
-          if (r.isError) throw r.rawResult;
+          if (r.isError) throw _normalizeIsolateError(r.rawResult);
           data = await r.rawResult;
           break;
+        case #memory:
+          data = qjs.getMemoryUsage()?.toMap();
+          break;
         case #close:
+          closed = true;
           data = false;
           qjs.port.close();
           qjs.close();
@@ -208,8 +295,20 @@ void _runJsIsolate(Map spawnMessage) async {
       }
       if (msgPort != null) msgPort.send(_encodeData(data));
     } catch (e) {
-      if (msgPort != null) msgPort.send({#error: _encodeData(e)});
+      final err = _normalizeIsolateError(e);
+      if (msgPort != null) msgPort.send({#error: _encodeData(err)});
     }
+  }
+
+  port.listen((msg) {
+    commandQueue = commandQueue
+        .then((_) async {
+          if (closed) return;
+          await processMessage(msg);
+        })
+        .catchError((e) {
+          FlutterQjsLogger.error('IsolateQjs worker command failed', e);
+        });
   });
   await qjs.dispatch();
 }
@@ -218,24 +317,58 @@ typedef _JsAsyncModuleHandler = Future<String> Function(String name);
 
 class IsolateQjs {
   Future<SendPort>? _sendPort;
+  Future<Isolate>? _isolateFuture;
+  Isolate? _isolate;
+  ReceivePort? _port;
+  ReceivePort? _errorPort;
+  ReceivePort? _exitPort;
+  Completer<void>? _exitCompleter;
+  JsInterruptHandle? _interruptHandle;
+  _IsolateHostSession _hostSession = _IsolateHostSession();
+  final Map<ReceivePort, Completer<dynamic>> _pendingRequests = {};
+  Future<dynamic>? _closeFuture;
+  Future<void>? _terminatedFuture;
+  Timer? _wallTimer;
+  bool _deadlineArmed = false;
+  bool _closing = false;
+  bool _terminated = false;
+  bool _pendingInterrupt = false;
+  bool _handleFreePending = false;
+  bool _deadlineExpired = false;
+  int _engineGeneration = 0;
+  String? _cancelReason;
+  JsInterruptReason _lastInterruptReason = JsInterruptReason.none;
 
   /// Max stack size for quickjs.
   final int? stackSize;
 
   /// Interrupt after this many milliseconds of wall-clock JS work in an
   /// outermost engine call (`null`/`0` = off). This is a per-call timeout; it
-  /// is not cumulative across async chunks.
+  /// is not cumulative across async chunks. Prefer [executionBudget] for a
+  /// budget across awaits and [wallDeadline] for a whole run deadline.
   final int? timeout;
 
   /// Max memory for quickjs.
   final int? memoryLimit;
 
+  /// Maximum wall-clock duration from the first evaluate until the run is
+  /// abandoned (`null` or non-positive = off). Unlike [timeout], this spans
+  /// async chunks; a host Timer also abandons pending host calls at the
+  /// deadline while JS is idle.
+  final Duration? wallDeadline;
+
+  /// Cumulative JS-execution time budget across calls and async chunks
+  /// (`null` or non-positive = off). Time spent waiting on host Futures does
+  /// not consume it.
+  final Duration? executionBudget;
+
   /// Asynchronously handler to manage js module.
   ///
   /// QuickJS resolves imports synchronously, so every module this handler
   /// serves costs a round trip to the spawning isolate while the worker is
-  /// parked. Prefer [bundle] (or [moduleSources]) whenever the import graph is
-  /// known up front; keep this handler for genuinely dynamic resolution.
+  /// parked. Prefer [bundle] (or [moduleSources] / per-evaluate sources) when
+  /// the import graph is known up front; keep this handler for genuinely
+  /// dynamic resolution.
   final _JsAsyncModuleHandler? moduleHandler;
 
   /// Modules compiled to bytecode ahead of time. They are registered in the
@@ -270,6 +403,8 @@ class IsolateQjs {
     this.stackSize,
     this.timeout,
     this.memoryLimit,
+    this.wallDeadline,
+    this.executionBudget,
     this.hostPromiseRejectionHandler,
   });
 
@@ -281,6 +416,8 @@ class IsolateQjs {
   /// worker/JS never sees Dart closure internals. **Inject-once**: must be
   /// called before the first [evaluate]; runtime mutation is rejected.
   void setHostFunctions(Map<String, Function> functions) {
+    if (_terminated) throw StateError('IsolateQjs was terminated');
+    if (_closing) throw StateError('IsolateQjs is closing');
     if (_hostFunctionsBound) {
       throw StateError(
         'host functions must be registered before evaluate (inject-once)',
@@ -289,122 +426,442 @@ class IsolateQjs {
     functions.forEach((k, v) {
       // Dispose any prior registration for this key so repeated/accumulating
       // pre-evaluate calls don't leak IsolateFunction handlers.
-      _hostFunctions[k]?.destroy();
-      _hostFunctions[k] = IsolateFunction(v);
+      _hostFunctions[k]?._destroy();
+      _hostFunctions[k] = IsolateFunction._withSession(v, _hostSession);
     });
   }
 
+  void _cleanupHostState() {
+    _hostSession.close();
+    for (final handler in _hostFunctions.values) {
+      try {
+        handler._destroy();
+      } catch (_) {}
+    }
+    _hostFunctions.clear();
+    _hostFunctionsBound = false;
+    _hostSession = _IsolateHostSession();
+  }
+
+  void _armDeadline() {
+    if (_deadlineArmed) return;
+    _deadlineArmed = true;
+    final deadline = wallDeadline;
+    if (deadline == null || deadline.inMilliseconds <= 0) return;
+    _wallTimer = Timer(deadline, () {
+      if (_terminated || _sendPort == null) return;
+      _deadlineExpired = true;
+      _lastInterruptReason = JsInterruptReason.wallDeadline;
+      // Wake JS that is waiting for a host Future; native deadline handles
+      // active JS polling.
+      _hostSession.close(reason: JsInterruptReason.wallDeadline);
+    });
+  }
+
+  void _failPending(JSError error) {
+    for (final completer in List<Completer<dynamic>>.from(
+      _pendingRequests.values,
+    )) {
+      if (!completer.isCompleted) {
+        completer.completeError(error);
+      }
+    }
+  }
+
+  dynamic _decorateError(dynamic error) {
+    if (error is JSError) {
+      final handle = _interruptHandle;
+      final reason = _deadlineExpired
+          ? JsInterruptReason.wallDeadline
+          : (handle == null ? JsInterruptReason.none : handle.reason);
+      if (error.interruptReason == null && reason != JsInterruptReason.none) {
+        error.interruptReason = reason;
+      }
+      if (error.interruptReason != null &&
+          error.interruptReason != JsInterruptReason.none) {
+        _lastInterruptReason = error.interruptReason!;
+      }
+      return _normalizeIsolateError(error);
+    }
+    return error;
+  }
+
+  Future<dynamic> _sendRequest(SendPort sendPort, Map msg) async {
+    final receivePort = ReceivePort();
+    final completer = Completer<dynamic>();
+    _pendingRequests[receivePort] = completer;
+    receivePort.listen((result) {
+      if (completer.isCompleted) return;
+      if (result is Map && result.containsKey(#error)) {
+        completer.completeError(_decorateError(_decodeData(result[#error])));
+      } else {
+        completer.complete(_decodeData(result));
+      }
+    });
+    sendPort.send({...msg, #port: receivePort.sendPort});
+    try {
+      return await completer.future;
+    } finally {
+      _pendingRequests.remove(receivePort);
+      receivePort.close();
+    }
+  }
+
+  Future<bool> _waitForExit(Duration timeout) async {
+    final completer = _exitCompleter;
+    if (completer == null) return true;
+    if (completer.isCompleted) return true;
+    try {
+      await completer.future.timeout(timeout);
+      return true;
+    } on TimeoutException {
+      return completer.isCompleted;
+    }
+  }
+
+  void _teardown({required bool freeHandle, bool closeExitPort = true}) {
+    _wallTimer?.cancel();
+    _wallTimer = null;
+    _deadlineArmed = false;
+    _deadlineExpired = false;
+    _sendPort = null;
+    _isolate = null;
+    _isolateFuture = null;
+    try {
+      _port?.close();
+    } catch (_) {}
+    try {
+      _errorPort?.close();
+    } catch (_) {}
+    _port = null;
+    _errorPort = null;
+    if (closeExitPort) {
+      try {
+        _exitPort?.close();
+      } catch (_) {}
+      _exitPort = null;
+      _exitCompleter = null;
+    }
+    _cleanupHostState();
+    if (freeHandle) {
+      try {
+        _interruptHandle?.dispose();
+      } catch (_) {}
+      _interruptHandle = null;
+      _handleFreePending = false;
+    } else if (_interruptHandle != null) {
+      _handleFreePending = true;
+    }
+  }
+
+  void _handleExit() {
+    final completer = _exitCompleter;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
+    }
+    if (_handleFreePending) {
+      try {
+        _interruptHandle?.dispose();
+      } catch (_) {}
+      _interruptHandle = null;
+      _handleFreePending = false;
+      try {
+        _exitPort?.close();
+      } catch (_) {}
+      _exitPort = null;
+      _exitCompleter = null;
+      return;
+    }
+    if (!_closing && !_terminated && _sendPort != null) {
+      final error = JSError(
+        'IsolateQjs worker exited unexpectedly',
+        null,
+        'isolate_exited',
+        'IsolateError',
+      );
+      _failPending(error);
+      _teardown(freeHandle: true);
+    }
+  }
+
   void _ensureEngine() {
+    if (_terminated) throw StateError('IsolateQjs was terminated');
+    if (_closing) throw StateError('IsolateQjs is closing');
     if (_sendPort != null) return;
-    ReceivePort port = ReceivePort();
-    Isolate.spawn(_runJsIsolate, {
-      #port: port.sendPort,
-      #stackSize: stackSize,
-      #timeout: timeout,
-      #memoryLimit: memoryLimit,
-      #bundle: bundle?.toBytes(),
-      #moduleSources: moduleSources,
-      #hasModuleHandler: moduleHandler != null,
-    }, errorsAreFatal: true);
+    final port = ReceivePort();
+    final errorPort = ReceivePort();
+    final exitPort = ReceivePort();
+    final exitCompleter = Completer<void>();
+    final handle = JsInterruptHandle.create();
+    _port = port;
+    _errorPort = errorPort;
+    _exitPort = exitPort;
+    _exitCompleter = exitCompleter;
+    _interruptHandle = handle;
+    _engineGeneration++;
+    final generation = _engineGeneration;
+    if (_pendingInterrupt) {
+      _pendingInterrupt = false;
+      handle.cancel();
+    }
     final completer = Completer<SendPort>();
-    port.listen(
-      (msg) async {
-        if (msg is SendPort && !completer.isCompleted) {
-          completer.complete(msg);
-          return;
-        }
-        switch (msg[#type]) {
-          case #hostPromiseRejection:
-            try {
-              final err = _decodeData(msg[#reason]);
-              if (hostPromiseRejectionHandler != null) {
-                hostPromiseRejectionHandler!(err);
-              } else {
-                FlutterQjsLogger.warning('Unhandled promise rejection', err);
-              }
-            } catch (e) {
-              FlutterQjsLogger.error('Host promise rejection handler error', e);
-            }
-            break;
-          case #module:
-            final slot = Pointer<IntPtr>.fromAddress(msg[#slot] as int);
-            try {
-              if (moduleHandler == null) {
-                slot.value = -1;
-              } else {
-                final source = await moduleHandler!(msg[#name] as String);
-                slot.value = source.toNativeUtf8().address;
-              }
-            } catch (e) {
-              slot.value = -1;
-            }
-            break;
-        }
+    _sendPort = completer.future;
+    final isolateFuture = Isolate.spawn(
+      _runJsIsolate,
+      {
+        #port: port.sendPort,
+        #stackSize: stackSize,
+        #timeout: timeout,
+        #memoryLimit: memoryLimit,
+        #bundle: bundle?.toBytes(),
+        #moduleSources: moduleSources,
+        #hasModuleHandler: moduleHandler != null,
+        #interruptHandle: handle.address,
+        #wallDeadlineMs: wallDeadline?.inMilliseconds,
+        #executionBudgetMs: executionBudget?.inMilliseconds,
       },
-      onDone: () {
-        close();
-        if (!completer.isCompleted) {
-          completer.completeError(JSError('isolate close'));
-        }
+      errorsAreFatal: true,
+      onError: errorPort.sendPort,
+      onExit: exitPort.sendPort,
+      debugName: 'IsolateQjs',
+    );
+    _isolateFuture = isolateFuture;
+    isolateFuture.then(
+      (isolate) {
+        if (_isolateFuture == isolateFuture) _isolate = isolate;
+      },
+      onError: (Object error, StackTrace stack) {
+        if (_sendPort != completer.future) return;
+        _failPending(
+          JSError(
+            'IsolateQjs spawn failed: $error',
+            stack.toString(),
+            'isolate_spawn_failed',
+            'IsolateError',
+          ),
+        );
       },
     );
-    _sendPort = completer.future;
+    errorPort.listen((msg) {
+      if (generation != _engineGeneration) return;
+      dynamic detail = msg;
+      String? stack;
+      if (msg is List && msg.isNotEmpty) {
+        detail = msg[0];
+        if (msg.length > 1 && msg[1] != null) stack = msg[1].toString();
+      }
+      _failPending(
+        JSError(
+          'IsolateQjs worker error: $detail',
+          stack,
+          'isolate_error',
+          'IsolateError',
+        ),
+      );
+    });
+    exitPort.listen((_) {
+      if (generation != _engineGeneration) return;
+      _handleExit();
+    });
+    port.listen((msg) async {
+      if (msg is SendPort && !completer.isCompleted) {
+        completer.complete(msg);
+        return;
+      }
+      switch (msg[#type]) {
+        case #hostPromiseRejection:
+          try {
+            final err = _decodeData(msg[#reason]);
+            if (hostPromiseRejectionHandler != null) {
+              hostPromiseRejectionHandler!(err);
+            } else {
+              FlutterQjsLogger.warning('Unhandled promise rejection', err);
+            }
+          } catch (e) {
+            FlutterQjsLogger.error('Host promise rejection handler error', e);
+          }
+          break;
+        case #module:
+          final slot = Pointer<IntPtr>.fromAddress(msg[#slot] as int);
+          final requestSession = _hostSession;
+          try {
+            if (moduleHandler == null) {
+              if (!requestSession.closed &&
+                  _hostSession == requestSession &&
+                  generation == _engineGeneration) {
+                slot.value = -1;
+              }
+            } else {
+              final source = await moduleHandler!(msg[#name] as String);
+              if (requestSession.closed ||
+                  _hostSession != requestSession ||
+                  generation != _engineGeneration) {
+                return;
+              }
+              slot.value = source.toNativeUtf8().address;
+            }
+          } catch (e) {
+            if (!requestSession.closed &&
+                _hostSession == requestSession &&
+                generation == _engineGeneration) {
+              slot.value = -1;
+            }
+          }
+          break;
+      }
+    });
+  }
+
+  /// Immediately requests cooperative interruption from the host isolate.
+  ///
+  /// The native atomic cancel flag is visible to QuickJS's interrupt polling
+  /// without passing a message through the blocked worker. Pending host calls
+  /// are rejected with a structured cancellation error.
+  void interrupt([String reason = 'cancelled']) {
+    _cancelReason = reason;
+    _lastInterruptReason = JsInterruptReason.cancelled;
+    if (_sendPort == null) {
+      _pendingInterrupt = true;
+      return;
+    }
+    _hostSession.close();
+    _interruptHandle?.cancel();
+  }
+
+  /// Last interruption reason observed on this isolate wrapper.
+  JsInterruptReason get lastInterruptReason {
+    if (_lastInterruptReason != JsInterruptReason.none) {
+      return _lastInterruptReason;
+    }
+    final handle = _interruptHandle;
+    return handle == null ? JsInterruptReason.none : handle.reason;
+  }
+
+  /// Number of host-function invocations currently awaited by the bridge.
+  int get pendingHostCallCount => _hostSession.pendingHostCalls;
+
+  /// Query the worker's QuickJS heap usage. Returns `null` when no engine is
+  /// running (or after disposal/termination).
+  Future<JsMemoryUsage?> memoryUsage() async {
+    final sendPortFuture = _sendPort;
+    if (sendPortFuture == null || _terminated) return null;
+    try {
+      final sendPort = await sendPortFuture;
+      final data = await _sendRequest(sendPort, {#type: #memory});
+      if (data is Map) return JsMemoryUsage.fromMap(data);
+      return null;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Free Runtime and close isolate thread that can be recreate when evaluate again.
   Future<dynamic>? close() {
-    // Host-function handlers are reclaimed by the existing IsolateFunction
-    // refcount path: when the worker frees its runtime on #close, the bound
-    // globalThis functions are GC'd, and their cross-isolate #free messages
-    // remove the handlers registered here. Manually destroying them up-front
-    // races those late messages ("handler released"), so we don't.
-    _hostFunctions.clear();
-    _hostFunctionsBound = false;
-    final sendPort = _sendPort;
-    _sendPort = null;
-    if (sendPort == null) return null;
-    final ret = sendPort.then((sendPort) async {
-      final closePort = ReceivePort();
-      sendPort.send({#type: #close, #port: closePort.sendPort});
-      final result = await closePort.first;
-      closePort.close();
-      if (result is Map && result.containsKey(#error)) {
-        throw _decodeData(result[#error]);
+    if (_terminated) return null;
+    if (_closeFuture != null) return _closeFuture;
+    if (_sendPort == null) {
+      _cleanupHostState();
+      return null;
+    }
+    _closing = true;
+    final future = () async {
+      try {
+        final sendPort = await _sendPort!;
+        final result = await _sendRequest(sendPort, {#type: #close});
+        await _waitForExit(const Duration(seconds: 2));
+        _teardown(freeHandle: true);
+        return result;
+      } catch (e) {
+        if (!_terminated) _teardown(freeHandle: true);
+        rethrow;
+      } finally {
+        _closeFuture = null;
+        if (!_terminated) _closing = false;
       }
-      return _decodeData(result);
-    });
-    return ret;
+    }();
+    _closeFuture = future;
+    return future;
+  }
+
+  /// Interrupts any running JS, rejects pending host calls, and waits for the
+  /// worker to exit within [grace], force-killing it as a fallback.
+  Future<void> terminate({Duration grace = const Duration(seconds: 1)}) {
+    final existing = _terminatedFuture;
+    if (existing != null) return existing;
+    final future = _terminateInternal(grace);
+    _terminatedFuture = future;
+    return future;
+  }
+
+  Future<void> _terminateInternal(Duration grace) async {
+    _closing = true;
+    _lastInterruptReason = JsInterruptReason.cancelled;
+    _cancelReason ??= 'cancelled';
+    _interruptHandle?.cancel();
+    _hostSession.close();
+    _failPending(
+      JSError(
+        'IsolateQjs terminated',
+        null,
+        'cancelled',
+        'CancellationError',
+        JsInterruptReason.cancelled,
+      ),
+    );
+    if (_sendPort == null) {
+      _teardown(freeHandle: true);
+      _terminated = true;
+      _closing = false;
+      return;
+    }
+    try {
+      final sendPort = await _sendPort!.timeout(grace);
+      sendPort.send({#type: #close});
+    } catch (_) {}
+    var exited = await _waitForExit(grace);
+    if (!exited) {
+      try {
+        _isolate?.kill(priority: Isolate.immediate);
+      } catch (_) {}
+      exited = await _waitForExit(grace);
+    }
+    _terminated = true;
+    _teardown(freeHandle: exited, closeExitPort: exited);
+    _closing = false;
   }
 
   /// Evaluate js script.
+  ///
+  /// Optional [moduleSources] adds or updates module names for this worker
+  /// before evaluation (they remain available to later imports in the same
+  /// worker lifecycle), avoiding a [moduleHandler] round trip.
   Future<dynamic> evaluate(
     String command, {
     String? name,
     int? evalFlags,
+    Map<String, String>? moduleSources,
   }) async {
+    if (_terminated) throw StateError('IsolateQjs was terminated');
+    if (_closing) throw StateError('IsolateQjs is closing');
+    _armDeadline();
     _ensureEngine();
-    final evaluatePort = ReceivePort();
     final sendPort = await _sendPort!;
-    final msg = {
+    final msg = <dynamic, dynamic>{
       #type: #evaluate,
       #command: command,
       #name: name,
       #flag: evalFlags,
-      #port: evaluatePort.sendPort,
     };
+    if (moduleSources != null && moduleSources.isNotEmpty) {
+      msg[#moduleSources] = Map<String, String>.from(moduleSources);
+    }
     // Inject host functions once, on the first evaluate that follows
     // setHostFunctions. Encoded as IsolateFunction refs (id + handle port).
     if (_hostFunctions.isNotEmpty && !_hostFunctionsBound) {
       msg[#functions] = _encodeData(_hostFunctions);
       _hostFunctionsBound = true;
     }
-    sendPort.send(msg);
-    final result = await evaluatePort.first;
-    evaluatePort.close();
-    if (result is Map && result.containsKey(#error)) {
-      throw _decodeData(result[#error]);
-    }
-    return _decodeData(result);
+    return _sendRequest(sendPort, msg);
   }
 
   /// Evaluate the entry module of [bundle] in the worker.
@@ -412,27 +869,25 @@ class IsolateQjs {
   /// The whole graph is already compiled and registered, so this runs the entry
   /// without parsing anything and without a single module round trip. Throws a
   /// [JSError] when the instance was built without a bundle.
-  Future<dynamic> evaluateBundleEntry() async {
+  Future<dynamic> evaluateBundleEntry({
+    Map<String, String>? moduleSources,
+  }) async {
     if (bundle == null) {
       throw JSError('IsolateQjs was created without a module bundle');
     }
+    if (_terminated) throw StateError('IsolateQjs was terminated');
+    if (_closing) throw StateError('IsolateQjs is closing');
+    _armDeadline();
     _ensureEngine();
-    final evaluatePort = ReceivePort();
     final sendPort = await _sendPort!;
-    final msg = {
-      #type: #evaluateBundleEntry,
-      #port: evaluatePort.sendPort,
-    };
+    final msg = <dynamic, dynamic>{#type: #evaluateBundleEntry};
+    if (moduleSources != null && moduleSources.isNotEmpty) {
+      msg[#moduleSources] = Map<String, String>.from(moduleSources);
+    }
     if (_hostFunctions.isNotEmpty && !_hostFunctionsBound) {
       msg[#functions] = _encodeData(_hostFunctions);
       _hostFunctionsBound = true;
     }
-    sendPort.send(msg);
-    final result = await evaluatePort.first;
-    evaluatePort.close();
-    if (result is Map && result.containsKey(#error)) {
-      throw _decodeData(result[#error]);
-    }
-    return _decodeData(result);
+    return _sendRequest(sendPort, msg);
   }
 }
