@@ -1,6 +1,6 @@
 # Elecon integration suggestions: interruption, termination, and per-call lifecycle
 
-Status: suggestion note from integrating `flutter_qjs_next` in a Flutter host that runs each trusted school script in a fresh background `IsolateQjs`. Verified against the 1.5.2 source tree; corrections and implementation constraints are folded in below. The interrupt handle, deterministic lifecycle, structured errors, per-evaluate module sources, and metrics described here are implemented in the current tree (see `CHANGELOG.md`).
+Status: suggestion note from integrating `flutter_qjs_next` in a Flutter host that runs each trusted school script in a fresh background `IsolateQjs`. Verified against the 1.6.0 source tree; corrections and implementation constraints are folded in below. The interrupt handle, deterministic lifecycle, structured errors, per-evaluate module sources, and metrics described here are implemented in the current tree (see `CHANGELOG.md`).
 
 ## Usage profile
 
@@ -126,4 +126,4 @@ Regression matrix to add in `example/test`:
 
 ## Compatibility note for Elecon
 
-Package-side constraints are verified in this repository: `pubspec.yaml` is 1.5.2 with `sdk: ^3.10.0` and `flutter: >=3.44.0`, so Elecon's reported Flutter 3.47.9 / Dart 3.13.7 baseline satisfies them by semver, and the 1.5.0 Web API module changes only affect callers that install `JsWebApis`. Elecon's own pin, static analysis, test run, and non-use of `JsWebApis` are host-repository facts and cannot be verified from this package. The main integration value of a follow-up release is the atomic interruption/termination API above, not the Web API changes.
+Package-side constraints are verified in this repository: `pubspec.yaml` is 1.6.0 with `sdk: ^3.10.0` and `flutter: >=3.44.0`, so Elecon's reported Flutter 3.47.9 / Dart 3.13.7 baseline satisfies them by semver, and the 1.5.0 Web API module changes only affect callers that install `JsWebApis`. Elecon's own pin, static analysis, test run, and non-use of `JsWebApis` are host-repository facts and cannot be verified from this package. The main integration value of a follow-up release is the atomic interruption/termination API above, not the Web API changes.
