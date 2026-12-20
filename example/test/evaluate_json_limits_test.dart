@@ -1,12 +1,12 @@
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('evaluateJson – normal behaviour', () {
-    late JavascriptRuntime runtime;
+    late JsRuntime runtime;
 
     setUp(() {
-      runtime = getJavascriptRuntime(timeout: 2000);
+      runtime = createJsRuntime(callTimeout: const Duration(seconds: 2));
     });
 
     tearDown(() {
@@ -14,34 +14,34 @@ void main() {
     });
 
     test('plain number', () {
-      expect(runtime.evaluateJson('42'), 42);
+      expect(runtime.evalJson('42'), 42);
     });
 
     test('plain string', () {
-      expect(runtime.evaluateJson('"hello"'), 'hello');
+      expect(runtime.evalJson('"hello"'), 'hello');
     });
 
     test('boolean', () {
-      expect(runtime.evaluateJson('true'), true);
-      expect(runtime.evaluateJson('false'), false);
+      expect(runtime.evalJson('true'), true);
+      expect(runtime.evalJson('false'), false);
     });
 
     test('null', () {
-      expect(runtime.evaluateJson('null'), isNull);
+      expect(runtime.evalJson('null'), isNull);
     });
 
     test('flat array', () {
-      final r = runtime.evaluateJson('[1, 2, 3]');
+      final r = runtime.evalJson('[1, 2, 3]');
       expect(r, [1, 2, 3]);
     });
 
     test('flat object', () {
-      final r = runtime.evaluateJson('({"a": 1, "b": "two"})');
+      final r = runtime.evalJson('({"a": 1, "b": "two"})');
       expect(r, {'a': 1, 'b': 'two'});
     });
 
     test('nested object and array', () {
-      final r = runtime.evaluateJson('({"arr": [1, {"x": 2}], "str": "ok"})');
+      final r = runtime.evalJson('({"arr": [1, {"x": 2}], "str": "ok"})');
       expect(r, {
         'arr': [
           1,
@@ -53,10 +53,10 @@ void main() {
   });
 
   group('evaluateJson – non-JSON-serializable values', () {
-    late JavascriptRuntime runtime;
+    late JsRuntime runtime;
 
     setUp(() {
-      runtime = getJavascriptRuntime(timeout: 2000);
+      runtime = createJsRuntime(callTimeout: const Duration(seconds: 2));
     });
 
     tearDown(() {
@@ -64,7 +64,7 @@ void main() {
     });
 
     test('object containing a function — function property dropped', () {
-      final r = runtime.evaluateJson('({a: 1, f: function(){ return 2; }})');
+      final r = runtime.evalJson('({a: 1, f: function(){ return 2; }})');
       // JSON.stringify drops functions → "f" absent.
       expect(r, isA<Map>());
       final m = r as Map;
@@ -74,7 +74,7 @@ void main() {
     });
 
     test('array containing a function — function slots become null', () {
-      final r = runtime.evaluateJson('[1, function(){ return 2; }, 3]');
+      final r = runtime.evalJson('[1, function(){ return 2; }, 3]');
       expect(r, isA<List>());
       final arr = r as List;
       expect(arr[0], 1);
@@ -84,7 +84,7 @@ void main() {
     });
 
     test('undefined value in object', () {
-      final r = runtime.evaluateJson('({a: undefined, b: 2})');
+      final r = runtime.evalJson('({a: undefined, b: 2})');
       final m = r as Map;
       expect(m['b'], 2);
       // QuickJS JSON.stringify drops undefined-valued properties.
@@ -93,7 +93,7 @@ void main() {
     });
 
     test('undefined in array becomes null', () {
-      final r = runtime.evaluateJson('[1, undefined, 3]');
+      final r = runtime.evalJson('[1, undefined, 3]');
       final arr = r as List;
       expect(arr[0], 1);
       expect(arr[1], isNull,
@@ -104,7 +104,7 @@ void main() {
     test('BigInt value — TypeError from JSON.stringify', () {
       Object? caught;
       try {
-        runtime.evaluateJson('42n');
+        runtime.evalJson('42n');
       } catch (e) {
         caught = e;
       }
@@ -117,7 +117,7 @@ void main() {
     test('circular reference — TypeError', () {
       Object? caught;
       try {
-        runtime.evaluateJson('(()=>{ const o={}; o.self=o; return o; })()');
+        runtime.evalJson('(()=>{ const o={}; o.self=o; return o; })()');
       } catch (e) {
         caught = e;
       }
@@ -126,28 +126,28 @@ void main() {
     });
 
     test('NaN value', () {
-      final r = runtime.evaluateJson('NaN');
+      final r = runtime.evalJson('NaN');
       // JSON.stringify(NaN) → 'null'.
       expect(r, isNull);
     });
 
     test('Infinity value', () {
-      final r = runtime.evaluateJson('Infinity');
+      final r = runtime.evalJson('Infinity');
       // JSON.stringify(Infinity) → 'null'.
       expect(r, isNull);
     });
 
     test('-Infinity value', () {
-      final r = runtime.evaluateJson('-Infinity');
+      final r = runtime.evalJson('-Infinity');
       expect(r, isNull);
     });
   });
 
   group('evaluateJson – error scenarios', () {
-    late JavascriptRuntime runtime;
+    late JsRuntime runtime;
 
     setUp(() {
-      runtime = getJavascriptRuntime(timeout: 2000);
+      runtime = createJsRuntime(callTimeout: const Duration(seconds: 2));
     });
 
     tearDown(() {
@@ -156,20 +156,20 @@ void main() {
 
     test('syntax error throws', () {
       expect(
-        () => runtime.evaluateJson('{invalid json syntax}}'),
+        () => runtime.evalJson('{invalid json syntax}}'),
         throwsA(anything),
       );
     });
 
     test('runtime error (undefined variable) throws', () {
       expect(
-        () => runtime.evaluateJson('thisDoesNotExist + 1'),
+        () => runtime.evalJson('thisDoesNotExist + 1'),
         throwsA(anything),
       );
     });
 
     test('Promise is not resolved (returns empty object)', () {
-      final r = runtime.evaluateJson('Promise.resolve(42)');
+      final r = runtime.evalJson('Promise.resolve(42)');
       // JSON.stringify on a Promise returns nothing useful.
       // QuickJS JSON.stringify on a Promise returns an empty object '{}'.
       expect(r, isA<Map>());

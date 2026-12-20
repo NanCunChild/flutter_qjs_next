@@ -1,5 +1,5 @@
 // Headers / Request / Response differential tests against Node.js 24.
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// (async JS body, JSON.stringify of the result in Node).
@@ -71,25 +71,31 @@ const _cases = <(String, String)>[
 ];
 
 void main() {
-  late QuickJsRuntime2 js;
+  late QuickJsRuntime js;
 
   setUp(() {
-    js = QuickJsRuntime2(timeout: 10000, webApis: const JsWebApis.standard());
+    js = QuickJsRuntime(
+      callTimeout: const Duration(seconds: 10),
+      webApis: const JsWebApis.standard(),
+    );
   });
   tearDown(() => js.dispose());
 
   Future<String> run(String body) async {
-    final started = js.evaluate(
-      '(async () => { $body })().then('
-      '(v) => { const s = JSON.stringify(v); return s === undefined ? "undefined" : s; },'
-      '(e) => "THROWS:" + e.constructor.name)',
-    );
-    if (started.isError) return 'EVAL-ERROR:${started.stringResult}';
-    final settled = await js.handlePromise(
-      started,
-      timeout: const Duration(seconds: 10),
-    );
-    return '${settled.rawResult}';
+    try {
+      final started = js.eval(
+        '(async () => { $body })().then('
+        '(v) => { const s = JSON.stringify(v); return s === undefined ? "undefined" : s; },'
+        '(e) => "THROWS:" + e.constructor.name)',
+      );
+      final settled = await js.awaitPromise(
+        started,
+        timeout: const Duration(seconds: 10),
+      );
+      return '$settled';
+    } on JsError catch (e) {
+      return 'EVAL-ERROR:$e';
+    }
   }
 
   test('HTTP types behave like Node', () async {
@@ -105,11 +111,11 @@ void main() {
 
   test('HTTP objects are not structured-cloneable', () {
     expect(
-      js.evaluate(r"""
+      js.eval(r"""
         [new Headers(), new Request('http://x.test'), new Response()].map((v) => {
           try { structuredClone(v); return 'cloned'; } catch (e) { return e.name; }
         })
-      """).rawResult,
+      """),
       ['DataCloneError', 'DataCloneError', 'DataCloneError'],
     );
   });

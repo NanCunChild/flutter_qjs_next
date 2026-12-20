@@ -3,7 +3,7 @@
 // commit message); QuickJS must agree field by field.
 import 'dart:convert';
 
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// (input, base, [href, protocol, username, password, host, hostname, port,
@@ -1251,10 +1251,13 @@ const _opCases = <(String, String)>[
 ];
 
 void main() {
-  late QuickJsRuntime2 js;
+  late QuickJsRuntime js;
 
   setUp(() {
-    js = QuickJsRuntime2(timeout: 5000, webApis: const JsWebApis.standard());
+    js = QuickJsRuntime(
+      callTimeout: const Duration(seconds: 5),
+      webApis: const JsWebApis.standard(),
+    );
   });
   tearDown(() => js.dispose());
 
@@ -1275,7 +1278,7 @@ void main() {
           }
         });
       })""";
-    final actual = js.evaluateJson('$script($inputs)') as List;
+    final actual = js.evalJson('$script($inputs)') as List;
 
     final failures = <String>[];
     for (var i = 0; i < _parseCases.length; i++) {
@@ -1294,10 +1297,12 @@ void main() {
   test('setters and URLSearchParams match Node', () {
     final failures = <String>[];
     for (final (body, expected) in _opCases) {
-      final result = js.evaluate('(function () { $body })()');
-      final got = result.isError
-          ? 'THROWS:${_errorName(result.stringResult)}'
-          : '${result.rawResult}';
+      String got;
+      try {
+        got = '${js.eval('(function () { $body })()')}';
+      } on JsError catch (e) {
+        got = 'THROWS:${_errorName(e.toString())}';
+      }
       if (got != expected) {
         failures.add('$body\n  node: $expected\n  qjs : $got');
       }
@@ -1306,13 +1311,13 @@ void main() {
   });
 
   test('URL objects are not structured-cloneable', () {
-    final result = js.evaluate(
+    final result = js.eval(
       r"""
       (() => { try { structuredClone(new URL('http://x.test')); return 'cloned'; }
         catch (e) { return e.name; } })()
       """,
     );
-    expect(result.rawResult, 'DataCloneError');
+    expect(result, 'DataCloneError');
   });
 }
 

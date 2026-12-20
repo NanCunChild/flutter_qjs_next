@@ -1,5 +1,5 @@
 // Module selection and dependency closure (doc/design/2026-09-13-web-apis.md).
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -7,11 +7,12 @@ void main() {
       config.resolvedModules.map((m) => m.name).toList();
 
   dynamic probe(JsWebApis config, String code) {
-    final js = QuickJsRuntime2(timeout: 5000, webApis: config);
+    final js = QuickJsRuntime(
+      callTimeout: const Duration(seconds: 5),
+      webApis: config,
+    );
     addTearDown(js.dispose);
-    final result = js.evaluate(code);
-    if (result.isError) fail(result.stringResult);
-    return result.rawResult;
+    return js.eval(code);
   }
 
   group('dependency closure', () {
@@ -222,12 +223,12 @@ void main() {
     });
 
     test('http without blob still takes the other body types', () async {
-      final js = QuickJsRuntime2(
-        timeout: 5000,
+      final js = QuickJsRuntime(
+        callTimeout: const Duration(seconds: 5),
         webApis: const JsWebApis(modules: {JsWebModule.http}),
       );
       addTearDown(js.dispose);
-      final started = js.evaluate('''
+      final started = js.eval('''
         Promise.all([
           new Response('text').text(),
           new Response(new Uint8Array([104, 105])).text(),
@@ -236,12 +237,11 @@ void main() {
           }).text(),
         ]).then((v) => JSON.stringify(v))
       ''');
-      if (started.isError) fail(started.stringResult);
-      final settled = await js.handlePromise(
+      final settled = await js.awaitPromise(
         started,
         timeout: const Duration(seconds: 5),
       );
-      expect(settled.rawResult, '["text","hi","a=1&b=2"]');
+      expect(settled, '["text","hi","a=1&b=2"]');
     });
 
     test('fetch alone has fetch but not blob()', () {
@@ -257,7 +257,7 @@ void main() {
 
   test('fetch cannot be installed without its host configuration', () {
     expect(
-      () => QuickJsRuntime2(
+      () => QuickJsRuntime(
         webApis: const JsWebApis(modules: {JsWebModule.fetch}),
       ),
       throwsA(

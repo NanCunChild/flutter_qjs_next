@@ -1,103 +1,95 @@
 import 'dart:async';
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test('dispose after host function calls does not throw reference leak', () {
-    final js = getJavascriptRuntime();
-    final set =
-        js.evaluate('(k,v)=>{globalThis[k]=v}').rawResult as JSInvokable;
+    final js = createJsRuntime();
+    final set = js.eval('(k,v)=>{globalThis[k]=v}') as JsInvokable;
     set.invoke(['add', (a, b) => (a as num) + (b as num)]);
-    set.free();
+    set.dispose();
     for (var i = 0; i < 200; i++) {
-      final r = js.evaluate('add(1,2)');
-      expect(r.rawResult, 3);
+      expect(js.eval('add(1,2)'), 3);
     }
     expect(() => js.dispose(), returnsNormally);
   });
 
-  test('unevaluated function rawResult auto-cleaned on dispose', () {
-    final js = getJavascriptRuntime();
-    final fn = js.evaluate('(x)=>x').rawResult;
-    expect(fn, isA<JSInvokable>());
+  test('unevaluated function result auto-cleaned on dispose', () {
+    final js = createJsRuntime();
+    final fn = js.eval('(x)=>x');
+    expect(fn, isA<JsInvokable>());
     // _JSFunction is JSRefLeakable → auto-freed during dispose.
     expect(() => js.dispose(), returnsNormally);
   });
 
-  test('freed function rawResult dispose clean', () {
-    final js = getJavascriptRuntime();
-    final fn = js.evaluate('(x)=>x').rawResult as JSInvokable;
-    fn.free();
+  test('disposed function result dispose clean', () {
+    final js = createJsRuntime();
+    final fn = js.eval('(x)=>x') as JsInvokable;
+    fn.dispose();
     expect(() => js.dispose(), returnsNormally);
   });
 
-  test('object with method property — methods are JSRef', () {
-    final js = getJavascriptRuntime();
-    final obj = js.evaluate('({a:1, f:function(){return 2}})').rawResult as Map;
-    // f should be JSInvokable / JSRef
+  test('object with method property — methods are JsInvokable', () {
+    final js = createJsRuntime();
+    final obj = js.eval('({a:1, f:function(){return 2}})') as Map;
     final f = obj['f'];
-    expect(f, isA<JSInvokable>());
-    // free map's refs
-    (f as JSInvokable).free();
+    expect(f, isA<JsInvokable>());
+    (f as JsInvokable).dispose();
     expect(() => js.dispose(), returnsNormally);
   });
 
-  test('object with method not freed — auto-cleaned on dispose', () {
-    final js = getJavascriptRuntime();
-    js.evaluate('({a:1, f:function(){return 2}})');
+  test('object with method not disposed — auto-cleaned on dispose', () {
+    final js = createJsRuntime();
+    js.eval('({a:1, f:function(){return 2}})');
     // _JSFunction refs are JSRefLeakable → auto-freed.
     expect(() => js.dispose(), returnsNormally);
   });
 
-  test('array of functions not freed — auto-cleaned on dispose', () {
-    final js = getJavascriptRuntime();
-    js.evaluate('[function(){return 1}, function(){return 2}]');
+  test('array of functions not disposed — auto-cleaned on dispose', () {
+    final js = createJsRuntime();
+    js.eval('[function(){return 1}, function(){return 2}]');
     // _JSFunction refs are JSRefLeakable → auto-freed.
     expect(() => js.dispose(), returnsNormally);
   });
 
-  test('promise future value with function needs free', () async {
-    final js = getJavascriptRuntime();
-    final r = js.evaluate('Promise.resolve(() => 1)');
-    final v = await (r.rawResult as Future);
-    expect(v, isA<JSInvokable>());
-    (v as JSInvokable).free();
+  test('promise future value with function needs dispose', () async {
+    final js = createJsRuntime();
+    final v = await (js.eval('Promise.resolve(() => 1)') as Future);
+    expect(v, isA<JsInvokable>());
+    (v as JsInvokable).dispose();
     expect(() => js.dispose(), returnsNormally);
   });
 
-  test('promise future value function not freed — auto-cleaned on dispose',
+  test('promise future value function not disposed — auto-cleaned on dispose',
       () async {
-    final js = getJavascriptRuntime();
-    final r = js.evaluate('Promise.resolve(() => 1)');
-    await (r.rawResult as Future);
+    final js = createJsRuntime();
+    await (js.eval('Promise.resolve(() => 1)') as Future);
     // _JSFunction from resolved promise is JSRefLeakable → auto-freed.
     expect(() => js.dispose(), returnsNormally);
   });
 
   test('dart Future to JS then dispose after settle', () async {
-    final js = getJavascriptRuntime();
-    final set =
-        js.evaluate('(k,v)=>{globalThis[k]=v}').rawResult as JSInvokable;
+    final js = createJsRuntime();
+    final set = js.eval('(k,v)=>{globalThis[k]=v}') as JsInvokable;
     set.invoke(['getP', () => Future.value(7)]);
-    set.free();
-    js.evaluate('getP().then(v => { globalThis.__v = v; })');
+    set.dispose();
+    js.eval('getP().then(v => { globalThis.__v = v; })');
     // drain jobs / allow dart microtasks
     for (var i = 0; i < 10; i++) {
       await Future.delayed(const Duration(milliseconds: 10));
       js.executePendingJobs();
     }
-    expect(js.evaluate('globalThis.__v').rawResult, 7);
+    expect(js.eval('globalThis.__v'), 7);
     expect(() => js.dispose(), returnsNormally);
   });
 
   test('dart Future to JS dispose before settle', () async {
-    final js = getJavascriptRuntime();
-    final set =
-        js.evaluate('(k,v)=>{globalThis[k]=v}').rawResult as JSInvokable;
+    final js = createJsRuntime();
+    final set = js.eval('(k,v)=>{globalThis[k]=v}') as JsInvokable;
     final c = Completer<int>();
     set.invoke(['getP', () => c.future]);
-    set.free();
-    js.evaluate('getP()');
+    set.dispose();
+    js.eval('getP()');
     // dispose while future pending — may throw if _JSFunction still held
     Object? err;
     try {
@@ -114,30 +106,30 @@ void main() {
   });
 
   test('setTimeout pending then dispose', () async {
-    final js = getJavascriptRuntime();
-    js.evaluate('setTimeout(() => {}, 10000)');
+    final js = createJsRuntime();
+    js.eval('setTimeout(() => {}, 10000)');
     expect(() => js.dispose(), returnsNormally);
   });
 
   test('setTimeout fires then dispose', () async {
-    final js = getJavascriptRuntime();
-    js.evaluate('setTimeout(() => { globalThis.x = 1 }, 20)');
+    final js = createJsRuntime();
+    js.eval('setTimeout(() => { globalThis.x = 1 }, 20)');
     await Future.delayed(const Duration(milliseconds: 80));
-    expect(js.evaluate('globalThis.x').rawResult, 1);
+    expect(js.eval('globalThis.x'), 1);
     expect(() => js.dispose(), returnsNormally);
   });
 
-  test('evaluate function result used via invoke then free', () {
-    final js = getJavascriptRuntime();
-    final fn = js.evaluate('(a,b)=>a+b').rawResult as JSInvokable;
+  test('eval function result used via invoke then dispose', () {
+    final js = createJsRuntime();
+    final fn = js.eval('(a,b)=>a+b') as JsInvokable;
     expect(fn.invoke([2, 3]), 5);
-    fn.free();
+    fn.dispose();
     expect(() => js.dispose(), returnsNormally);
   });
 
-  test('nested evaluate sendMessage path via console', () {
-    final js = getJavascriptRuntime();
-    js.evaluate('console.log("hi")');
+  test('nested eval sendMessage path via console', () {
+    final js = createJsRuntime();
+    js.eval('console.log("hi")');
     expect(() => js.dispose(), returnsNormally);
   });
 }

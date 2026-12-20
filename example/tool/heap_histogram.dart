@@ -7,7 +7,7 @@ import 'package:vm_service/vm_service.dart';
 import 'package:vm_service/vm_service_io.dart';
 
 const _watch = [
-  'QuickJsRuntime2',
+  'QuickJsRuntime',
   'WebApiHost',
   '_FetchHost',
   '_FetchOperation',
@@ -16,8 +16,8 @@ const _watch = [
   '_JSObject',
   '_JSFunction',
   '_DartFunction',
-  'JsEnginePool',
-  'JSError',
+  'JsRuntimePool',
+  'JsError',
   'JsEvalResult',
   '_HttpClient',
   '_HttpClientConnection',

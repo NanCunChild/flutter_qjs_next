@@ -14,7 +14,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/diagnostics.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _small = 512;

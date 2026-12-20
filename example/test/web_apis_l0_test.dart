@@ -1,33 +1,30 @@
 // Web APIs L0 (doc/design/2026-09-13-web-apis.md): timers, microtasks,
 // console, structuredClone, base64, DOMException, performance, crypto.
 // Expected strings were cross-checked against Node.js 24.
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/diagnostics.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  late QuickJsRuntime2 js;
-  final logs = <(FlutterQjsLogLevel, String)>[];
+  late QuickJsRuntime js;
+  final logs = <(JsLogLevel, String)>[];
 
   setUp(() {
     logs.clear();
-    FlutterQjsLogger.level = FlutterQjsLogLevel.debug;
-    FlutterQjsLogger.handler = (level, message, error) {
+    JsLogger.level = JsLogLevel.debug;
+    JsLogger.handler = (level, message, error) {
       logs.add((level, message));
     };
-    js = QuickJsRuntime2(timeout: 2000);
+    js = QuickJsRuntime(callTimeout: const Duration(seconds: 2));
   });
 
   tearDown(() {
     js.dispose();
-    FlutterQjsLogger.handler = null;
-    FlutterQjsLogger.level = FlutterQjsLogLevel.info;
+    JsLogger.handler = null;
+    JsLogger.level = JsLogLevel.info;
   });
 
-  dynamic eval(String code) {
-    final result = js.evaluate(code);
-    if (result.isError) fail(result.stringResult);
-    return result.rawResult;
-  }
+  dynamic eval(String code) => js.eval(code);
 
   Future<void> wait(int ms) => Future.delayed(Duration(milliseconds: ms));
 
@@ -103,7 +100,7 @@ void main() {
       expect(
         logs.any(
           (l) =>
-              l.$1 == FlutterQjsLogLevel.error &&
+              l.$1 == JsLogLevel.error &&
               l.$2.startsWith('Uncaught TypeError: boom'),
         ),
         isTrue,
@@ -132,16 +129,16 @@ void main() {
 
     test('autoExecutePendingJobs=false leaves microtasks to the caller',
         () async {
-      final manual = QuickJsRuntime2(autoExecutePendingJobs: false);
+      final manual = QuickJsRuntime(autoExecutePendingJobs: false);
       addTearDown(manual.dispose);
-      manual.evaluate(r'''
+      manual.eval(r'''
         globalThis.done = 0;
         setTimeout(() => Promise.resolve().then(() => { done = 1; }), 0);
       ''');
       await wait(30);
-      expect(manual.evaluate('done').rawResult, 0);
+      expect(manual.eval('done'), 0);
       manual.executePendingJobs();
-      expect(manual.evaluate('done').rawResult, 1);
+      expect(manual.eval('done'), 1);
     });
   });
 
@@ -159,7 +156,7 @@ void main() {
     );
     expect(eval('log'), ['sync', 'micro', 'promise']);
     expect(messages(), contains(startsWith('Uncaught Error: micro boom')));
-    expect(js.evaluate('queueMicrotask(1)').isError, isTrue);
+    expect(() => js.eval('queueMicrotask(1)'), throwsA(isA<JsError>()));
   });
 
   group('console', () {
@@ -193,10 +190,10 @@ void main() {
         console.time('t'); console.timeEnd('t');
       ''');
       expect(logs.take(4).map((l) => l.$1), [
-        FlutterQjsLogLevel.warning,
-        FlutterQjsLogLevel.error,
-        FlutterQjsLogLevel.debug,
-        FlutterQjsLogLevel.info,
+        JsLogLevel.warning,
+        JsLogLevel.error,
+        JsLogLevel.debug,
+        JsLogLevel.info,
       ]);
       final m = messages();
       expect(m[4], startsWith('RangeError: bad'));
@@ -290,9 +287,16 @@ void main() {
         '[object DOMException]',
       ],
     );
-    final thrown = js.evaluate('throw new DOMException("x", "TimeoutError")');
-    expect(thrown.isError, isTrue);
-    expect(thrown.stringResult, startsWith('TimeoutError: x'));
+    expect(
+      () => js.eval('throw new DOMException("x", "TimeoutError")'),
+      throwsA(
+        isA<JsError>().having(
+          (e) => e.toString(),
+          'toString',
+          startsWith('TimeoutError: x'),
+        ),
+      ),
+    );
   });
 
   test('performance clock', () async {
@@ -306,7 +310,7 @@ void main() {
       true,
     );
     expect(eval('typeof performance.toJSON().timeOrigin'), 'number');
-    expect(js.evaluate('new Performance()').isError, isTrue);
+    expect(() => js.eval('new Performance()'), throwsA(isA<JsError>()));
   });
 
   test('crypto random values', () {
@@ -343,7 +347,7 @@ void main() {
     }
     expect(js.debugReferenceCount, baseline);
     for (var i = 0; i < 20; i++) {
-      js.reinitialize();
+      js.hardReset();
     }
     expect(eval('typeof setTimeout + typeof crypto.randomUUID()'),
         'functionstring');

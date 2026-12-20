@@ -1,10 +1,10 @@
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('JsError Exception contract & B1/B2 regressions', () {
-    test('JSError implements Exception and supports structured + copyWith', () {
-      final base = JSError.structured(
+    test('JsError implements Exception and supports structured + copyWith', () {
+      final base = JsError.structured(
         message: 'boom',
         stack: 'at line 1',
         code: JsErrorCode.cancelled,
@@ -38,16 +38,15 @@ void main() {
       expect(JsErrorCode.isolateError, 'isolate_error');
     });
 
-    test('passing and throwing JSError across _dartToJs does not overflow', () {
-      final js = QuickJsRuntime2(webApis: const JsWebApis.none());
+    test('passing and throwing JsError across _dartToJs does not overflow', () {
+      final js = QuickJsRuntime(webApis: const JsWebApis.none());
       addTearDown(js.dispose);
 
       final setter =
-          js.evaluate('(k, v) => { globalThis[k] = v; }').rawResult
-              as JSInvokable;
-      addTearDown(setter.free);
+          js.eval('(k, v) => { globalThis[k] = v; }') as JsInvokable;
+      addTearDown(setter.dispose);
 
-      final structured = JSError.structured(
+      final structured = JsError.structured(
         message: 'host failure',
         stack: 'dart:frame',
         code: 'E_CUSTOM',
@@ -57,7 +56,7 @@ void main() {
       setter.invoke(['throwErr', () => throw structured]);
       setter.invoke(['passErr', () => structured]);
 
-      final thrownInfo = js.evaluate('''
+      final thrownInfo = js.eval('''
         (() => {
           try {
             throwErr();
@@ -67,8 +66,7 @@ void main() {
           }
         })()
       ''');
-      expect(thrownInfo.isError, isFalse);
-      expect(thrownInfo.rawResult, [
+      expect(thrownInfo, [
         'HostError',
         'host failure',
         'E_CUSTOM',
@@ -76,14 +74,13 @@ void main() {
         'timeout',
       ]);
 
-      final passedInfo = js.evaluate('''
+      final passedInfo = js.eval('''
         (() => {
           const e = passErr();
           return [e instanceof Error, e.name, e.message, e.code, e.category];
         })()
       ''');
-      expect(passedInfo.isError, isFalse);
-      expect(passedInfo.rawResult, [
+      expect(passedInfo, [
         true,
         'HostError',
         'host failure',
@@ -93,26 +90,27 @@ void main() {
     });
 
     test(
-      'sending and throwing JSError across IsolateQjs _encodeData does not overflow',
+      'sending and throwing JsError across JsIsolateRuntime _encodeData does not overflow',
       () async {
-        final qjs = IsolateQjs();
-        qjs.setHostFunctions({
-          'failStructured': () => throw JSError.structured(
-            message: 'isolate host boom',
-            stack: 'host:stack',
-            code: 'E_ISO',
-            category: 'HostError',
-            interruptReason: JsInterruptReason.cancelled,
-          ),
-          'returnStructured': () => JSError.structured(
-            message: 'returned err',
-            stack: 'host:ret',
-            code: 'E_RET',
-            category: 'RetError',
-          ),
-        });
+        final qjs = JsIsolateRuntime(
+          hostFunctions: {
+            'failStructured': () => throw JsError.structured(
+              message: 'isolate host boom',
+              stack: 'host:stack',
+              code: 'E_ISO',
+              category: 'HostError',
+              interruptReason: JsInterruptReason.cancelled,
+            ),
+            'returnStructured': () => JsError.structured(
+              message: 'returned err',
+              stack: 'host:ret',
+              code: 'E_RET',
+              category: 'RetError',
+            ),
+          },
+        );
         try {
-          final caught = await qjs.evaluate('''
+          final caught = await qjs.eval('''
             (async () => {
               try {
                 await failStructured();
@@ -130,7 +128,7 @@ void main() {
             'cancelled',
           ]);
 
-          final returned = await qjs.evaluate('''
+          final returned = await qjs.eval('''
             (async () => {
               const e = await returnStructured();
               return [e instanceof Error, e.name, e.message, e.code, e.category];
@@ -144,15 +142,15 @@ void main() {
             'RetError',
           ]);
 
-          // JS throwing back to Dart must be catchable as Exception & JSError.
+          // JS throwing back to Dart must be catchable as Exception & JsError.
           Exception? caughtException;
           try {
-            await qjs.evaluate('throw new TypeError("js boom")');
+            await qjs.eval('throw new TypeError("js boom")');
           } on Exception catch (e) {
             caughtException = e;
           }
-          expect(caughtException, isA<JSError>());
-          expect((caughtException as JSError).message, contains('js boom'));
+          expect(caughtException, isA<JsError>());
+          expect((caughtException as JsError).message, contains('js boom'));
         } finally {
           await qjs.close();
         }

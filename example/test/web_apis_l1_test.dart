@@ -1,32 +1,31 @@
 // Web APIs L1 (doc/design/2026-09-13-web-apis.md).
 // Expected values were cross-checked against Node.js 24.
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  late QuickJsRuntime2 js;
-  final logs = <(FlutterQjsLogLevel, String)>[];
+  late QuickJsRuntime js;
+  final logs = <(JsLogLevel, String)>[];
 
   setUp(() {
     logs.clear();
-    FlutterQjsLogger.level = FlutterQjsLogLevel.debug;
-    FlutterQjsLogger.handler = (level, message, error) {
+    JsLogger.level = JsLogLevel.debug;
+    JsLogger.handler = (level, message, error) {
       logs.add((level, message));
     };
-    js = QuickJsRuntime2(timeout: 5000, webApis: const JsWebApis.standard());
+    js = QuickJsRuntime(
+      callTimeout: const Duration(seconds: 5),
+      webApis: const JsWebApis.standard(),
+    );
   });
 
   tearDown(() {
     js.dispose();
-    FlutterQjsLogger.handler = null;
-    FlutterQjsLogger.level = FlutterQjsLogLevel.info;
+    JsLogger.handler = null;
+    JsLogger.level = JsLogLevel.info;
   });
 
-  dynamic eval(String code) {
-    final result = js.evaluate(code);
-    if (result.isError) fail(result.stringResult);
-    return result.rawResult;
-  }
+  dynamic eval(String code) => js.eval(code);
 
   Future<void> wait(int ms) => Future.delayed(Duration(milliseconds: ms));
 
@@ -286,13 +285,10 @@ void main() {
   });
 
   test('L1 is off unless requested', () {
-    final core = QuickJsRuntime2();
+    final core = QuickJsRuntime();
     addTearDown(core.dispose);
     expect(
-      core
-          .evaluate(
-              '[typeof Event, typeof TextEncoder, typeof structuredClone]')
-          .rawResult,
+      core.eval('[typeof Event, typeof TextEncoder, typeof structuredClone]'),
       ['undefined', 'undefined', 'function'],
     );
   });

@@ -1,13 +1,13 @@
 import 'dart:async';
 
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  group('IsolateQjs lifecycle and interruption', () {
+  group('JsIsolateRuntime lifecycle and interruption', () {
     test('interrupt preempts a synchronous infinite loop', () async {
-      final qjs = IsolateQjs();
-      final future = qjs.evaluate('while (true) {}');
+      final qjs = JsIsolateRuntime();
+      final future = qjs.eval('while (true) {}');
       await Future<void>.delayed(const Duration(milliseconds: 50));
       final sw = Stopwatch()..start();
       qjs.interrupt();
@@ -17,15 +17,15 @@ void main() {
       } catch (e) {
         error = e;
       }
-      expect(error, isA<JSError>());
-      expect((error as JSError).interruptReason, JsInterruptReason.cancelled);
+      expect(error, isA<JsError>());
+      expect((error as JsError).interruptReason, JsInterruptReason.cancelled);
       expect(sw.elapsedMilliseconds, lessThan(1500));
       expect(qjs.lastInterruptReason, JsInterruptReason.cancelled);
       await qjs.terminate(grace: const Duration(milliseconds: 200));
     });
 
     test('execution budget accumulates across async host chunks', () async {
-      final qjs = IsolateQjs(
+      final qjs = JsIsolateRuntime(
         executionBudget: const Duration(milliseconds: 90),
       );
       qjs.setHostFunctions({
@@ -33,7 +33,7 @@ void main() {
       });
       Object? error;
       try {
-        await qjs.evaluate('''
+        await qjs.eval('''
               (async () => {
                 for (let i = 0; i < 12; i++) {
                   const end = Date.now() + 20;
@@ -46,30 +46,32 @@ void main() {
       } catch (e) {
         error = e;
       }
-      expect(error, isA<JSError>());
+      expect(error, isA<JsError>());
       expect(
-        (error as JSError).interruptReason,
+        (error as JsError).interruptReason,
         JsInterruptReason.executionBudget,
       );
       await qjs.terminate(grace: const Duration(milliseconds: 200));
     });
 
     test('wall deadline abandons an idle host Future', () async {
-      final qjs = IsolateQjs(wallDeadline: const Duration(milliseconds: 80));
+      final qjs = JsIsolateRuntime(
+        wallDeadline: const Duration(milliseconds: 80),
+      );
       final never = Completer<dynamic>();
       qjs.setHostFunctions({'wait': () => never.future});
       final sw = Stopwatch()..start();
       Object? error;
       try {
         await qjs
-            .evaluate("(async () => { await wait(); return 'late'; })()")
+            .eval("(async () => { await wait(); return 'late'; })()")
             .timeout(const Duration(seconds: 2));
       } catch (e) {
         error = e;
       }
-      expect(error, isA<JSError>());
+      expect(error, isA<JsError>());
       expect(
-        (error as JSError).interruptReason,
+        (error as JsError).interruptReason,
         JsInterruptReason.wallDeadline,
       );
       expect(sw.elapsedMilliseconds, lessThan(1500));
@@ -80,13 +82,11 @@ void main() {
     test(
       'terminate during a blocked host call fails pending work promptly',
       () async {
-        final qjs = IsolateQjs();
+        final qjs = JsIsolateRuntime();
         final never = Completer<dynamic>();
         qjs.setHostFunctions({'wait': () => never.future});
-        final eval = qjs.evaluate(
-          '(async () => { await wait(); return 1; })()',
-        );
-        final evalExpectation = expectLater(eval, throwsA(isA<JSError>()));
+        final eval = qjs.eval('(async () => { await wait(); return 1; })()');
+        final evalExpectation = expectLater(eval, throwsA(isA<JsError>()));
         await Future<void>.delayed(const Duration(milliseconds: 30));
         expect(qjs.pendingHostCallCount, greaterThan(0));
         final sw = Stopwatch()..start();
@@ -96,19 +96,19 @@ void main() {
         await evalExpectation;
         expect(await qjs.close(), isNull);
         await qjs.terminate();
-        await expectLater(qjs.evaluate('1'), throwsA(isA<StateError>()));
+        await expectLater(qjs.eval('1'), throwsA(isA<StateError>()));
       },
     );
 
-    test('close is idempotent and waits for a pending evaluate', () async {
-      final qjs = IsolateQjs();
+    test('close is idempotent and waits for a pending eval', () async {
+      final qjs = JsIsolateRuntime();
       qjs.setHostFunctions({
         'slow': () => Future<int>.delayed(
-              const Duration(milliseconds: 80),
-              () => 7,
-            ),
+          const Duration(milliseconds: 80),
+          () => 7,
+        ),
       });
-      final eval = qjs.evaluate('(async () => await slow())()');
+      final eval = qjs.eval('(async () => await slow())()');
       final close1 = qjs.close();
       final close2 = qjs.close();
       expect(identical(close1, close2), isTrue);
@@ -117,60 +117,61 @@ void main() {
       expect(qjs.close(), isNull);
     });
 
-    test('memory usage and per-evaluate module sources', () async {
-      final qjs = IsolateQjs();
+    test('memory usage and per-eval module sources', () async {
+      final qjs = JsIsolateRuntime();
       try {
-        expect(await qjs.evaluate('1 + 1'), 2);
-        final usage = await qjs.memoryUsage();
+        expect(await qjs.eval('1 + 1'), 2);
+        final usage = await qjs.getMemoryUsage();
         expect(usage, isNotNull);
         expect(usage!.memoryUsedSize, greaterThan(0));
         expect(
-          await qjs.evaluate(
+          await qjs.eval(
             "import { value } from './mod.js'; globalThis.m = value;",
-            name: 'entry.js',
-            evalFlags: JSEvalFlag.MODULE,
+            sourceUrl: 'entry.js',
+            evalMode: JsEvalMode.module,
             moduleSources: {'mod.js': 'export const value = 42;'},
           ),
           isNull,
         );
-        expect(await qjs.evaluate('globalThis.m'), 42);
+        expect(await qjs.eval('globalThis.m'), 42);
         Object? error;
         try {
-          await qjs.evaluate(
+          await qjs.eval(
             "import './missing.js';",
-            name: 'entry2.js',
-            evalFlags: JSEvalFlag.MODULE,
+            sourceUrl: 'entry2.js',
+            evalMode: JsEvalMode.module,
           );
         } catch (e) {
           error = e;
         }
-        expect(error, isA<JSError>());
-        expect((error as JSError).code, 'module_not_found');
+        expect(error, isA<JsError>());
+        expect((error as JsError).code, JsErrorCode.moduleNotFound);
       } finally {
         await qjs.close();
       }
-      expect(await qjs.memoryUsage(), isNull);
+      expect(await qjs.getMemoryUsage(), isNull);
     });
 
-    test('close allows a later evaluate to recreate the worker', () async {
-      final qjs = IsolateQjs();
-      expect(await qjs.evaluate('1 + 1'), 2);
+    test('close allows a later eval to recreate the worker', () async {
+      final qjs = JsIsolateRuntime();
+      expect(await qjs.eval('1 + 1'), 2);
       expect(await qjs.close(), isTrue);
-      expect(await qjs.evaluate('2 + 2'), 4);
+      expect(await qjs.eval('2 + 2'), 4);
       await qjs.close();
     });
 
     test('terminate unblocks a pending moduleHandler resolution', () async {
-      final qjs = IsolateQjs();
+      final qjs = JsIsolateRuntime();
       final pending = Completer<String>();
-      final qjsWithHandler =
-          IsolateQjs(moduleHandler: (name) => pending.future);
-      final eval = qjsWithHandler.evaluate(
-        "import { x } from './mod.js'; globalThis.x = x;",
-        name: 'entry.js',
-        evalFlags: JSEvalFlag.MODULE,
+      final qjsWithHandler = JsIsolateRuntime(
+        moduleHandler: (name) => pending.future,
       );
-      final expectation = expectLater(eval, throwsA(isA<JSError>()));
+      final eval = qjsWithHandler.eval(
+        "import { x } from './mod.js'; globalThis.x = x;",
+        sourceUrl: 'entry.js',
+        evalMode: JsEvalMode.module,
+      );
+      final expectation = expectLater(eval, throwsA(isA<JsError>()));
       await Future<void>.delayed(const Duration(milliseconds: 30));
       await qjsWithHandler
           .terminate(grace: const Duration(milliseconds: 300))
@@ -183,18 +184,17 @@ void main() {
     });
 
     test('host errors preserve code/category across the bridge', () async {
-      final qjs = IsolateQjs();
+      final qjs = JsIsolateRuntime();
       qjs.setHostFunctions({
-        'fail': () => throw JSError(
-              'boom',
-              null,
-              'E_BOOM',
-              'HostError',
-              JsInterruptReason.cancelled,
-            ),
+        'fail': () => throw JsError.structured(
+          message: 'boom',
+          code: 'E_BOOM',
+          category: 'HostError',
+          interruptReason: JsInterruptReason.cancelled,
+        ),
       });
       try {
-        final result = await qjs.evaluate('''
+        final result = await qjs.eval('''
           (async () => {
             try {
               await fail();
@@ -212,40 +212,53 @@ void main() {
   });
 
   group('QuickJS JSON interruption', () {
-    test('timeout interrupts JSON.parse of a large payload', () {
-      final js = QuickJsRuntime2(timeout: 30, memoryLimit: 0);
+    test('callTimeout interrupts JSON.parse of a large payload', () {
+      final js = QuickJsRuntime(
+        callTimeout: const Duration(milliseconds: 30),
+        memoryLimit: 0,
+      );
       addTearDown(js.dispose);
       final payload = '[${List.filled(150000, '{"a":1}').join(',')}]';
-      final setter = js.evaluate('(v) => { globalThis.big = v; }').rawResult
-          as JSInvokable;
+      final setter = js.eval('(v) => { globalThis.big = v; }') as JsInvokable;
       setter.invoke([payload]);
-      setter.free();
+      setter.dispose();
       final sw = Stopwatch()..start();
-      final r = js.evaluate('JSON.parse(globalThis.big)');
-      expect(r.isError, isTrue);
-      expect(r.rawResult, isA<JSError>());
       expect(
-        (r.rawResult as JSError).interruptReason,
-        JsInterruptReason.timeout,
+        () => js.eval('JSON.parse(globalThis.big)'),
+        throwsA(
+          isA<JsError>().having(
+            (e) => e.interruptReason,
+            'interruptReason',
+            JsInterruptReason.timeout,
+          ),
+        ),
       );
       expect(sw.elapsedMilliseconds, lessThan(2000));
     });
 
-    test('timeout interrupts JSON.stringify of a large object', () {
-      final js = QuickJsRuntime2(timeout: 30, memoryLimit: 0);
+    test('callTimeout interrupts JSON.stringify of a large object', () {
+      final js = QuickJsRuntime(
+        callTimeout: const Duration(milliseconds: 30),
+        memoryLimit: 0,
+      );
       addTearDown(js.dispose);
-      js.evaluate('''
-        globalThis.big = [];
-        for (let i = 0; i < 120000; i++) big.push({a: i, b: 'text'});
-        undefined;
-      ''');
+      js.eval('globalThis.big = [];');
+      for (var chunk = 0; chunk < 12; chunk++) {
+        js.eval('''
+          for (let i = 0; i < 10000; i++) big.push({a: i, b: 'text'});
+          undefined;
+        ''');
+      }
       final sw = Stopwatch()..start();
-      final r = js.evaluate('JSON.stringify(globalThis.big)');
-      expect(r.isError, isTrue);
-      expect(r.rawResult, isA<JSError>());
       expect(
-        (r.rawResult as JSError).interruptReason,
-        JsInterruptReason.timeout,
+        () => js.eval('JSON.stringify(globalThis.big)'),
+        throwsA(
+          isA<JsError>().having(
+            (e) => e.interruptReason,
+            'interruptReason',
+            JsInterruptReason.timeout,
+          ),
+        ),
       );
       expect(sw.elapsedMilliseconds, lessThan(2000));
     });

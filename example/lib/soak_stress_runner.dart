@@ -4,7 +4,8 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/diagnostics.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 
 // =============================================================================
 // Soak / stress runner (long-haul, high-concurrency)
@@ -124,7 +125,7 @@ class SoakStressConfig {
   /// Wall-clock run length (target ≥ 1h for real burn-in).
   final Duration duration;
 
-  /// [JsEnginePool.maxSize] — concurrent engines.
+  /// [JsRuntimePool.maxSize] — concurrent engines.
   final int poolSize;
 
   /// Parallel async workers issuing bursts against the pool.
@@ -407,7 +408,7 @@ Future<SoakStressResult> runSoakStress({
   final cfg = config ?? SoakStressConfig.fromEnvironment();
   void emit(String line) {
     log?.call(line);
-    FlutterQjsLogger.info(line);
+    JsLogger.info(line);
   }
 
   final started = DateTime.now();
@@ -421,12 +422,12 @@ Future<SoakStressResult> runSoakStress({
 
   final rng = Random(cfg.seed);
   final opLog = _OpLog(cfg.maxLogLines);
-  final pool = JsEnginePool(
+  final pool = JsRuntimePool(
     maxSize: cfg.poolSize,
-    config: JsEnginePoolConfig(
-      timeout: cfg.timeoutMs,
+    config: JsRuntimePoolConfig(
+      callTimeout: Duration(milliseconds: cfg.timeoutMs),
       memoryLimit: cfg.memoryLimitBytes,
-      resetOnRelease: cfg.resetOnRelease,
+      resetMode: cfg.resetOnRelease ? JsResetMode.hard : JsResetMode.none,
       webApis: cfg.webApis,
     ),
   );
@@ -456,8 +457,8 @@ Future<SoakStressResult> runSoakStress({
   final env = _WebEnv(config: cfg, server: server);
   if (server != null) emit('soak http server: ${env.baseUrl}');
   // console.* ops would otherwise flood the log; warnings and errors stay on.
-  final previousLogLevel = FlutterQjsLogger.level;
-  FlutterQjsLogger.level = FlutterQjsLogLevel.warning;
+  final previousLogLevel = JsLogger.level;
+  JsLogger.level = JsLogLevel.warning;
 
   var totalOps = 0;
   var errors = 0;
@@ -484,14 +485,14 @@ Future<SoakStressResult> runSoakStress({
     final rss = _rss();
     if (rss > peakRss) peakRss = rss;
     try {
-      Map<String, dynamic> sampleEngine(JavascriptRuntime js) {
+      Map<String, dynamic> sampleEngine(JsRuntime js) {
         js.runGC();
         final qjs = js.getMemoryUsage();
         return <String, dynamic>{
-          'id': js.getEngineInstanceId(),
+          'id': js.engineInstanceId,
           'qjs': qjs == null ? null : _memoryUsageJson(qjs),
-          'pendingJobs': js is QuickJsRuntime2 && js.hasPendingJobs,
-          'dartRefs': js is QuickJsRuntime2 ? js.debugReferenceCount : null,
+          'pendingJobs': js is QuickJsRuntime && js.hasPendingJobs,
+          'dartRefs': js is QuickJsRuntime ? js.debugReferenceCount : null,
         };
       }
 
@@ -536,7 +537,7 @@ Future<SoakStressResult> runSoakStress({
           'disposeCount': pool.disposeCount,
         },
         'engines': engines,
-        'bridge': readBridgeStats(),
+        'bridge': readBridgeStatsReport().toJson(),
         'opCounts': Map<String, int>.from(opCounts),
         'profile': cfg.workloadProfile,
         'resetOnRelease': cfg.resetOnRelease,
@@ -548,7 +549,7 @@ Future<SoakStressResult> runSoakStress({
         'idle=${pool.idleCount} inUse=${pool.inUseCount} rss=$rss '
         'peakRss=$peakRss baselineRss=$baselineRss fds=$fds '
         'web=${env.toJson()} nativeHeap=${readNativeHeapUsage()} '
-        'engines=${engines.length} bridge=${readBridgeStats()}',
+        'engines=${engines.length} bridge=${readBridgeStatsReport().toMap()}',
       );
       // Resource ceilings: each one maps to a hypothesis in
       // doc/design/2026-09-16-web-apis-soak.md.
@@ -719,7 +720,7 @@ Future<SoakStressResult> runSoakStress({
     } catch (e, st) {
       emit('pool.dispose error: $e\n$st');
     }
-    FlutterQjsLogger.level = previousLogLevel;
+    JsLogger.level = previousLogLevel;
     if (server != null) {
       try {
         await server.close(force: true);
@@ -892,7 +893,7 @@ _OpKind _pickWebOp(Random rng) {
 }
 
 Future<void> _runOp(
-  JavascriptRuntime js,
+  JsRuntime js,
   _OpKind kind,
   Random rng,
   String tag,
@@ -900,35 +901,35 @@ Future<void> _runOp(
 ) async {
   switch (kind) {
     case _OpKind.evaluateTiny:
-      final r = js.evaluate('1+1');
-      if (r.isError || r.rawResult != 2) {
-        throw StateError('$tag evaluateTiny failed: ${r.stringResult}');
+      final v = js.eval('1+1');
+      if (v != 2) {
+        throw StateError('$tag evaluateTiny failed: $v');
       }
     case _OpKind.invokeCached:
-      final fn = js.evaluate('(a,b)=>a+b').rawResult as JSInvokable;
+      final fn = js.eval('(a,b)=>a+b') as JsInvokable;
       try {
         final out = fn.invoke([3, 4]);
         if (out != 7) throw StateError('$tag invoke expected 7 got $out');
       } finally {
-        fn.free();
+        fn.dispose();
       }
     case _OpKind.stringRoundTrip:
-      final fn = js.evaluate('(x)=>x').rawResult as JSInvokable;
+      final fn = js.eval('(x)=>x') as JsInvokable;
       try {
         const s = 'soak-string-payload-0123456789';
         final out = fn.invoke([s]);
         if (out != s) throw StateError('$tag string round-trip mismatch');
       } finally {
-        fn.free();
+        fn.dispose();
       }
     case _OpKind.mapRoundTrip:
-      final fn = js.evaluate('(x)=>x').rawResult as JSInvokable;
+      final fn = js.eval('(x)=>x') as JsInvokable;
       try {
         final m = <String, dynamic>{'a': 1, 'b': 'two', 'c': true};
         final out = fn.invoke([m]);
         if (out is! Map) throw StateError('$tag map not Map: $out');
       } finally {
-        fn.free();
+        fn.dispose();
       }
     case _OpKind.dartUint8ToJs:
       final size = const [1024, 64 * 1024, 256 * 1024][rng.nextInt(3)];
@@ -936,67 +937,63 @@ Future<void> _runOp(
       for (var i = 0; i < size; i += 64) {
         bytes[i] = i & 0xff;
       }
-      final fn = js.evaluate('(v)=>v.length').rawResult as JSInvokable;
+      final fn = js.eval('(v)=>v.length') as JsInvokable;
       try {
         final len = fn.invoke([bytes]);
         if (len != size) {
           throw StateError('$tag dartUint8 len $len != $size');
         }
       } finally {
-        fn.free();
+        fn.dispose();
       }
     case _OpKind.jsUint8ToDart:
       final size = const [1024, 64 * 1024][rng.nextInt(2)];
-      final r = js.evaluate('new Uint8Array($size)');
-      if (r.isError) throw StateError('$tag jsUint8: ${r.stringResult}');
-      final v = r.rawResult;
+      final v = js.eval('new Uint8Array($size)');
       if (v is! Uint8List || v.length != size) {
         throw StateError('$tag jsUint8 type/len: $v');
       }
     case _OpKind.evaluateJsonArray:
       final n = 50 + rng.nextInt(200);
-      final v = js.evaluateJson('Array.from({length:$n},(_,i)=>i)');
+      final v = js.evalJson('Array.from({length:$n},(_,i)=>i)');
       if (v is! List || v.length != n) {
         throw StateError('$tag evaluateJsonArray: $v');
       }
     case _OpKind.evaluateFullArray:
       final n = 20 + rng.nextInt(80);
-      final r = js.evaluate('Array.from({length:$n},(_,i)=>i)');
-      if (r.isError) throw StateError('$tag evaluateFull: ${r.stringResult}');
-      final v = r.rawResult;
+      final v = js.eval('Array.from({length:$n},(_,i)=>i)');
       if (v is! List || v.length != n) {
         throw StateError('$tag evaluateFull type/len: $v');
       }
     case _OpKind.promiseMicrotask:
-      if (js is QuickJsRuntime2) {
+      if (js is QuickJsRuntime) {
         final prev = js.autoExecutePendingJobs;
         js.autoExecutePendingJobs = false;
         try {
-          js.evaluate(
+          js.eval(
             'globalThis.__soak_p = 0; '
             'Promise.resolve().then(()=>{globalThis.__soak_p=1})',
           );
           js.executePendingJobs();
-          final r = js.evaluate('globalThis.__soak_p');
-          if (r.rawResult != 1) {
-            throw StateError('$tag promise not drained: ${r.rawResult}');
+          final v = js.eval('globalThis.__soak_p');
+          if (v != 1) {
+            throw StateError('$tag promise not drained: $v');
           }
         } finally {
           js.autoExecutePendingJobs = prev;
         }
       } else {
-        js.evaluate('Promise.resolve().then(()=>{})');
+        js.eval('Promise.resolve().then(()=>{})');
         js.executePendingJobs();
       }
     case _OpKind.createDisposeEngine:
-      final eng = getJavascriptRuntime(
-        timeout: 2000,
+      final eng = createJsRuntime(
+        callTimeout: const Duration(seconds: 2),
         memoryLimit: kDefaultJsMemoryLimit,
       );
       try {
-        final r = eng.evaluate('2*21');
-        if (r.rawResult != 42) {
-          throw StateError('$tag createDispose: ${r.stringResult}');
+        final v = eng.eval('2*21');
+        if (v != 42) {
+          throw StateError('$tag createDispose: $v');
         }
       } finally {
         eng.dispose();
@@ -1228,28 +1225,31 @@ Future<HttpServer> _startSoakServer() async {
 }
 
 /// Evaluate a synchronous JS body and return its value.
-dynamic _evalSync(JavascriptRuntime js, String body, String tag) {
-  final result = js.evaluate('(() => { $body })()');
-  if (result.isError) throw StateError('$tag: ${result.stringResult}');
-  return result.rawResult;
+dynamic _evalSync(JsRuntime js, String body, String tag) {
+  try {
+    return js.eval('(() => { $body })()');
+  } on JsError catch (e) {
+    throw StateError('$tag: $e');
+  }
 }
 
 /// Evaluate an async JS body, pumping the job queue until it settles.
 Future<dynamic> _evalAsync(
-  JavascriptRuntime js,
+  JsRuntime js,
   String body,
   String tag, {
   Duration timeout = const Duration(seconds: 30),
 }) async {
-  final started = js.evaluate('(async () => { $body })()');
-  if (started.isError) throw StateError('$tag: ${started.stringResult}');
-  final settled = await js.handlePromise(started, timeout: timeout);
-  if (settled.isError) throw StateError('$tag: ${settled.stringResult}');
-  return settled.rawResult;
+  try {
+    final started = js.eval('(async () => { $body })()');
+    return await js.awaitPromise(started, timeout: timeout);
+  } on JsError catch (e) {
+    throw StateError('$tag: $e');
+  }
 }
 
 Future<void> _runWebOp(
-  JavascriptRuntime js,
+  JsRuntime js,
   _OpKind kind,
   Random rng,
   String tag,
@@ -1631,15 +1631,18 @@ Future<void> _runWebOp(
       if (!env.hasFetch) return;
       // Started and never awaited: the engine is released (and usually reset)
       // with the request in flight, which must cancel it on the host side.
-      final started = js.evaluate(
-        "fetch('${env.baseUrl}/slow').then((r) => r.text()).catch(() => {}); 1",
-      );
-      if (started.isError) throw StateError('$tag: ${started.stringResult}');
+      try {
+        js.eval(
+          "fetch('${env.baseUrl}/slow').then((r) => r.text()).catch(() => {}); 1",
+        );
+      } on JsError catch (e) {
+        throw StateError('$tag: $e');
+      }
       env.fetchOps++;
 
     case _OpKind.createDisposeWebEngine:
-      final engine = getJavascriptRuntime(
-        timeout: 5000,
+      final engine = createJsRuntime(
+        callTimeout: const Duration(seconds: 5),
         memoryLimit: kDefaultJsMemoryLimit,
         webApis: env.config.webApis,
       );
@@ -1692,7 +1695,7 @@ int _openFds() {
 
 Future<String> _writeDump({
   required SoakStressConfig cfg,
-  required JsEnginePool pool,
+  required JsRuntimePool pool,
   required _OpLog opLog,
   required int totalOps,
   required int errors,
@@ -1716,7 +1719,7 @@ Future<String> _writeDump({
         pool.inUseCount == 0) {
       await pool.withEngine((js) async {
         js.runGC();
-        memLines.add('sample engine: ${js.getEngineInstanceId()}');
+        memLines.add('sample engine: ${js.engineInstanceId}');
         memLines.add('  memoryUsage: ${js.getMemoryUsage()}');
       }, acquireTimeout: const Duration(seconds: 2));
     } else {

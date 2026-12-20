@@ -5,7 +5,7 @@
 // `requires` / `optional`, and names from an optional module only behind
 // `has('<module>')`. This keeps the Dart-side dependency declaration and the
 // JS-side use of `internal` from drifting apart.
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Core defaults that the owning module replaces with the real brand check.

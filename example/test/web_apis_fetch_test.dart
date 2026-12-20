@@ -4,13 +4,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   late HttpServer server;
   late String base;
-  QuickJsRuntime2? js;
+  QuickJsRuntime? js;
 
   setUpAll(() async {
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -84,28 +84,31 @@ void main() {
     js = null;
   });
 
-  QuickJsRuntime2 engine({JsFetchOptions options = const JsFetchOptions()}) {
-    final runtime = QuickJsRuntime2(
-      timeout: 20000,
+  QuickJsRuntime engine({JsFetchOptions options = const JsFetchOptions()}) {
+    final runtime = QuickJsRuntime(
+      callTimeout: const Duration(seconds: 20),
       webApis: JsWebApis.standard(fetch: options),
     );
-    runtime.evaluate('globalThis.BASE = ${jsonEncode(base)}');
+    runtime.eval('globalThis.BASE = ${jsonEncode(base)}');
     js = runtime;
     return runtime;
   }
 
-  Future<String> run(QuickJsRuntime2 runtime, String body) async {
-    final started = runtime.evaluate(
-      '(async () => { $body })().then('
-      '(v) => { const s = JSON.stringify(v); return s === undefined ? "undefined" : s; },'
-      '(e) => "THROWS:" + (e && e.name ? e.name : e) + ":" + (e && e.message ? e.message : ""))',
-    );
-    if (started.isError) return 'EVAL-ERROR:${started.stringResult}';
-    final settled = await runtime.handlePromise(
-      started,
-      timeout: const Duration(seconds: 20),
-    );
-    return '${settled.rawResult}';
+  Future<String> run(QuickJsRuntime runtime, String body) async {
+    try {
+      final started = runtime.eval(
+        '(async () => { $body })().then('
+        '(v) => { const s = JSON.stringify(v); return s === undefined ? "undefined" : s; },'
+        '(e) => "THROWS:" + (e && e.name ? e.name : e) + ":" + (e && e.message ? e.message : ""))',
+      );
+      final settled = await runtime.awaitPromise(
+        started,
+        timeout: const Duration(seconds: 20),
+      );
+      return '$settled';
+    } on JsError catch (e) {
+      return 'EVAL-ERROR:$e';
+    }
   }
 
   test('GET returns status, headers and body', () async {
@@ -310,15 +313,15 @@ void main() {
   });
 
   test('fetch is absent unless configured', () {
-    final plain = QuickJsRuntime2(webApis: const JsWebApis.standard());
+    final plain = QuickJsRuntime(webApis: const JsWebApis.standard());
     addTearDown(plain.dispose);
-    expect(plain.evaluate('typeof fetch').rawResult, 'undefined');
-    expect(plain.evaluate('typeof Response').rawResult, 'function');
+    expect(plain.eval('typeof fetch'), 'undefined');
+    expect(plain.eval('typeof Response'), 'function');
   });
 
   test('disposing an engine with an in-flight fetch is safe', () async {
     final runtime = engine();
-    runtime.evaluate(r'''
+    runtime.eval(r'''
       globalThis.done = 'pending';
       fetch(BASE + '/slow').then((r) => r.text()).then(
         (t) => { done = t; }, (e) => { done = 'error:' + e.name; });

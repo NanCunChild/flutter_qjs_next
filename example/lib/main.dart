@@ -2,7 +2,7 @@ import 'dart:math';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_qjs_example/ajv_example.dart';
 import 'package:flutter_qjs_example/benchmark_runner.dart';
 
@@ -41,7 +41,7 @@ class _FlutterJsHomeScreenState extends State<FlutterJsHomeScreen> {
 
   // Every Web API module plus fetch, limited to the host the demo reads
   // (see JsWebApis / JsFetchOptions).
-  final JavascriptRuntime javascriptRuntime = getJavascriptRuntime(
+  final JsRuntime javascriptRuntime = createJsRuntime(
     webApis: const JsWebApis.standard(
       fetch: JsFetchOptions(allowUrl: _demoHostOnly),
     ),
@@ -52,7 +52,7 @@ class _FlutterJsHomeScreenState extends State<FlutterJsHomeScreen> {
   bool _benchmarkRunning = false;
 
   Future<String> evalJS() async {
-    JsEvalResult jsResult = await javascriptRuntime.evaluateAsync(
+    final promise = javascriptRuntime.eval(
       """
             if (typeof MyClass == 'undefined') {
               var MyClass = class  {
@@ -82,15 +82,13 @@ class _FlutterJsHomeScreenState extends State<FlutterJsHomeScreen> {
             """,
       sourceUrl: 'script.js',
     );
-    javascriptRuntime.executePendingJob();
-    JsEvalResult asyncResult = await javascriptRuntime.handlePromise(jsResult);
-    return asyncResult.stringResult;
+    final asyncResult = await javascriptRuntime.awaitPromise(promise);
+    return asyncResult.toString();
   }
 
   @override
   void initState() {
     super.initState();
-    javascriptRuntime.setInspectable(true);
     javascriptRuntime.onMessage('getDataAsync', (args) async {
       await Future.delayed(const Duration(seconds: 1));
       final int count = args['count'];
@@ -159,13 +157,12 @@ class _FlutterJsHomeScreenState extends State<FlutterJsHomeScreen> {
             ElevatedButton(
               child: const Text('Fetch Remote Data'),
               onPressed: () async {
-                var asyncResult = await javascriptRuntime.evaluateAsync("""
+                final promise = javascriptRuntime.eval("""
                 fetch('https://raw.githubusercontent.com/abner/flutter_js/master/FIXED_RESOURCE.txt').then(response => response.text());
               """);
-                javascriptRuntime.executePendingJob();
                 final promiseResolved =
-                    await javascriptRuntime.handlePromise(asyncResult);
-                var result = promiseResolved.stringResult;
+                    await javascriptRuntime.awaitPromise(promise);
+                final result = promiseResolved?.toString() ?? 'null';
                 setState(() => _quickjsVersion = result);
               },
             ),
