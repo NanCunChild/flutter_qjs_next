@@ -17,10 +17,12 @@ abstract class _IsolateEncodable {
 dynamic _encodeData(dynamic data, {Map<dynamic, dynamic>? cache}) {
   if (cache == null) cache = Map();
   if (cache.containsKey(data)) return cache[data];
+  // Check _IsolateEncodable before Exception/Error: JSError implements
+  // Exception and would otherwise recurse infinitely.
+  if (data is _IsolateEncodable) return data._encode();
   if (data is Error || data is Exception) {
     return _encodeData(JSError(data), cache: cache);
   }
-  if (data is _IsolateEncodable) return data._encode();
   if (data is List) {
     final ret = [];
     cache[data] = ret;
@@ -108,22 +110,34 @@ dynamic _decodeData(dynamic data, {Map<dynamic, dynamic>? cache}) {
 
 dynamic _normalizeIsolateError(dynamic error, {JsInterruptReason? reason}) {
   if (error is JSError) {
+    var nextReason = error.interruptReason;
     if (reason != null && reason != JsInterruptReason.none) {
-      error.interruptReason ??= reason;
+      nextReason ??= reason;
     }
     final message = error.message;
-    if (error.interruptReason == null) {
+    if (nextReason == null) {
       if (message.contains('InternalError: out of memory')) {
-        error.interruptReason = JsInterruptReason.memoryLimit;
+        nextReason = JsInterruptReason.memoryLimit;
       } else if (message.contains('InternalError: stack overflow')) {
-        error.interruptReason = JsInterruptReason.stack;
+        nextReason = JsInterruptReason.stack;
       }
     }
-    if (error.code == null &&
+    var nextCode = error.code;
+    var nextCategory = error.category;
+    if (nextCode == null &&
         (message.contains('could not load module') ||
             message.contains('Module Not found'))) {
-      error.code = 'module_not_found';
-      error.category ??= 'ModuleError';
+      nextCode = JsErrorCode.moduleNotFound;
+      nextCategory ??= 'ModuleError';
+    }
+    if (nextReason != error.interruptReason ||
+        nextCode != error.code ||
+        nextCategory != error.category) {
+      return error.copyWith(
+        code: nextCode,
+        category: nextCategory,
+        interruptReason: nextReason,
+      );
     }
   }
   return error;
@@ -167,7 +181,7 @@ void _runJsIsolate(Map spawnMessage) async {
           throw JSError(
             'Module Not found: $name',
             null,
-            'module_not_found',
+            JsErrorCode.moduleNotFound,
             'ModuleError',
           );
         }
@@ -189,7 +203,7 @@ void _runJsIsolate(Map spawnMessage) async {
           throw JSError(
             'Module load interrupted: $name',
             null,
-            'cancelled',
+            JsErrorCode.cancelled,
             'CancellationError',
             reason,
           );
@@ -197,7 +211,7 @@ void _runJsIsolate(Map spawnMessage) async {
         throw JSError(
           'Module Not found: $name',
           null,
-          'module_not_found',
+          JsErrorCode.moduleNotFound,
           'ModuleError',
         );
       },
@@ -247,7 +261,7 @@ void _runJsIsolate(Map spawnMessage) async {
                 ? 'execution budget exceeded'
                 : 'cancelled'),
       null,
-      'cancelled',
+      JsErrorCode.cancelled,
       'CancellationError',
       reason,
     );
@@ -257,7 +271,7 @@ void _runJsIsolate(Map spawnMessage) async {
     cancelError ??= JSError(
       message,
       null,
-      'cancelled',
+      JsErrorCode.cancelled,
       'CancellationError',
       reason,
     );
@@ -556,7 +570,13 @@ class IsolateQjs {
             : (reason == JsInterruptReason.executionBudget
                   ? 'execution budget exceeded'
                   : 'cancelled'));
-    return JSError(message, null, 'cancelled', 'CancellationError', reason);
+    return JSError(
+      message,
+      null,
+      JsErrorCode.cancelled,
+      'CancellationError',
+      reason,
+    );
   }
 
   void _armDeadline() {
@@ -604,14 +624,16 @@ class IsolateQjs {
           : (handle == null || handle.isDisposed
                 ? JsInterruptReason.none
                 : handle.reason);
-      if (error.interruptReason == null && reason != JsInterruptReason.none) {
-        error.interruptReason = reason;
+      var decorated = error;
+      if (decorated.interruptReason == null &&
+          reason != JsInterruptReason.none) {
+        decorated = decorated.copyWith(interruptReason: reason);
       }
-      if (error.interruptReason != null &&
-          error.interruptReason != JsInterruptReason.none) {
-        _lastInterruptReason = error.interruptReason!;
+      if (decorated.interruptReason != null &&
+          decorated.interruptReason != JsInterruptReason.none) {
+        _lastInterruptReason = decorated.interruptReason!;
       }
-      return _normalizeIsolateError(error);
+      return _normalizeIsolateError(decorated);
     }
     return error;
   }
@@ -718,7 +740,7 @@ class IsolateQjs {
       final error = JSError(
         'IsolateQjs worker exited unexpectedly',
         null,
-        'isolate_exited',
+        JsErrorCode.isolateExited,
         'IsolateError',
       );
       _failPending(error);
@@ -780,7 +802,7 @@ class IsolateQjs {
         final err = JSError(
           'IsolateQjs spawn failed: $error',
           stack.toString(),
-          'isolate_spawn_failed',
+          JsErrorCode.isolateSpawnFailed,
           'IsolateError',
         );
         _failPending(err);
@@ -801,7 +823,7 @@ class IsolateQjs {
         JSError(
           'IsolateQjs worker error: $detail',
           stack,
-          'isolate_error',
+          JsErrorCode.isolateError,
           'IsolateError',
         ),
       );
@@ -848,7 +870,12 @@ class IsolateQjs {
           final rawErr = _decodeData(msg[#error]);
           final err = rawErr is JSError
               ? rawErr
-              : JSError(rawErr, null, 'isolate_init_failed', 'IsolateError');
+              : JSError(
+                  rawErr,
+                  null,
+                  JsErrorCode.isolateInitFailed,
+                  'IsolateError',
+                );
           _failPending(err);
           break;
         case #hostPromiseRejection:
@@ -1036,7 +1063,7 @@ class IsolateQjs {
       JSError(
         _cancelReason!,
         null,
-        'cancelled',
+        JsErrorCode.cancelled,
         'CancellationError',
         JsInterruptReason.cancelled,
       ),

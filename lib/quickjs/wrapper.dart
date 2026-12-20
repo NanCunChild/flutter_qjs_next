@@ -26,7 +26,7 @@ dynamic _parseJSException(Pointer<JSContext> ctx, [Pointer<JSValue>? perr]) {
   if (err.interruptReason == null) {
     final reason = jsTakeRuntimeInterruptReason(jsGetRuntime(ctx));
     if (reason != JsInterruptReason.none) {
-      err.interruptReason = reason;
+      err = err.copyWith(interruptReason: reason);
     }
   }
   return err;
@@ -184,8 +184,8 @@ Pointer<JSValue> _dartToJs(
   Map<dynamic, Pointer<JSValue>>? cache,
 }) {
   if (val == null) return jsUNDEFINED();
-  if (val is Error) return _dartToJs(ctx, JSError(val, val.stackTrace));
-  if (val is Exception) return _dartToJs(ctx, JSError(val));
+  // Check JSError before Error/Exception: JSError implements Exception and
+  // would otherwise recurse infinitely.
   if (val is JSError) {
     final ret = jsNewError(ctx);
     _definePropertyValue(ctx, ret, "name", val.category ?? "Error");
@@ -203,6 +203,8 @@ Pointer<JSValue> _dartToJs(
     }
     return ret;
   }
+  if (val is Error) return _dartToJs(ctx, JSError(val, val.stackTrace));
+  if (val is Exception) return _dartToJs(ctx, JSError(val));
   if (val is _JSObject) return jsDupValue(ctx, val._val!);
   if (val is Future) {
     final resolvingFunc = calloc<Uint8>(sizeOfJSValue * 2).cast<JSValue>();

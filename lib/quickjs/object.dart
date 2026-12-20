@@ -87,44 +87,117 @@ class _DartObject extends JSRef implements JSRefLeakable {
   }
 }
 
+/// Standard machine-readable error codes populated on [JSError.code].
+abstract final class JsErrorCode {
+  static const String cancelled = 'cancelled';
+  static const String moduleNotFound = 'module_not_found';
+  static const String isolateExited = 'isolate_exited';
+  static const String isolateSpawnFailed = 'isolate_spawn_failed';
+  static const String isolateInitFailed = 'isolate_init_failed';
+  static const String isolateError = 'isolate_error';
+}
+
 /// JS Error wrapper
-class JSError extends _IsolateEncodable {
-  late String message;
-  late String stack;
+class JSError extends _IsolateEncodable implements Exception {
+  late String _message;
+  late String _stack;
+  String? _code;
+  String? _category;
+  JsInterruptReason? _interruptReason;
+
+  String get message => _message;
+
+  @Deprecated('JsError will become immutable in 2.0.0; use copyWith() instead.')
+  set message(String value) => _message = value;
+
+  String get stack => _stack;
+
+  @Deprecated('JsError will become immutable in 2.0.0; use copyWith() instead.')
+  set stack(String value) => _stack = value;
 
   /// Optional stable machine-readable error code (for example
-  /// `module_not_found` or a host-defined value).
-  String? code;
+  /// [JsErrorCode.moduleNotFound] or a host-defined value).
+  String? get code => _code;
+
+  @Deprecated('JsError will become immutable in 2.0.0; use copyWith() instead.')
+  set code(String? value) => _code = value;
 
   /// Optional error category / name (for example `ModuleError` or
   /// `CancellationError`).
-  String? category;
+  String? get category => _category;
+
+  @Deprecated('JsError will become immutable in 2.0.0; use copyWith() instead.')
+  set category(String? value) => _category = value;
 
   /// Set when execution stopped because a native interrupt fired.
-  JsInterruptReason? interruptReason;
+  JsInterruptReason? get interruptReason => _interruptReason;
+
+  @Deprecated('JsError will become immutable in 2.0.0; use copyWith() instead.')
+  set interruptReason(JsInterruptReason? value) => _interruptReason = value;
+
+  JSError._raw(
+    this._message,
+    this._stack,
+    this._code,
+    this._category,
+    this._interruptReason,
+  );
 
   JSError(
     Object? message, [
     Object? stack,
-    this.code,
-    this.category,
-    this.interruptReason,
+    String? code,
+    String? category,
+    JsInterruptReason? interruptReason,
   ]) {
     if (message is JSError) {
-      this.message = message.message;
-      this.stack = message.stack;
-      code ??= message.code;
-      category ??= message.category;
-      interruptReason ??= message.interruptReason;
+      _message = message._message;
+      _stack = message._stack;
+      _code = code ?? message._code;
+      _category = category ?? message._category;
+      _interruptReason = interruptReason ?? message._interruptReason;
     } else {
-      this.message = message.toString();
-      this.stack = (stack ?? StackTrace.current).toString();
+      _message = message.toString();
+      _stack = (stack ?? StackTrace.current).toString();
+      _code = code;
+      _category = category;
+      _interruptReason = interruptReason;
     }
   }
 
+  /// Creates a structured [JSError] with named fields.
+  factory JSError.structured({
+    required String message,
+    String? stack,
+    String? code,
+    String? category,
+    JsInterruptReason? interruptReason,
+  }) => JSError._raw(
+    message,
+    stack ?? StackTrace.current.toString(),
+    code,
+    category,
+    interruptReason,
+  );
+
+  /// Returns a copy of this error with the given fields replaced.
+  JSError copyWith({
+    String? message,
+    String? stack,
+    String? code,
+    String? category,
+    JsInterruptReason? interruptReason,
+  }) => JSError._raw(
+    message ?? _message,
+    stack ?? _stack,
+    code ?? _code,
+    category ?? _category,
+    interruptReason ?? _interruptReason,
+  );
+
   @override
   String toString() {
-    return stack.isEmpty ? message.toString() : "$message\n$stack";
+    return _stack.isEmpty ? _message : "$_message\n$_stack";
   }
 
   static JSError? _decode(Map obj) {
@@ -150,11 +223,11 @@ class JSError extends _IsolateEncodable {
   @override
   Map _encode() {
     return {
-      #jsError: message,
-      #jsErrorStack: stack,
-      #jsErrorCode: code,
-      #jsErrorCategory: category,
-      #jsInterruptReason: interruptReason?.index,
+      #jsError: _message,
+      #jsErrorStack: _stack,
+      #jsErrorCode: _code,
+      #jsErrorCategory: _category,
+      #jsInterruptReason: _interruptReason?.index,
     };
   }
 }
@@ -264,7 +337,7 @@ class _IsolateHostSession {
         ? cancelMessage
         : (fallbackMessage ?? 'host call cancelled'),
     null,
-    'cancelled',
+    JsErrorCode.cancelled,
     'CancellationError',
     cancelReason,
   );
