@@ -19,7 +19,7 @@ This plugin is a simple js engine for flutter using the `quickjs` project. Plugi
   s.dependency 'Flutter'
   s.platform = :ios, '12.0'
   s.libraries = 'c++'
-  s.pod_target_xcconfig = {
+  pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
     'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386',
     'CLANG_CXX_LANGUAGE_STANDARD' => 'c++17',
@@ -34,10 +34,10 @@ This plugin is a simple js engine for flutter using the `quickjs` project. Plugi
     if codec_header.match?(/[";\r\n]/)
       raise 'FLUTTER_QJS_CUSTOM_CODEC_HEADER contains unsupported characters'
     end
-    s.pod_target_xcconfig = s.pod_target_xcconfig.merge(
-      'GCC_PREPROCESSOR_DEFINITIONS' => "$(inherited) QJS_CUSTOM_CODEC_HEADER=\\\"#{codec_header.gsub(' ', '\\ ')}\\\""
-    )
+    pod_target_xcconfig['GCC_PREPROCESSOR_DEFINITIONS'] =
+      "$(inherited) QJS_CUSTOM_CODEC_HEADER=\\\"#{codec_header.gsub(' ', '\\ ')}\\\""
   end
+  s.pod_target_xcconfig = pod_target_xcconfig
   s.user_target_xcconfig = {
     'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386',
   }

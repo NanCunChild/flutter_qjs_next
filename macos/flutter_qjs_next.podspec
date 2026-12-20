@@ -19,7 +19,7 @@ This plugin is a simple js engine for flutter using the `quickjs` project. Plugi
   s.dependency 'FlutterMacOS'
   s.platform = :osx, '10.14'
   s.libraries = 'c++'
-  s.pod_target_xcconfig = {
+  pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
     'CLANG_CXX_LANGUAGE_STANDARD' => 'c++17',
     'HEADER_SEARCH_PATHS' => '"${PODS_TARGET_SRCROOT}/cxx"',
@@ -33,9 +33,9 @@ This plugin is a simple js engine for flutter using the `quickjs` project. Plugi
     if codec_header.match?(/[";\r\n]/)
       raise 'FLUTTER_QJS_CUSTOM_CODEC_HEADER contains unsupported characters'
     end
-    s.pod_target_xcconfig = s.pod_target_xcconfig.merge(
-      'GCC_PREPROCESSOR_DEFINITIONS' => "$(inherited) QJS_CUSTOM_CODEC_HEADER=\\\"#{codec_header.gsub(' ', '\\ ')}\\\""
-    )
+    pod_target_xcconfig['GCC_PREPROCESSOR_DEFINITIONS'] =
+      "$(inherited) QJS_CUSTOM_CODEC_HEADER=\\\"#{codec_header.gsub(' ', '\\ ')}\\\""
   end
+  s.pod_target_xcconfig = pod_target_xcconfig
   s.prepare_command = 'sh ../cxx/prebuild.sh'
 end

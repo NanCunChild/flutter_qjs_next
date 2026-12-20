@@ -14,6 +14,7 @@
   * Pre-captured native `JSON.stringify` at context creation so `evaluateJson` is immune to scripts tampering with `globalThis.JSON`.
   * Fixed `HandlePromises.handlePromise` leaking a 4 ms pump timer on timeout, `JsEnginePool.release()` `_leased` leak on failed reset and post-dispose counter inflation, `compile()` truncation on embedded U+0000 (`jsCompileLen`), `JsTypedArrayTransfer` `memoryLimit` enforcement and `jsFreeBuffer` accounting, `IsolateFunction._refCount` shadowing, and FFI `JSValue`/atom/cstring cleanup paths in `wrapper.dart` and `quickjs_runtime2.dart`.
 * **Native:** synced all Apple SPM native copies (`sh scripts/sync-native.sh`); added 10 ABI-preserving exports (`114` total, zero breaking changes to 1.6.0). Verified multi-threaded native stress paths under ASan + UBSan + LSan and TSan.
+* **Build/CI:** fixed iOS/macOS CocoaPods podspec `pod_target_xcconfig` evaluation when `FLUTTER_QJS_CUSTOM_CODEC_HEADER` is set, and updated example Android Gradle/AGP/Kotlin versions and analyzer compatibility for Flutter 3.50.
 
 ## 1.6.0
 
