@@ -5,7 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   test('dispose after host function calls does not throw reference leak', () {
     final js = getJavascriptRuntime();
-    final set = js.evaluate('(k,v)=>{globalThis[k]=v}').rawResult as JSInvokable;
+    final set =
+        js.evaluate('(k,v)=>{globalThis[k]=v}').rawResult as JSInvokable;
     set.invoke(['add', (a, b) => (a as num) + (b as num)]);
     set.free();
     for (var i = 0; i < 200; i++) {
@@ -64,7 +65,8 @@ void main() {
     expect(() => js.dispose(), returnsNormally);
   });
 
-  test('promise future value function not freed — auto-cleaned on dispose', () async {
+  test('promise future value function not freed — auto-cleaned on dispose',
+      () async {
     final js = getJavascriptRuntime();
     final r = js.evaluate('Promise.resolve(() => 1)');
     await (r.rawResult as Future);
@@ -74,7 +76,8 @@ void main() {
 
   test('dart Future to JS then dispose after settle', () async {
     final js = getJavascriptRuntime();
-    final set = js.evaluate('(k,v)=>{globalThis[k]=v}').rawResult as JSInvokable;
+    final set =
+        js.evaluate('(k,v)=>{globalThis[k]=v}').rawResult as JSInvokable;
     set.invoke(['getP', () => Future.value(7)]);
     set.free();
     js.evaluate('getP().then(v => { globalThis.__v = v; })');
@@ -89,7 +92,8 @@ void main() {
 
   test('dart Future to JS dispose before settle', () async {
     final js = getJavascriptRuntime();
-    final set = js.evaluate('(k,v)=>{globalThis[k]=v}').rawResult as JSInvokable;
+    final set =
+        js.evaluate('(k,v)=>{globalThis[k]=v}').rawResult as JSInvokable;
     final c = Completer<int>();
     set.invoke(['getP', () => c.future]);
     set.free();

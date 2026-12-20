@@ -23,7 +23,10 @@ void main() {
           response.write('hello world');
         case '/json':
           response.headers.contentType = ContentType.json;
-          response.write(jsonEncode({'a': 1, 'list': [1, 2]}));
+          response.write(jsonEncode({
+            'a': 1,
+            'list': [1, 2]
+          }));
         case '/echo':
           final body = await request.fold<List<int>>(
             <int>[],
@@ -261,7 +264,8 @@ void main() {
   });
 
   test('maxResponseBytes errors the body stream', () async {
-    final runtime = engine(options: const JsFetchOptions(maxResponseBytes: 1024));
+    final runtime =
+        engine(options: const JsFetchOptions(maxResponseBytes: 1024));
     expect(
       await run(runtime, r'''
         const r = await fetch(BASE + '/big');

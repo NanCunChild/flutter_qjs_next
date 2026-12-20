@@ -28,21 +28,51 @@ extern "C" {
   };
 
   typedef struct JSInterruptHandle JSInterruptHandle;
+  typedef struct JSModuleSlot JSModuleSlot;
 
-  /* Shared, lock-free interruption control block. The host owns the handle;
-     attach it to a runtime with jsSetInterruptHandle. All setters/getters are
-     safe from the spawning isolate while JS runs on the worker thread. */
+  /* Shared, thread-safe interruption and resource-metrics control block.
+     The host owns the handle; attach it to a runtime with jsSetInterruptHandle.
+     All setters/getters are safe from the spawning isolate while JS runs on
+     the worker thread. */
   DLLEXPORT JSInterruptHandle *jsNewInterruptHandle(void);
   DLLEXPORT void jsFreeInterruptHandle(JSInterruptHandle *handle);
   DLLEXPORT void jsSetInterruptHandle(JSRuntime *rt, JSInterruptHandle *handle);
   DLLEXPORT void jsInterruptHandleCancel(JSInterruptHandle *handle);
+  /* Mark the wall deadline as expired immediately (e.g. from a host timer). */
+  DLLEXPORT void jsInterruptHandleExpireDeadline(JSInterruptHandle *handle);
   /* delay_ms <= 0 disables the deadline. Relative to the native monotonic clock. */
   DLLEXPORT void jsInterruptHandleSetDeadlineIn(JSInterruptHandle *handle, int64_t delay_ms);
   /* budget_ms <= 0 disables the cumulative JS-execution budget. */
   DLLEXPORT void jsInterruptHandleResetBudget(JSInterruptHandle *handle, int64_t budget_ms);
+  /* Pure read-only query of the current interrupt reason (no side effects). */
   DLLEXPORT int32_t jsInterruptHandleReason(JSInterruptHandle *handle);
   /* Last interrupt reason observed on this runtime, cleared by the read. */
   DLLEXPORT int32_t jsRuntimeTakeInterruptReason(JSRuntime *rt);
+
+  /* Live per-container resource snapshot (O(1), non-blocking even mid-eval):
+     out[0]  malloc_bytes (QuickJS allocator live bytes)
+     out[1]  malloc_limit (0 = unlimited)
+     out[2]  peak_malloc_bytes
+     out[3]  malloc_count
+     out[4]  external_owned_bytes (owned ArrayBuffer/TypedArray native buffers)
+     out[5]  peak_external_owned_bytes
+     out[6]  cpu_time_us (cumulative worker OS thread CPU time in microseconds)
+     out[7]  active_wall_time_us (cumulative active JS wall time in microseconds)
+     out[8]  is_executing (0 or 1)
+     out[9]  eval_count (outermost JS call windows entered)
+     out[10] interrupt_poll_count (interrupt handler polls)
+     n must be >= 11. */
+  DLLEXPORT void jsInterruptHandleResourceUsage(JSInterruptHandle *handle, int64_t *out, int32_t n);
+  DLLEXPORT void jsRuntimeResourceUsage(JSRuntime *rt, int64_t *out, int32_t n);
+
+  /* Reference-counted cross-isolate handoff for synchronous module loading. */
+  DLLEXPORT JSModuleSlot *jsNewModuleSlot(void);
+  DLLEXPORT void jsModuleSlotResolve(JSModuleSlot *slot, const char *source, size_t len);
+  DLLEXPORT void jsModuleSlotReject(JSModuleSlot *slot);
+  /* out_status: 0 = resolved (caller frees returned string with jsFreeModuleSource),
+     1 = rejected, 2 = interrupted. */
+  DLLEXPORT char *jsModuleSlotWait(JSModuleSlot *slot, JSInterruptHandle *handle, int32_t *out_status);
+  DLLEXPORT void jsFreeModuleSource(char *source);
 
   DLLEXPORT JSValue *jsThrow(JSContext *ctx, JSValue *obj);
 
@@ -131,6 +161,8 @@ extern "C" {
   DLLEXPORT JSValue *jsNewArrayBufferCopy(JSContext *ctx, const uint8_t *buf, size_t len);
 
   DLLEXPORT uint8_t *jsAllocBuffer(size_t len);
+
+  DLLEXPORT void jsFreeBuffer(uint8_t *buf);
 
   DLLEXPORT void jsMemcpy(uint8_t *dst, const uint8_t *src, size_t len);
 
@@ -242,6 +274,10 @@ extern "C" {
      resolve to, so it must match the normalized specifier. */
   DLLEXPORT uint8_t *jsCompile(JSContext *ctx, const char *script, const char *fileName,
                                int32_t eval_flags, size_t *lengthPtr);
+
+  /* Like jsCompile, with an explicit byte length so embedded U+0000 does not truncate. */
+  DLLEXPORT uint8_t *jsCompileLen(JSContext *ctx, const char *script, size_t script_len,
+                                  const char *fileName, int32_t eval_flags, size_t *lengthPtr);
 
   /* Register module bytecode in `ctx` without running it, so that imports of
      its name resolve from the context instead of calling the module loader.

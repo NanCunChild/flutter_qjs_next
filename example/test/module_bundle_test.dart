@@ -35,7 +35,8 @@ void main() {
     }
   });
 
-  test('registered modules are importable from evaluated module source', () async {
+  test('registered modules are importable from evaluated module source',
+      () async {
     final bundle = JsModuleBundle.compileSources(
       entry: 'lib/meta.js',
       sources: {'lib/meta.js': _sources['lib/meta.js']!},

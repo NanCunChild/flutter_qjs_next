@@ -1,4 +1,3 @@
-
 import 'package:flutter_qjs_next/flutter_qjs.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -43,7 +42,13 @@ void main() {
 
     test('nested object and array', () {
       final r = runtime.evaluateJson('({"arr": [1, {"x": 2}], "str": "ok"})');
-      expect(r, {'arr': [1, {'x': 2}], 'str': 'ok'});
+      expect(r, {
+        'arr': [
+          1,
+          {'x': 2}
+        ],
+        'str': 'ok'
+      });
     });
   });
 

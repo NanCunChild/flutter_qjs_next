@@ -11,5 +11,6 @@ class JsEvalResult {
     this.isPromise = false,
   });
 
+  @override
   String toString() => stringResult;
 }

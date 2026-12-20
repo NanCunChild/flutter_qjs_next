@@ -180,23 +180,22 @@ class SoakStressConfig {
   final Duration cooldown;
 
   JsWebApis get webApis => switch (webApiLevel) {
-    'none' => const JsWebApis.none(),
-    'core' => const JsWebApis(),
-    'standard' => const JsWebApis.standard(),
-    'fetch' => JsWebApis.standard(
-      fetch: fetchStub
-          ? JsFetchOptions(handler: _stubFetch)
-          : const JsFetchOptions(),
-    ),
-    _ => throw ArgumentError.value(
-      webApiLevel,
-      'SOAK_WEB',
-      'expected none, core, standard, or fetch',
-    ),
-  };
+        'none' => const JsWebApis.none(),
+        'core' => const JsWebApis(),
+        'standard' => const JsWebApis.standard(),
+        'fetch' => JsWebApis.standard(
+            fetch: fetchStub
+                ? JsFetchOptions(handler: _stubFetch)
+                : const JsFetchOptions(),
+          ),
+        _ => throw ArgumentError.value(
+            webApiLevel,
+            'SOAK_WEB',
+            'expected none, core, standard, or fetch',
+          ),
+      };
 
-  bool get webEnabled =>
-      webApiLevel == 'standard' || webApiLevel == 'fetch';
+  bool get webEnabled => webApiLevel == 'standard' || webApiLevel == 'fetch';
   bool get fetchEnabled => webApiLevel == 'fetch';
 
   /// Hint printed in dumps for operators (not executed).
@@ -249,14 +248,14 @@ class SoakStressConfig {
       maxRssGrowthFactor: growth.isEmpty ? 0.0 : double.parse(growth),
       workloadProfile: profile,
       webApiLevel: _resolveWebLevel(web, profile),
-      maxFdGrowth:
-          parseInt(const String.fromEnvironment('SOAK_MAX_FD_GROWTH'), fdGrowth),
+      maxFdGrowth: parseInt(
+          const String.fromEnvironment('SOAK_MAX_FD_GROWTH'), fdGrowth),
       maxDartRefs:
           parseInt(const String.fromEnvironment('SOAK_MAX_DART_REFS'), 512),
-      maxEngineHeapBytes:
-          parseInt(const String.fromEnvironment('SOAK_MAX_ENGINE_HEAP_MB'), 16) *
-              1024 *
-              1024,
+      maxEngineHeapBytes: parseInt(
+              const String.fromEnvironment('SOAK_MAX_ENGINE_HEAP_MB'), 16) *
+          1024 *
+          1024,
       fetchStub:
           parseInt(const String.fromEnvironment('SOAK_FETCH_STUB'), 0) != 0,
       cooldown: Duration(
@@ -452,9 +451,8 @@ Future<SoakStressResult> runSoakStress({
       'profile ${cfg.workloadProfile} needs SOAK_WEB=fetch',
     );
   }
-  final server = cfg.fetchEnabled && !cfg.fetchStub
-      ? await _startSoakServer()
-      : null;
+  final server =
+      cfg.fetchEnabled && !cfg.fetchStub ? await _startSoakServer() : null;
   final env = _WebEnv(config: cfg, server: server);
   if (server != null) emit('soak http server: ${env.baseUrl}');
   // console.* ops would otherwise flood the log; warnings and errors stay on.
@@ -1049,11 +1047,14 @@ class _WebEnv {
   int fetchBytes = 0;
 
   bool get hasWeb => config.webEnabled;
-  bool get hasFetch => config.fetchEnabled && (server != null || config.fetchStub);
+  bool get hasFetch =>
+      config.fetchEnabled && (server != null || config.fetchStub);
 
   String get baseUrl {
     final running = server;
-    if (running != null) return 'http://${running.address.address}:${running.port}';
+    if (running != null) {
+      return 'http://${running.address.address}:${running.port}';
+    }
     if (config.fetchStub) return 'http://stub.invalid';
     throw StateError('soak HTTP server is not running');
   }
@@ -1205,9 +1206,7 @@ Future<HttpServer> _startSoakServer() async {
             }),
           );
         case 'redirect':
-          final hops = segments.length > 1
-              ? int.tryParse(segments[1]) ?? 1
-              : 1;
+          final hops = segments.length > 1 ? int.tryParse(segments[1]) ?? 1 : 1;
           response.statusCode = 302;
           response.headers.set(
             'location',
@@ -1259,7 +1258,9 @@ Future<void> _runWebOp(
   final seed = rng.nextInt(1 << 30);
   switch (kind) {
     case _OpKind.webTimers:
-      await _evalAsync(js, r'''
+      await _evalAsync(
+          js,
+          r'''
         const seen = [];
         await new Promise((resolve, reject) => {
           const guard = setTimeout(
@@ -1283,10 +1284,13 @@ Future<void> _runWebOp(
         if (!seen.includes('timer')) throw new Error('timer args lost: ' + seen.join(','));
         if (!seen.includes('micro')) throw new Error('microtask checkpoint missing');
         return seen.length;
-      ''', tag);
+      ''',
+          tag);
 
     case _OpKind.webStructuredClone:
-      _evalSync(js, r'''
+      _evalSync(
+          js,
+          r'''
         const bytes = new Uint8Array(256);
         for (let i = 0; i < bytes.length; i++) bytes[i] = i & 0xff;
         const src = {
@@ -1305,10 +1309,13 @@ Future<void> _runWebOp(
         }
         if (!(copy.err instanceof RangeError)) throw new Error('error lost');
         return copy.set.size;
-      ''', tag);
+      ''',
+          tag);
 
     case _OpKind.webConsole:
-      _evalSync(js, '''
+      _evalSync(
+          js,
+          '''
         const cyclic = { name: 'soak-$seed' };
         cyclic.self = cyclic;
         console.log('soak %s %d %o', 'x', $seed, { a: [1, 2, { b: 3n }] });
@@ -1317,20 +1324,26 @@ Future<void> _runWebOp(
         console.time('soak-timer');
         console.timeEnd('soak-timer');
         return 1;
-      ''', tag);
+      ''',
+          tag);
 
     case _OpKind.webRandom:
-      _evalSync(js, '''
+      _evalSync(
+          js,
+          '''
         const buf = new Uint8Array(32 + ($seed % 97));
         crypto.getRandomValues(buf);
         if (buf.every((b) => b === 0)) throw new Error('random buffer all zero');
         const id = crypto.randomUUID();
         if (id.length !== 36 || id[14] !== '4') throw new Error('bad uuid ' + id);
         return buf.length;
-      ''', tag);
+      ''',
+          tag);
 
     case _OpKind.webUrl:
-      _evalSync(js, '''
+      _evalSync(
+          js,
+          '''
         const bases = ['http://a.example/p/q?x=1#f',
           'https://user:pw@b.example:8443/a/b/c', 'file:///tmp/x/y'];
         const base = bases[$seed % bases.length];
@@ -1345,10 +1358,13 @@ Future<void> _runWebOp(
         if (reparsed.searchParams.get('k') !== 'v ' + $seed) throw new Error('param lost');
         if (reparsed.hash !== '#h$seed') throw new Error('hash lost ' + reparsed.hash);
         return url.href.length;
-      ''', tag);
+      ''',
+          tag);
 
     case _OpKind.webEncoding:
-      _evalSync(js, '''
+      _evalSync(
+          js,
+          '''
         let state = $seed >>> 0;
         const rand = () => (state = (state * 1103515245 + 12345) >>> 0) / 4294967296;
         let text = '';
@@ -1395,10 +1411,13 @@ Future<void> _runWebOp(
         const into = new Uint8Array(4);
         if (encoder.encodeInto(text, into).written > 4) throw new Error('encodeInto overflow');
         return [bytes.length, decodedNoise.length, fatalThrew];
-      ''', tag);
+      ''',
+          tag);
 
     case _OpKind.webBlobFormData:
-      await _evalAsync(js, '''
+      await _evalAsync(
+          js,
+          '''
         const size = 1024 + ($seed % 4096);
         const bytes = new Uint8Array(size);
         for (let i = 0; i < size; i += 7) bytes[i] = i & 0xff;
@@ -1419,10 +1438,13 @@ Future<void> _runWebOp(
           throw new Error('form file ' + file.name + ' ' + file.size);
         }
         return blob.size;
-      ''', tag);
+      ''',
+          tag);
 
     case _OpKind.webStreams:
-      await _evalAsync(js, '''
+      await _evalAsync(
+          js,
+          '''
         const total = 8 + ($seed % 8);
         let produced = 0;
         const source = new ReadableStream({
@@ -1458,10 +1480,13 @@ Future<void> _runWebOp(
         await reader.read();
         await reader.cancel('soak');
         return total;
-      ''', tag);
+      ''',
+          tag);
 
     case _OpKind.webCrypto:
-      await _evalAsync(js, '''
+      await _evalAsync(
+          js,
+          '''
         const size = 64 + ($seed % 4096);
         const data = new Uint8Array(size);
         for (let i = 0; i < size; i++) data[i] = (i * 31 + $seed) & 0xff;
@@ -1481,23 +1506,29 @@ Future<void> _runWebOp(
           throw new Error('HMAC verify failed');
         }
         return signature.byteLength;
-      ''', tag);
+      ''',
+          tag);
 
     case _OpKind.fetchGet:
       if (!env.hasFetch) return;
-      final length = await _evalAsync(js, '''
+      final length = await _evalAsync(
+          js,
+          '''
         const response = await fetch('${env.baseUrl}/small');
         if (!response.ok || response.status !== 200) throw new Error('status ' + response.status);
         const text = await response.text();
         if (text.length !== $_soakSmallBodyLength) throw new Error('body length ' + text.length);
         return text.length;
-      ''', tag);
+      ''',
+          tag);
       env.fetchOps++;
       env.fetchBytes += length as int;
 
     case _OpKind.fetchJson:
       if (!env.hasFetch) return;
-      await _evalAsync(js, '''
+      await _evalAsync(
+          js,
+          '''
         const response = await fetch('${env.baseUrl}/json');
         const body = await response.json();
         if (body.ok !== true || body.n !== $_soakSmallBodyLength) {
@@ -1505,12 +1536,15 @@ Future<void> _runWebOp(
         }
         if (response.headers.get('content-type') === null) throw new Error('missing content-type');
         return body.n;
-      ''', tag);
+      ''',
+          tag);
       env.fetchOps++;
 
     case _OpKind.fetchStream:
       if (!env.hasFetch) return;
-      final streamed = await _evalAsync(js, '''
+      final streamed = await _evalAsync(
+          js,
+          '''
         const response = await fetch('${env.baseUrl}/chunked');
         const reader = response.body.getReader();
         let total = 0;
@@ -1522,13 +1556,16 @@ Future<void> _runWebOp(
         const expected = ${_soakChunkedChunks * _soakChunkSize};
         if (total !== expected) throw new Error('streamed ' + total + ' of ' + expected);
         return total;
-      ''', tag);
+      ''',
+          tag);
       env.fetchOps++;
       env.fetchBytes += streamed as int;
 
     case _OpKind.fetchUpload:
       if (!env.hasFetch) return;
-      await _evalAsync(js, '''
+      await _evalAsync(
+          js,
+          '''
         const size = 256 + ($seed % 2048);
         const payload = new Uint8Array(size);
         const useForm = ($seed % 2) === 0;
@@ -1546,12 +1583,15 @@ Future<void> _runWebOp(
           throw new Error('echo length ' + echoed.length + ' != ' + size);
         }
         return echoed.length;
-      ''', tag);
+      ''',
+          tag);
       env.fetchOps++;
 
     case _OpKind.fetchRedirect:
       if (!env.hasFetch) return;
-      await _evalAsync(js, '''
+      await _evalAsync(
+          js,
+          '''
         const response = await fetch('${env.baseUrl}/redirect/3');
         if (!response.redirected) throw new Error('redirected flag not set');
         if (!response.url.endsWith('/small')) throw new Error('final url ' + response.url);
@@ -1560,12 +1600,15 @@ Future<void> _runWebOp(
         const manual = await fetch('${env.baseUrl}/redirect/1', { redirect: 'manual' });
         if (manual.status !== 302) throw new Error('manual status ' + manual.status);
         return text.length;
-      ''', tag);
+      ''',
+          tag);
       env.fetchOps++;
 
     case _OpKind.fetchAbort:
       if (!env.hasFetch) return;
-      final outcome = await _evalAsync(js, '''
+      final outcome = await _evalAsync(
+          js,
+          '''
         const controller = new AbortController();
         const pending = fetch('${env.baseUrl}/slow', { signal: controller.signal });
         setTimeout(() => controller.abort(), 5 + ($seed % 20));
@@ -1577,7 +1620,8 @@ Future<void> _runWebOp(
           if (error.name !== 'AbortError') throw error;
           return 'aborted';
         }
-      ''', tag);
+      ''',
+          tag);
       if (outcome != 'aborted' && outcome != 'completed') {
         throw StateError('$tag unexpected abort outcome: $outcome');
       }
@@ -1601,14 +1645,17 @@ Future<void> _runWebOp(
       );
       try {
         if (env.hasWeb) {
-          _evalSync(engine, r'''
+          _evalSync(
+              engine,
+              r'''
             const url = new URL('https://example.test/a?b=1');
             const bytes = new TextEncoder().encode(url.href);
             if (new TextDecoder().decode(bytes) !== url.href) {
               throw new Error('fresh engine round trip');
             }
             return bytes.length;
-          ''', tag);
+          ''',
+              tag);
         } else {
           _evalSync(engine, 'return structuredClone({ a: 1 }).a;', tag);
         }

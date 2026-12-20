@@ -7899,14 +7899,28 @@ static void JS_ThrowInterrupted(JSContext *ctx)
 static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
 {
     JSRuntime *rt = ctx->rt;
-    ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
     if (rt->interrupt_handler) {
         if (rt->interrupt_handler(rt, rt->interrupt_opaque)) {
+            /* Keep the counter at 1 so subsequent JS entries/continuations
+               cannot run 10,000 free instructions before polling again. */
+            ctx->interrupt_counter = 1;
             JS_ThrowInterrupted(ctx);
             return -1;
         }
     }
+    ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
     return 0;
+}
+
+void qjs_force_interrupt_poll_rt(JSRuntime *rt)
+{
+    struct list_head *el;
+    if (!rt)
+        return;
+    list_for_each(el, &rt->context_list) {
+        JSContext *ctx = list_entry(el, JSContext, link);
+        ctx->interrupt_counter = 1;
+    }
 }
 
 static inline __exception int js_poll_interrupts(JSContext *ctx)
@@ -12201,6 +12215,15 @@ static JSBigInt *js_bigint_pow(JSContext *ctx, const JSBigInt *a, JSBigInt *b)
         return NULL;
     memcpy(r->tab, a->tab, a->len * sizeof(a->tab[0]));
     for(i = n_bits - 2; i >= 0; i--) {
+        if (r->len >= 64) {
+            if (unlikely(__js_poll_interrupts(ctx))) {
+                js_free(ctx, r);
+                return NULL;
+            }
+        } else if (unlikely(js_poll_interrupts(ctx))) {
+            js_free(ctx, r);
+            return NULL;
+        }
         r1 = js_bigint_mul(ctx, r, r);
         if (!r1)
             return NULL;
@@ -12721,6 +12744,15 @@ static JSValue js_bigint_to_string1(JSContext *ctx, JSValueConst val, int radix)
             radix_base = radix_base_table[radix - 2];
             len = r->len;
             for(;;) {
+                /* Each division step is O(len); weight the interrupt counter so
+                   huge BigInt stringification stays responsive without slowing
+                   down small numbers. */
+                ctx->interrupt_counter -= len;
+                if (unlikely(js_poll_interrupts(ctx))) {
+                    js_free(ctx, buf);
+                    js_free(ctx, tmp);
+                    return JS_EXCEPTION;
+                }
                 /* remove leading zero limbs */
                 while (len > 1 && r->tab[len - 1] == 0)
                     len--;
@@ -17819,10 +17851,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 #define BREAK           SWITCH(pc)
 #endif
 
-    if (js_poll_interrupts(caller_ctx))
-        return JS_EXCEPTION;
     if (unlikely(JS_VALUE_GET_TAG(func_obj) != JS_TAG_OBJECT)) {
         if (flags & JS_CALL_FLAG_GENERATOR) {
+            if (js_poll_interrupts(caller_ctx))
+                return JS_EXCEPTION;
             JSAsyncFunctionState *s = JS_VALUE_GET_PTR(func_obj);
             /* func_obj get contains a pointer to JSFuncAsyncState */
             /* the stack frame is already allocated */
@@ -17864,6 +17896,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         return call_func(caller_ctx, func_obj, this_obj, argc,
                          (JSValueConst *)argv, flags);
     }
+    if (js_poll_interrupts(caller_ctx))
+        return JS_EXCEPTION;
     b = p->u.func.function_bytecode;
 
 #ifdef QJS_CUSTOM_CODEC_HEADER
@@ -22519,6 +22553,8 @@ static __exception int js_parse_string(JSParseState *s, int sep,
     if (string_buffer_init(s->ctx, b, 32))
         goto fail;
     for(;;) {
+        if (unlikely(js_poll_interrupts(s->ctx)))
+            goto fail;
         if (p >= s->buf_end)
             goto invalid_char;
         c = *p;
@@ -24584,6 +24620,8 @@ static __exception int js_parse_template(JSParseState *s, int call, int *argc)
                syntax error if it contains invalid sequences
              */
             if (js_parse_string(s, '`', FALSE, p, &cooked, &p)) {
+                if (JS_HasException(ctx))
+                    return -1;
                 cooked.u.str.str = JS_UNDEFINED;
             }
             if (JS_DefinePropertyValueUint32(ctx, template_object, depth,
@@ -57593,6 +57631,18 @@ JSValue JS_GetTypedArrayBuffer(JSContext *ctx, JSValueConst obj,
         *pbytes_per_element = 1 << typed_array_size_log2(p->class_id);
     }
     return JS_DupValue(ctx, JS_MKPTR(JS_TAG_OBJECT, ta->buffer));
+}
+
+int qjs_get_typed_array_type(JSValueConst obj)
+{
+    JSObject *p;
+    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
+        return -1;
+    p = JS_VALUE_GET_OBJ(obj);
+    if (p->class_id >= JS_CLASS_UINT8C_ARRAY &&
+        p->class_id <= JS_CLASS_FLOAT64_ARRAY)
+        return (int)(p->class_id - JS_CLASS_UINT8C_ARRAY);
+    return -1;
 }
 
 static JSValue js_typed_array_get_toStringTag(JSContext *ctx,

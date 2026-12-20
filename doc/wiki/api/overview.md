@@ -20,8 +20,9 @@ import 'package:flutter_qjs_next/flutter_qjs.dart';
 | `HandlePromises` extension | `enableHandlePromises`, `handlePromise` |
 | `JsWebApis` / `JsWebModule` / `JsFetchOptions` | Which Web APIs a context gets, and `fetch`'s network policy ([Web APIs](web-apis.md)) |
 | `JsModuleBundle` | An ES module graph compiled once, loaded without the module loader ([Bytecode](bytecode.md#module-bundles)) |
-| `IsolateQjs` | QuickJS on a worker isolate (async API; `bundle:` / `moduleSources:` / per-evaluate sources; interrupt / terminate / metrics) |
-| `JsInterruptHandle` / `JsInterruptReason` | Shared atomic cancel / deadline / execution-budget control block and structured interrupt reasons |
+| `IsolateQjs` | QuickJS on a worker isolate (async API; `bundle:` / `moduleSources:` / per-evaluate sources; interrupt / terminate / live `readResourceUsage()` & out-of-band `memoryUsage()`) |
+| `JsInterruptHandle` / `JsInterruptReason` | Shared thread-safe cancel / deadline / execution-budget control block, live resource metrics (`readResourceUsage()`), and structured interrupt reasons |
+| `JsResourceUsage` / `JsMemoryUsage` | Per-container live memory + OS thread CPU snapshot (`getResourceUsage()` / `readResourceUsage()`) and full 26-field QuickJS heap breakdown (`getMemoryUsage()` / `memoryUsage()`) |
 | `readNativeHeapUsage()` / `trimNativeHeap()` | Process-wide C heap accounting and page release ([Memory & lifecycle](../guides/memory-and-lifecycle.md#native-c-heap)) |
 | `readBridgeStats()` | Native bridge allocation / copy counters |
 

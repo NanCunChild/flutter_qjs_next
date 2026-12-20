@@ -136,8 +136,7 @@ void main() {
     // CONTROL_MODE=abort mirrors the soak's fetchAbort op: request the slow
     // endpoint and abort it a few ms in, which is the operation that dominates
     // web_fetch RSS growth.
-    const mode =
-        String.fromEnvironment('CONTROL_MODE', defaultValue: 'read');
+    const mode = String.fromEnvironment('CONTROL_MODE', defaultValue: 'read');
     final paths = mode == 'abort' || mode == 'cancel' || mode == 'cancelpaused'
         ? const ['slow']
         : const ['small', 'json', 'chunked', 'echo'];

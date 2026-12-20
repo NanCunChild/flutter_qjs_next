@@ -2,7 +2,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
-import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
@@ -22,6 +21,7 @@ export 'ffi.dart'
         JSTypedArrayType,
         JsInterruptHandle,
         JsInterruptReason,
+        JsResourceUsage,
         JsTypedArrayTransfer,
         NativeHeapUsage,
         readBridgeStats,
@@ -55,6 +55,7 @@ class QuickJsRuntime2 extends JavascriptRuntime {
 
   bool _disposed = false;
   bool _needsInitialization = false;
+  bool _initializing = false;
 
   /// When true (default), [evaluate] / [evaluateJson] / [callFunction] drain
   /// Promise microtasks via [executePendingJobs] after the call.
@@ -70,7 +71,8 @@ class QuickJsRuntime2 extends JavascriptRuntime {
   /// Not owned or disposed by this runtime.
   final JsInterruptHandle? interruptHandle;
 
-  /// Heap limit bytes (`null`/`0` = unlimited).
+  /// QuickJS heap limit in bytes (`0` = unlimited; `null` or negative falls
+  /// back to [kDefaultJsMemoryLimit]).
   final int? memoryLimit;
 
   /// Message Port for event loop. Close it to stop dispatching event loop.
@@ -79,7 +81,7 @@ class QuickJsRuntime2 extends JavascriptRuntime {
   /// Handler function to manage js module.
   final _JsModuleHandler? moduleHandler;
 
-  /// Handler function to manage js module.
+  /// Handler for unhandled JS Promise rejections.
   final _JsHostPromiseRejectionHandler? hostPromiseRejectionHandler;
 
   /// Web platform APIs installed into every context. See [JsWebApis].
@@ -97,7 +99,38 @@ class QuickJsRuntime2 extends JavascriptRuntime {
     this.webApis = const JsWebApis(),
   }) : stackSize = stackSize ?? kDefaultJsStackSize,
        memoryLimit = normalizeJsMemoryLimit(memoryLimit) {
-    this.init();
+    _runInit();
+  }
+
+  void _runInit() {
+    _initializing = true;
+    try {
+      init();
+    } finally {
+      _initializing = false;
+    }
+    _attachInterruptHandle();
+  }
+
+  void _attachInterruptHandle() {
+    final rt = _rt;
+    final interrupt = interruptHandle;
+    if (rt != null && interrupt != null && !interrupt.isDisposed) {
+      interrupt.attachToRuntime(rt);
+    }
+  }
+
+  void _captureJsonStringify(Pointer<JSContext> ctx) {
+    final fn = jsEval(ctx, 'JSON.stringify', '<json>', JSEvalFlag.GLOBAL);
+    if (jsIsException(fn) != 0) {
+      jsFreeValue(ctx, fn);
+      // Clear any exception (e.g. OOM on tiny memory limits) so callers see a clean ctx.
+      final exc = jsGetException(ctx);
+      jsFreeValue(ctx, exc);
+      _jsonStringifyFn = null;
+    } else {
+      _jsonStringifyFn = fn;
+    }
   }
 
   void _ensureEngine() {
@@ -113,22 +146,28 @@ class QuickJsRuntime2 extends JavascriptRuntime {
             case JSChannelType.METHON:
               final pdata = ptr.cast<Pointer<JSValue>>();
               final argc = (pdata + 1).value.cast<Int32>().value;
-              final pargs = [];
-              for (var i = 0; i < argc; ++i) {
-                pargs.add(
-                  _jsToDart(
-                    ctx,
-                    Pointer.fromAddress(
-                      (pdata + 2).value.address + sizeOfJSValue * i,
+              final pargs = <dynamic>[];
+              dynamic thisVal;
+              late final JSInvokable func;
+              try {
+                for (var i = 0; i < argc; ++i) {
+                  pargs.add(
+                    _jsToDart(
+                      ctx,
+                      Pointer.fromAddress(
+                        (pdata + 2).value.address + sizeOfJSValue * i,
+                      ),
                     ),
-                  ),
-                );
+                  );
+                }
+                func = _jsToDart(ctx, (pdata + 3).value);
+                thisVal = _jsToDart(ctx, (pdata + 0).value);
+              } catch (_) {
+                JSRef.freeRecursive(pargs);
+                JSRef.freeRecursive(thisVal);
+                rethrow;
               }
-              final JSInvokable func = _jsToDart(ctx, (pdata + 3).value);
-              return _dartToJs(
-                ctx,
-                func.invoke(pargs, _jsToDart(ctx, (pdata + 0).value)),
-              );
+              return _dartToJs(ctx, func.invoke(pargs, thisVal));
             case JSChannelType.MODULE:
               if (moduleHandler == null) throw JSError('No ModuleHandler');
               // Ownership transferred to native js_module_loader (free(str)).
@@ -157,6 +196,15 @@ class QuickJsRuntime2 extends JavascriptRuntime {
           }
           if (type == JSChannelType.MODULE) {
             FlutterQjsLogger.error('Module handler error', e);
+            // Throw `e` onto ctx so js_module_loader preserves structured
+            // errors (code / category / interruptReason) instead of replacing
+            // them with a generic ReferenceError.
+            try {
+              final throwObj = _dartToJs(ctx, e);
+              final err = jsThrow(ctx, throwObj);
+              jsFreeValue(ctx, throwObj);
+              jsFreeValue(ctx, err);
+            } catch (_) {}
             return nullptr;
           }
           final throwObj = _dartToJs(ctx, e);
@@ -174,15 +222,15 @@ class QuickJsRuntime2 extends JavascriptRuntime {
     if (resolvedMemoryLimit > 0) {
       jsSetMemoryLimit(rt, resolvedMemoryLimit);
     }
-    final interrupt = interruptHandle;
-    if (interrupt != null) {
-      interrupt.attachToRuntime(rt);
-    }
     _rt = rt;
-    _ctx = jsNewContext(rt);
+    final ctx = jsNewContext(rt);
+    _ctx = ctx;
+    _captureJsonStringify(ctx);
     if (_needsInitialization) {
       _needsInitialization = false;
-      init();
+      _runInit();
+    } else if (!_initializing) {
+      _attachInterruptHandle();
     }
   }
 
@@ -247,7 +295,7 @@ class QuickJsRuntime2 extends JavascriptRuntime {
     dartContext.clear();
     _engineInstanceId = _newEngineInstanceId();
     _needsInitialization = false;
-    init();
+    _runInit();
   }
 
   /// Wipe tenant state while keeping the same native runtime and instance id.
@@ -270,7 +318,7 @@ class QuickJsRuntime2 extends JavascriptRuntime {
     final rt = _rt;
     if (rt == null) {
       _needsInitialization = false;
-      init();
+      _runInit();
       return;
     }
     // Bounded drain: a self-rescheduling Promise chain must not hang reset.
@@ -278,12 +326,16 @@ class QuickJsRuntime2 extends JavascriptRuntime {
       executePendingJobs();
     } catch (_) {}
     final referenceLeak = _freeContext(rt);
-    _ctx = jsNewContext(rt);
+    JsInterruptHandle.detachFromRuntime(rt);
+    final ctx = jsNewContext(rt);
+    _ctx = ctx;
+    _captureJsonStringify(ctx);
     try {
       runGC();
     } catch (_) {}
-    // [init] reinstalls sendMessage and the Web APIs.
-    init();
+    // [_runInit] reinstalls sendMessage and the Web APIs, then re-attaches
+    // [interruptHandle] so a triggered handle cannot break internal bootstrap.
+    _runInit();
     if (referenceLeak != null) throw JSError(referenceLeak);
   }
 
@@ -362,6 +414,13 @@ class QuickJsRuntime2 extends JavascriptRuntime {
   }
 
   @override
+  JsResourceUsage? getResourceUsage() {
+    final rt = _rt;
+    if (rt == null || _disposed) return null;
+    return jsRuntimeResourceUsage(rt);
+  }
+
+  @override
   Object? createWebNatives() {
     _ensureEngine();
     final ctx = _ctx!;
@@ -423,12 +482,21 @@ class QuickJsRuntime2 extends JavascriptRuntime {
       jsFreeValue(ctx, jsval);
       throw _parseJSException(ctx);
     }
-    final fnStringify = _jsonStringifyFn ??= jsEval(
-      ctx,
-      'JSON.stringify',
-      '<json>',
-      JSEvalFlag.GLOBAL,
-    );
+    var fnStringify = _jsonStringifyFn;
+    if (fnStringify == null) {
+      final resolved = jsEval(
+        ctx,
+        'JSON.stringify',
+        '<json>',
+        JSEvalFlag.GLOBAL,
+      );
+      if (jsIsException(resolved) != 0) {
+        jsFreeValue(ctx, resolved);
+        jsFreeValue(ctx, jsval);
+        throw _parseJSException(ctx);
+      }
+      _jsonStringifyFn = fnStringify = resolved;
+    }
     final thisObj = jsUNDEFINED();
     final jsonVal = jsCall(ctx, fnStringify, thisObj, [jsval]);
     jsFreeValue(ctx, thisObj);
@@ -437,13 +505,16 @@ class QuickJsRuntime2 extends JavascriptRuntime {
       jsFreeValue(ctx, jsonVal);
       throw _parseJSException(ctx);
     }
-    final jsonTag = jsValueGetTag(jsonVal);
-    if (jsonTag != JSTag.STRING && jsonTag != JSTag.STRING_ROPE) {
+    final String jsonStr;
+    try {
+      final jsonTag = jsValueGetTag(jsonVal);
+      if (jsonTag != JSTag.STRING && jsonTag != JSTag.STRING_ROPE) {
+        return null;
+      }
+      jsonStr = jsToCString(ctx, jsonVal);
+    } finally {
       jsFreeValue(ctx, jsonVal);
-      return null;
     }
-    final jsonStr = jsToCString(ctx, jsonVal);
-    jsFreeValue(ctx, jsonVal);
     _maybeDrainJobs();
     return jsonDecode(jsonStr);
   }
@@ -451,12 +522,18 @@ class QuickJsRuntime2 extends JavascriptRuntime {
   JsEvalResult evaluateBytecode(Uint8List bytecode) {
     _ensureEngine();
     final ctx = _ctx!;
-    final Pointer<Uint8> pointer = calloc<Uint8>(bytecode.length);
-    pointer.asTypedList(bytecode.length).setAll(0, bytecode);
-
-    final value = evaluateBytecodeFn(ctx, bytecode.length, pointer);
-
-    calloc.free(pointer);
+    final Pointer<Uint8> pointer = calloc<Uint8>(
+      bytecode.isEmpty ? 1 : bytecode.length,
+    );
+    final Pointer<JSValue> value;
+    try {
+      if (bytecode.isNotEmpty) {
+        pointer.asTypedList(bytecode.length).setAll(0, bytecode);
+      }
+      value = evaluateBytecodeFn(ctx, bytecode.length, pointer);
+    } finally {
+      calloc.free(pointer);
+    }
 
     if (value.address == 0 || jsIsException(value) != 0) {
       if (value.address != 0) jsFreeValue(ctx, value);
@@ -473,10 +550,12 @@ class QuickJsRuntime2 extends JavascriptRuntime {
   void registerModuleBytecode(Uint8List bytecode, {bool resolve = false}) {
     _ensureEngine();
     final ctx = _ctx!;
-    final pointer = calloc<Uint8>(bytecode.length);
-    pointer.asTypedList(bytecode.length).setAll(0, bytecode);
+    final pointer = calloc<Uint8>(bytecode.isEmpty ? 1 : bytecode.length);
     final int status;
     try {
+      if (bytecode.isNotEmpty) {
+        pointer.asTypedList(bytecode.length).setAll(0, bytecode);
+      }
       status = readModuleBytecodeFn(
         ctx,
         bytecode.length,
@@ -499,20 +578,32 @@ class QuickJsRuntime2 extends JavascriptRuntime {
     _ensureEngine();
     final ctx = _ctx!;
     final rt = _rt!;
-    final scriptPtr = script.toNativeUtf8().cast<Char>();
+    final scriptBytes = utf8.encode(script);
+    final scriptPtr = malloc<Uint8>(
+      scriptBytes.isEmpty ? 1 : scriptBytes.length + 1,
+    );
+    if (scriptBytes.isNotEmpty) {
+      scriptPtr.asTypedList(scriptBytes.length).setAll(0, scriptBytes);
+    }
+    scriptPtr[scriptBytes.length] = 0;
     final fileNamePtr = fileName.toNativeUtf8().cast<Char>();
     final lengthPtr = calloc<IntPtr>();
     final stripInfo = jsGetStripInfo(rt);
-    if (stripSource) jsSetStripInfo(rt, stripInfo | jsStripSource);
-    final value = compileWithFlagsFn(
-      ctx,
-      scriptPtr,
-      fileNamePtr,
-      asModule ? JSEvalFlag.MODULE : JSEvalFlag.GLOBAL,
-      lengthPtr,
-    );
-    if (stripSource) jsSetStripInfo(rt, stripInfo);
+    Pointer<Uint8> value = nullptr;
     try {
+      if (stripSource) jsSetStripInfo(rt, stripInfo | jsStripSource);
+      try {
+        value = compileWithFlagsLenFn(
+          ctx,
+          scriptPtr,
+          scriptBytes.length,
+          fileNamePtr,
+          asModule ? JSEvalFlag.MODULE : JSEvalFlag.GLOBAL,
+          lengthPtr,
+        );
+      } finally {
+        if (stripSource) jsSetStripInfo(rt, stripInfo);
+      }
       if (value.address == 0) {
         throw _parseJSException(ctx);
       }
@@ -523,7 +614,7 @@ class QuickJsRuntime2 extends JavascriptRuntime {
         // Allocated by QuickJS (JS_WriteObject), not libc malloc.
         jsFree(ctx, value.cast());
       }
-      calloc.free(scriptPtr);
+      malloc.free(scriptPtr);
       calloc.free(fileNamePtr);
       calloc.free(lengthPtr);
     }
@@ -615,8 +706,17 @@ class QuickJsRuntime2 extends JavascriptRuntime {
   @override
   String getEngineInstanceId() => _engineInstanceId;
 
+  /// Diagnostic count of active Dart-tracked JS references on this runtime.
   int get debugReferenceCount =>
       _rt == null ? 0 : jsRuntimeReferenceCount(_rt!);
+
+  /// Internal helper used by [IsolateQjs] to cancel pending Web API timers and
+  /// host tasks immediately on out-of-band cancellation.
+  void _cancelHostWork() {
+    try {
+      releaseHostCaches();
+    } catch (_) {}
+  }
 
   @override
   void initChannelFunctions() {

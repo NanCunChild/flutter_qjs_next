@@ -99,8 +99,8 @@ void main() {
         final r = js.evaluate('typeof globalThis.secret');
         expect(r.rawResult, 'undefined');
         // Prior tenant channel must not remain registered.
-        final registered =
-            JavascriptRuntime.channelFunctionsRegistered[js.getEngineInstanceId()];
+        final registered = JavascriptRuntime
+            .channelFunctionsRegistered[js.getEngineInstanceId()];
         expect(registered?.containsKey('tenantA'), isFalse);
       });
       expect(pool.resetCount, 2);
@@ -265,7 +265,8 @@ void main() {
       final rss1 = ProcessInfo.currentRss;
       // Allow some growth (isolate heap / fragmentation) but not multi-MB box leak.
       expect(rss1 - rss0, lessThan(64 * 1024 * 1024),
-          reason: 'RSS grew by ${rss1 - rss0} bytes after 2000 map/list round-trips');
+          reason:
+              'RSS grew by ${rss1 - rss0} bytes after 2000 map/list round-trips');
     });
   });
 

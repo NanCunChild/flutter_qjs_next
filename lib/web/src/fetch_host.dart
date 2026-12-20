@@ -44,7 +44,8 @@ class JsFetchResponse {
 }
 
 /// Performs a single HTTP exchange for JS `fetch`.
-typedef JsFetchHandler = Future<JsFetchResponse> Function(JsFetchRequest request);
+typedef JsFetchHandler =
+    Future<JsFetchResponse> Function(JsFetchRequest request);
 
 /// Network access for JS `fetch`. Passing this to [JsWebApis] enables the
 /// global `fetch` and installs the modules it requires. This object, not the
@@ -99,7 +100,11 @@ class _HttpClientFetchHandler {
     httpRequest.followRedirects = false;
     for (final header in request.headers) {
       if (_skippedRequestHeaders.contains(header.key.toLowerCase())) continue;
-      httpRequest.headers.add(header.key, header.value, preserveHeaderCase: true);
+      httpRequest.headers.add(
+        header.key,
+        header.value,
+        preserveHeaderCase: true,
+      );
     }
     final body = request.body;
     if (body != null) {
@@ -135,7 +140,14 @@ class _HttpClientFetchHandler {
 }
 
 class _FetchOperation {
-  _FetchOperation(this.id, this.url, this.method, this.headers, this.body, this.redirect);
+  _FetchOperation(
+    this.id,
+    this.url,
+    this.method,
+    this.headers,
+    this.body,
+    this.redirect,
+  );
 
   final int id;
   Uri url;
@@ -228,7 +240,9 @@ class _FetchHost {
         }
         final allow = _options.allowUrl;
         if (allow != null && !allow(operation.url)) {
-          throw _FetchFailure('${operation.url} is not allowed by the host policy');
+          throw _FetchFailure(
+            '${operation.url} is not allowed by the host policy',
+          );
         }
         final response = await _handler(
           JsFetchRequest(
@@ -305,7 +319,10 @@ class _FetchHost {
         active.received += chunk.length;
         final limit = _options.maxResponseBytes;
         if (limit > 0 && active.received > limit) {
-          _fail(operation.id, 'response body exceeds maxResponseBytes ($limit)');
+          _fail(
+            operation.id,
+            'response body exceeds maxResponseBytes ($limit)',
+          );
           return;
         }
         _web._runTask(_exports['onChunk'], [

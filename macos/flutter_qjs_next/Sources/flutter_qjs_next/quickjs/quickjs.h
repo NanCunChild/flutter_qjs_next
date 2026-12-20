@@ -1017,6 +1017,16 @@ JSValue JS_EvalFunction(JSContext *ctx, JSValue fun_obj);
    returns a module. */
 int JS_ResolveModule(JSContext *ctx, JSValueConst obj);
 
+/* Private helpers for flutter_qjs_next, hidden by the native build. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
+int qjs_get_typed_array_type(JSValueConst obj);
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
+void qjs_force_interrupt_poll_rt(JSRuntime *rt);
+
 #ifdef QJS_CUSTOM_CODEC_HEADER
 /* Private bridge for flutter_qjs_next, hidden by the native build. The host
    implements qjs_custom_read_module inside quickjs.c, not this entry point. */

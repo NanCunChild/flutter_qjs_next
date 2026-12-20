@@ -20,7 +20,10 @@ dynamic _parseJSException(Pointer<JSContext> ctx, [Pointer<JSValue>? perr]) {
   // `throw` this, so returning null would surface as a TypeError with no clue
   // about what actually failed.
   err ??= JSError('QuickJS reported a failure without an exception');
-  if (err is JSError && err.interruptReason == null) {
+  if (err is! JSError) {
+    err = JSError(err);
+  }
+  if (err.interruptReason == null) {
     final reason = jsTakeRuntimeInterruptReason(jsGetRuntime(ctx));
     if (reason != JsInterruptReason.none) {
       err.interruptReason = reason;
@@ -53,16 +56,15 @@ void _definePropertyValue(
   Map<dynamic, Pointer<JSValue>>? cache,
 }) {
   final jsAtomVal = _dartToJs(ctx, key, cache: cache);
-  final jsAtom = jsValueToAtom(ctx, jsAtomVal);
-  jsDefinePropertyValue(
-    ctx,
-    obj,
-    jsAtom,
-    _dartToJs(ctx, val, cache: cache),
-    JSProp.C_W_E,
-  );
-  jsFreeAtom(ctx, jsAtom);
-  jsFreeValue(ctx, jsAtomVal);
+  var jsAtom = 0;
+  try {
+    jsAtom = jsValueToAtom(ctx, jsAtomVal);
+    final jsVal = _dartToJs(ctx, val, cache: cache);
+    jsDefinePropertyValue(ctx, obj, jsAtom, jsVal, JSProp.C_W_E);
+  } finally {
+    if (jsAtom != 0) jsFreeAtom(ctx, jsAtom);
+    jsFreeValue(ctx, jsAtomVal);
+  }
 }
 
 Pointer<JSValue> _jsGetPropertyValue(
@@ -203,16 +205,28 @@ Pointer<JSValue> _dartToJs(
   }
   if (val is _JSObject) return jsDupValue(ctx, val._val!);
   if (val is Future) {
-    final resolvingFunc = malloc<Uint8>(sizeOfJSValue * 2).cast<JSValue>();
+    final resolvingFunc = calloc<Uint8>(sizeOfJSValue * 2).cast<JSValue>();
     final resolvingFunc2 = Pointer<JSValue>.fromAddress(
       resolvingFunc.address + sizeOfJSValue,
     );
-    final ret = jsNewPromiseCapability(ctx, resolvingFunc);
-    final _JSFunction res = _jsToDart(ctx, resolvingFunc);
-    final _JSFunction rej = _jsToDart(ctx, resolvingFunc2);
-    jsFreeValue(ctx, resolvingFunc, free: false);
-    jsFreeValue(ctx, resolvingFunc2, free: false);
-    malloc.free(resolvingFunc);
+    final Pointer<JSValue> ret;
+    final _JSFunction res;
+    final _JSFunction rej;
+    try {
+      ret = jsNewPromiseCapability(ctx, resolvingFunc);
+      if (jsIsException(ret) != 0) {
+        return ret;
+      }
+      try {
+        res = _jsToDart(ctx, resolvingFunc);
+        rej = _jsToDart(ctx, resolvingFunc2);
+      } finally {
+        jsFreeValue(ctx, resolvingFunc, free: false);
+        jsFreeValue(ctx, resolvingFunc2, free: false);
+      }
+    } finally {
+      calloc.free(resolvingFunc);
+    }
     final refRes = _DartObject(ctx, res);
     final refRej = _DartObject(ctx, rej);
     res.free();
@@ -254,6 +268,7 @@ Pointer<JSValue> _dartToJs(
   if (val is double) return jsNewFloat64(ctx, val);
   if (val is String) return jsNewString(ctx, val);
   if (val is JsTypedArrayTransfer) {
+    _checkBridgeBufferLimit(ctx, val.byteLength);
     return jsNewTypedArrayOwned(
       ctx,
       val.takeOwnership(),
@@ -292,19 +307,29 @@ Pointer<JSValue> _dartToJs(
   if (val is List) {
     final ret = jsNewArray(ctx);
     cache[val] = jsDupValue(ctx, ret);
-    for (int i = 0; i < val.length; ++i) {
-      final jsItem = _dartToJs(ctx, val[i], cache: cache);
-      jsDefinePropertyValueUint32(ctx, ret, i, jsItem, JSProp.C_W_E);
+    try {
+      for (int i = 0; i < val.length; ++i) {
+        final jsItem = _dartToJs(ctx, val[i], cache: cache);
+        jsDefinePropertyValueUint32(ctx, ret, i, jsItem, JSProp.C_W_E);
+      }
+      return ret;
+    } catch (_) {
+      jsFreeValue(ctx, ret);
+      rethrow;
     }
-    return ret;
   }
   if (val is Map) {
     final ret = jsNewObject(ctx);
     cache[val] = jsDupValue(ctx, ret);
-    for (MapEntry<dynamic, dynamic> entry in val.entries) {
-      _definePropertyValue(ctx, ret, entry.key, entry.value, cache: cache);
+    try {
+      for (MapEntry<dynamic, dynamic> entry in val.entries) {
+        _definePropertyValue(ctx, ret, entry.key, entry.value, cache: cache);
+      }
+      return ret;
+    } catch (_) {
+      jsFreeValue(ctx, ret);
+      rethrow;
     }
-    return ret;
   }
   // wrap Function to JSInvokable
   final valWrap = JSInvokable._wrap(val);
@@ -388,10 +413,12 @@ dynamic _jsToDart(
       } else if (jsIsError(ctx, val) != 0) {
         final err = jsToCString(ctx, val);
         final pstack = _jsGetPropertyValue(ctx, val, 'stack');
-        final stack = jsToBool(ctx, pstack) != 0
-            ? jsToCString(ctx, pstack)
-            : null;
-        jsFreeValue(ctx, pstack);
+        final String? stack;
+        try {
+          stack = jsToBool(ctx, pstack) != 0 ? jsToCString(ctx, pstack) : null;
+        } finally {
+          jsFreeValue(ctx, pstack);
+        }
         final code = _readOptionalStringProperty(ctx, val, 'code');
         final category =
             _readOptionalStringProperty(ctx, val, 'category') ??
@@ -413,35 +440,53 @@ dynamic _jsToDart(
         return JSError(err, stack, code, category, reason);
       } else if (jsIsPromise(ctx, val) != 0) {
         final jsPromiseThen = _jsGetPropertyValue(ctx, val, 'then');
-        final _JSFunction promiseThen = _jsToDart(
-          ctx,
-          jsPromiseThen,
-          cache: cache,
-        );
-        jsFreeValue(ctx, jsPromiseThen);
+        final dynamic thenObj;
+        try {
+          thenObj = _jsToDart(ctx, jsPromiseThen, cache: cache);
+        } finally {
+          jsFreeValue(ctx, jsPromiseThen);
+        }
+        if (thenObj is! _JSFunction) {
+          JSRef.freeRecursive(thenObj);
+          throw JSError('TypeError: Promise.then is not a function');
+        }
+        final promiseThen = thenObj;
         final completer = Completer();
         completer.future.catchError((e) {});
         final jsPromise = _JSObject(ctx, val);
-        final jsRet = promiseThen._invoke([
-          (v) {
-            JSRef.dupRecursive(v);
-            if (!completer.isCompleted) completer.complete(v);
-          },
-          (e) {
-            JSRef.dupRecursive(e);
-            if (!completer.isCompleted) completer.completeError(e);
-          },
-        ], jsPromise);
-        jsPromise.free();
-        promiseThen.free();
+        final Pointer<JSValue> jsRet;
+        try {
+          jsRet = promiseThen._invoke([
+            (v) {
+              if (!completer.isCompleted) {
+                JSRef.dupRecursive(v);
+                completer.complete(v);
+              }
+            },
+            (e) {
+              if (!completer.isCompleted) {
+                JSRef.dupRecursive(e);
+                completer.completeError(e);
+              }
+            },
+          ], jsPromise);
+        } finally {
+          jsPromise.free();
+          promiseThen.free();
+        }
         final isException = jsIsException(jsRet) != 0;
         jsFreeValue(ctx, jsRet);
         if (isException) throw _parseJSException(ctx);
         return completer.future;
       } else if (jsIsArray(ctx, val) != 0) {
         final jslength = _jsGetPropertyValue(ctx, val, 'length');
-        final length = jsToInt64(ctx, jslength);
-        jsFreeValue(ctx, jslength);
+        final int length;
+        try {
+          if (jsIsException(jslength) != 0) throw _parseJSException(ctx);
+          length = jsToInt64(ctx, jslength);
+        } finally {
+          jsFreeValue(ctx, jslength);
+        }
         final ret = [];
         cache[valptr] = ret;
         for (var i = 0; i < length; ++i) {

@@ -130,7 +130,8 @@ void main() {
       expect(messages().where((m) => m == 'tick').length, ticks);
     });
 
-    test('autoExecutePendingJobs=false leaves microtasks to the caller', () async {
+    test('autoExecutePendingJobs=false leaves microtasks to the caller',
+        () async {
       final manual = QuickJsRuntime2(autoExecutePendingJobs: false);
       addTearDown(manual.dispose);
       manual.evaluate(r'''
@@ -253,11 +254,13 @@ void main() {
 
   test('atob / btoa follow forgiving-base64', () {
     expect(
-      eval(r'''[btoa('hello'), btoa(''), btoa('\xff\xfe'), atob(' aGVs bG8= '), atob('aGVsbG8'), atob('YQ'), atob('')]'''),
+      eval(
+          r'''[btoa('hello'), btoa(''), btoa('\xff\xfe'), atob(' aGVs bG8= '), atob('aGVsbG8'), atob('YQ'), atob('')]'''),
       ['aGVsbG8=', '', '//4=', 'hello', 'hello', 'a', ''],
     );
     expect(
-      eval(r'''[() => btoa('€'), () => atob('a'), () => atob('ab=c'), () => atob('aGVsbG8===')]
+      eval(
+          r'''[() => btoa('€'), () => atob('a'), () => atob('ab=c'), () => atob('aGVsbG8===')]
         .map((f) => { try { f(); return 'ok'; } catch (e) { return e.name; } })'''),
       List.filled(4, 'InvalidCharacterError'),
     );
@@ -298,7 +301,8 @@ void main() {
     final b = eval('performance.now()') as num;
     expect(b - a, greaterThanOrEqualTo(10));
     expect(
-      eval('Math.abs(performance.timeOrigin + performance.now() - Date.now()) < 50'),
+      eval(
+          'Math.abs(performance.timeOrigin + performance.now() - Date.now()) < 50'),
       true,
     );
     expect(eval('typeof performance.toJSON().timeOrigin'), 'number');
@@ -333,13 +337,15 @@ void main() {
     js.softReset();
     final baseline = js.debugReferenceCount;
     for (var i = 0; i < 50; i++) {
-      eval('setTimeout(() => {}, 10000); console.log(structuredClone({ a: 1 }).a)');
+      eval(
+          'setTimeout(() => {}, 10000); console.log(structuredClone({ a: 1 }).a)');
       js.softReset();
     }
     expect(js.debugReferenceCount, baseline);
     for (var i = 0; i < 20; i++) {
       js.reinitialize();
     }
-    expect(eval('typeof setTimeout + typeof crypto.randomUUID()'), 'functionstring');
+    expect(eval('typeof setTimeout + typeof crypto.randomUUID()'),
+        'functionstring');
   });
 }

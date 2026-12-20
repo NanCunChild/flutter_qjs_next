@@ -16,7 +16,31 @@ process RSS are outside this limit. Oversized single `TypedData` and
 `ByteBuffer` bridge payloads are rejected, but cumulative bridge allocations
 and Dart-side result allocations are not fully accounted for.
 
-`getMemoryUsage()` returns a snapshot (`JsMemoryUsage`) when the engine is live; `null` if disposed / not ready.
+`getMemoryUsage()` returns a full 26-field QuickJS heap breakdown (`JsMemoryUsage`) when the engine is live; `null` if disposed / not ready.
+
+For real-time per-container memory **and CPU** monitoring, use **`getResourceUsage()`** (on `QuickJsRuntime2` / `JavascriptRuntime`) or **`readResourceUsage()`** (on `IsolateQjs` / `JsInterruptHandle`):
+
+```dart
+// On an IsolateQjs worker (synchronous, O(1), non-blocking even during a tight JS loop):
+final usage = qjs.readResourceUsage();
+if (usage != null) {
+  print('QJS heap: ${usage.mallocBytes} / ${usage.mallocLimit} B '
+      '(peak ${usage.peakMallocBytes} B), '
+      'owned buffers: ${usage.externalOwnedBytes} B, '
+      'CPU: ${usage.cpuTime.inMilliseconds} ms, '
+      'active wall: ${usage.activeWallTime.inMilliseconds} ms, '
+      'executing: ${usage.isExecuting}');
+}
+
+// Same-isolate QuickJsRuntime2:
+final rtUsage = js.getResourceUsage();
+```
+
+| API | Scope | Blocks on JS loop / `await`? | What it reports |
+|-----|-------|------------------------------|-----------------|
+| `IsolateQjs.readResourceUsage()` / `JsInterruptHandle.readResourceUsage()` / `QuickJsRuntime2.getResourceUsage()` | Single container | **No** (O(1) native atomic read; live mid-loop) | QuickJS live/peak/limit bytes, allocation count, owned native ArrayBuffer/TypedArray live/peak bytes, worker OS thread CPU time (`CLOCK_THREAD_CPUTIME_ID` / `GetThreadTimes`), active JS wall time, `isExecuting`, `evalCount`, `interruptPollCount` |
+| `IsolateQjs.memoryUsage()` / `QuickJsRuntime2.getMemoryUsage()` | Single container | Out-of-band during idle `await`; waits if worker is in a tight sync loop | Full 26-field QuickJS `JS_ComputeMemoryUsage` breakdown (atoms, strings, objects, properties, shapes, JS/C functions, bytecode/pc2line, arrays, binary objects) |
+| `readNativeHeapUsage()` / `trimNativeHeap()` | Whole process | No | Process-wide C allocator arena / in-use / free / mmapped bytes (glibc ≥ 2.33) |
 
 ```dart
 js.runGC(); // force QuickJS GC

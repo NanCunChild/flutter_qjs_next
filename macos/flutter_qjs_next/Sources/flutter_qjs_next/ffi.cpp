@@ -8,15 +8,18 @@
 #include "ffi.h"
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <future>
+#include <mutex>
 #include <new>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-#if defined(__GLIBC__) || defined(__ANDROID__)
+#if defined(__linux__) || defined(__GLIBC__) || defined(__ANDROID__) || defined(_WIN32)
 #include <malloc.h>
 #endif
 #if defined(__ANDROID__)
@@ -30,13 +33,183 @@
 #include <windows.h>
 #endif
 
+#if defined(__APPLE__)
+#define QJS_MALLOC_OVERHEAD 0
+#else
+#define QJS_MALLOC_OVERHEAD 8
+#endif
+
+struct RuntimeMetrics {
+  std::atomic<int64_t> malloc_bytes{0};
+  std::atomic<int64_t> malloc_limit{0};
+  std::atomic<int64_t> peak_malloc_bytes{0};
+  std::atomic<int64_t> malloc_count{0};
+  std::atomic<int64_t> external_owned_bytes{0};
+  std::atomic<int64_t> peak_external_owned_bytes{0};
+  std::atomic<int64_t> cpu_time_us{0};
+  std::atomic<int64_t> active_wall_time_us{0};
+  std::atomic<int64_t> eval_count{0};
+  std::atomic<int64_t> interrupt_poll_count{0};
+
+  void record_alloc_state(size_t size, size_t count) {
+    int64_t cur = static_cast<int64_t>(size);
+    malloc_bytes.store(cur, std::memory_order_relaxed);
+    malloc_count.store(static_cast<int64_t>(count), std::memory_order_relaxed);
+    int64_t peak = peak_malloc_bytes.load(std::memory_order_relaxed);
+    if (cur > peak)
+      peak_malloc_bytes.store(cur, std::memory_order_relaxed);
+  }
+
+  void set_limit(size_t limit) {
+    int64_t normalized = (limit == SIZE_MAX) ? 0 : static_cast<int64_t>(limit);
+    malloc_limit.store(normalized, std::memory_order_relaxed);
+  }
+
+  void add_external(int64_t delta) {
+    int64_t cur = external_owned_bytes.load(std::memory_order_relaxed) + delta;
+    if (cur < 0)
+      cur = 0;
+    external_owned_bytes.store(cur, std::memory_order_relaxed);
+    int64_t peak = peak_external_owned_bytes.load(std::memory_order_relaxed);
+    if (cur > peak)
+      peak_external_owned_bytes.store(cur, std::memory_order_relaxed);
+  }
+
+  void sub_external(int64_t delta) {
+    int64_t cur = external_owned_bytes.load(std::memory_order_relaxed) - delta;
+    if (cur < 0)
+      cur = 0;
+    external_owned_bytes.store(cur, std::memory_order_relaxed);
+  }
+
+  void add_cpu_us(int64_t delta) {
+    if (delta > 0) {
+      int64_t cur = cpu_time_us.load(std::memory_order_relaxed) + delta;
+      cpu_time_us.store(cur, std::memory_order_relaxed);
+    }
+  }
+
+  void add_wall_us(int64_t delta) {
+    if (delta > 0) {
+      int64_t cur = active_wall_time_us.load(std::memory_order_relaxed) + delta;
+      active_wall_time_us.store(cur, std::memory_order_relaxed);
+    }
+  }
+
+  void inc_eval_count() {
+    eval_count.store(eval_count.load(std::memory_order_relaxed) + 1,
+                     std::memory_order_relaxed);
+  }
+
+  void inc_poll_count() {
+    interrupt_poll_count.store(
+        interrupt_poll_count.load(std::memory_order_relaxed) + 1,
+        std::memory_order_relaxed);
+  }
+
+  void copy_from(const RuntimeMetrics &src) {
+    malloc_bytes.store(src.malloc_bytes.load(std::memory_order_relaxed),
+                       std::memory_order_relaxed);
+    malloc_limit.store(src.malloc_limit.load(std::memory_order_relaxed),
+                       std::memory_order_relaxed);
+    peak_malloc_bytes.store(
+        src.peak_malloc_bytes.load(std::memory_order_relaxed),
+        std::memory_order_relaxed);
+    malloc_count.store(src.malloc_count.load(std::memory_order_relaxed),
+                       std::memory_order_relaxed);
+    external_owned_bytes.store(
+        src.external_owned_bytes.load(std::memory_order_relaxed),
+        std::memory_order_relaxed);
+    peak_external_owned_bytes.store(
+        src.peak_external_owned_bytes.load(std::memory_order_relaxed),
+        std::memory_order_relaxed);
+    cpu_time_us.store(src.cpu_time_us.load(std::memory_order_relaxed),
+                      std::memory_order_relaxed);
+    active_wall_time_us.store(
+        src.active_wall_time_us.load(std::memory_order_relaxed),
+        std::memory_order_relaxed);
+    eval_count.store(src.eval_count.load(std::memory_order_relaxed),
+                     std::memory_order_relaxed);
+    interrupt_poll_count.store(
+        src.interrupt_poll_count.load(std::memory_order_relaxed),
+        std::memory_order_relaxed);
+  }
+};
+
+struct RuntimeAllocTracker {
+  RuntimeMetrics local;
+  RuntimeMetrics *mirror{nullptr}; /* owned by JSInterruptHandle when attached */
+
+  void record_alloc_state(size_t size, size_t count) {
+    local.record_alloc_state(size, count);
+    if (mirror)
+      mirror->record_alloc_state(size, count);
+  }
+
+  void set_limit(size_t limit) {
+    local.set_limit(limit);
+    if (mirror)
+      mirror->set_limit(limit);
+  }
+
+  void add_external(int64_t delta) {
+    local.add_external(delta);
+    if (mirror)
+      mirror->add_external(delta);
+  }
+
+  void sub_external(int64_t delta) {
+    local.sub_external(delta);
+    if (mirror)
+      mirror->sub_external(delta);
+  }
+
+  void add_cpu_us(int64_t delta) {
+    local.add_cpu_us(delta);
+    if (mirror)
+      mirror->add_cpu_us(delta);
+  }
+
+  void add_wall_us(int64_t delta) {
+    local.add_wall_us(delta);
+    if (mirror)
+      mirror->add_wall_us(delta);
+  }
+
+  void inc_eval_count() {
+    local.inc_eval_count();
+    if (mirror)
+      mirror->inc_eval_count();
+  }
+
+  void inc_poll_count() {
+    local.inc_poll_count();
+    if (mirror)
+      mirror->inc_poll_count();
+  }
+};
+
 struct JSInterruptHandle {
-  std::atomic<int32_t> cancel_requested{0};
-  std::atomic<int32_t> triggered_reason{0};
-  std::atomic<int64_t> deadline_ms{0};
-  std::atomic<int64_t> budget_ms{0};
-  std::atomic<int64_t> budget_used_ms{0};
-  std::atomic<int64_t> active_since_ms{0};
+  std::mutex mu;
+  std::atomic<int32_t> fast_stop{0}; /* non-zero if cancel/triggered/expired */
+  int32_t cancel_requested{0};
+  int32_t triggered_reason{0};
+  int64_t deadline_us{0};
+  int64_t budget_us{0};
+  int64_t budget_used_us{0};
+  int64_t active_since_us{0};
+  int64_t wall_active_since_us{0};
+  uint64_t budget_generation{0};
+  bool active{false};
+  RuntimeMetrics metrics;
+};
+
+struct JSModuleSlot {
+  std::mutex mu;
+  std::condition_variable cv;
+  int ref_count{2}; /* 1 worker + 1 host */
+  int32_t state{0}; /* 0=pending, 1=resolved, 2=rejected, 3=aborted */
+  char *source{nullptr};
 };
 
 extern "C"
@@ -80,20 +253,37 @@ extern "C"
   DLLEXPORT uint64_t jsBridgeStatsOwnedTypedArrayCalls(void) { return bridge_owned_typed_array_calls.load(); }
   DLLEXPORT uint64_t jsBridgeStatsTypedArrayDataCalls(void) { return bridge_typed_array_data_calls.load(); }
 
-  /* Wall-clock ms for interrupt timeout (not process CPU time). */
-  static int64_t js_monotonic_ms(void)
+  /* High-resolution monotonic wall-clock in microseconds (all platforms,
+     including Windows via QueryPerformanceCounter-backed steady_clock). */
+  static int64_t js_monotonic_us(void)
+  {
+    using namespace std::chrono;
+    int64_t us = duration_cast<microseconds>(
+                     steady_clock::now().time_since_epoch())
+                     .count();
+    return us > 0 ? us : 1;
+  }
+
+  /* Current OS thread CPU time in microseconds (excludes sleeping/idle waits). */
+  static int64_t js_thread_cpu_us(void)
   {
 #if defined(_WIN32)
-    return (int64_t)GetTickCount64();
-#elif defined(CLOCK_MONOTONIC)
+    FILETIME creation, exit, kernel, user;
+    if (GetThreadTimes(GetCurrentThread(), &creation, &exit, &kernel, &user)) {
+      uint64_t k = (static_cast<uint64_t>(kernel.dwHighDateTime) << 32) |
+                   kernel.dwLowDateTime;
+      uint64_t u = (static_cast<uint64_t>(user.dwHighDateTime) << 32) |
+                   user.dwLowDateTime;
+      return static_cast<int64_t>((k + u) / 10);
+    }
+    return 0;
+#elif defined(CLOCK_THREAD_CPUTIME_ID)
     struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
-      return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0) {
+      return static_cast<int64_t>(ts.tv_sec) * 1000000 + ts.tv_nsec / 1000;
+    }
     return 0;
 #else
-    struct timespec ts;
-    if (clock_gettime(CLOCK_REALTIME, &ts) == 0)
-      return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
     return 0;
 #endif
   }
@@ -130,6 +320,83 @@ extern "C"
     std::atomic_signal_fence(std::memory_order_seq_cst);
   }
 
+  static size_t js_tracked_malloc_usable_size(const void *ptr)
+  {
+    if (!ptr)
+      return 0;
+#if defined(__APPLE__)
+    return malloc_size(ptr);
+#elif defined(_WIN32)
+    return _msize(const_cast<void *>(ptr));
+#elif defined(__EMSCRIPTEN__)
+    return 0;
+#else
+    return malloc_usable_size(const_cast<void *>(ptr));
+#endif
+  }
+
+  static void *js_tracked_malloc(JSMallocState *s, size_t size)
+  {
+    if (size == 0 || size > SIZE_MAX - QJS_MALLOC_OVERHEAD)
+      return nullptr;
+    if (s->malloc_size > s->malloc_limit || size > s->malloc_limit - s->malloc_size)
+      return nullptr;
+    void *ptr = malloc(size);
+    if (!ptr)
+      return nullptr;
+    s->malloc_count++;
+    s->malloc_size += js_tracked_malloc_usable_size(ptr) + QJS_MALLOC_OVERHEAD;
+    if (auto *tracker = static_cast<RuntimeAllocTracker *>(s->opaque))
+      tracker->record_alloc_state(s->malloc_size, s->malloc_count);
+    return ptr;
+  }
+
+  static void js_tracked_free(JSMallocState *s, void *ptr)
+  {
+    if (!ptr)
+      return;
+    size_t delta = js_tracked_malloc_usable_size(ptr) + QJS_MALLOC_OVERHEAD;
+    s->malloc_count--;
+    s->malloc_size = s->malloc_size >= delta ? s->malloc_size - delta : 0;
+    if (auto *tracker = static_cast<RuntimeAllocTracker *>(s->opaque))
+      tracker->record_alloc_state(s->malloc_size, s->malloc_count);
+    free(ptr);
+  }
+
+  static void *js_tracked_realloc(JSMallocState *s, void *ptr, size_t size)
+  {
+    if (!ptr) {
+      if (size == 0)
+        return nullptr;
+      return js_tracked_malloc(s, size);
+    }
+    if (size == 0) {
+      js_tracked_free(s, ptr);
+      return nullptr;
+    }
+    if (size > SIZE_MAX - QJS_MALLOC_OVERHEAD)
+      return nullptr;
+    size_t old_usable = js_tracked_malloc_usable_size(ptr);
+    size_t old_total = old_usable + QJS_MALLOC_OVERHEAD;
+    size_t remaining = s->malloc_size >= old_total ? s->malloc_size - old_total : 0;
+    if (remaining > s->malloc_limit || size > s->malloc_limit - remaining)
+      return nullptr;
+    void *new_ptr = realloc(ptr, size);
+    if (!new_ptr)
+      return nullptr;
+    s->malloc_size = remaining + js_tracked_malloc_usable_size(new_ptr) + QJS_MALLOC_OVERHEAD;
+    if (auto *tracker = static_cast<RuntimeAllocTracker *>(s->opaque))
+      tracker->record_alloc_state(s->malloc_size, s->malloc_count);
+    return new_ptr;
+  }
+
+  static const JSMallocFunctions tracked_malloc_funcs = {
+    js_tracked_malloc,
+    js_tracked_free,
+    js_tracked_realloc,
+    js_tracked_malloc_usable_size,
+  };
+
   union ScrubAllocationHeader {
     size_t size;
     std::max_align_t alignment;
@@ -148,6 +415,8 @@ extern "C"
     header->size = size;
     s->malloc_count++;
     s->malloc_size += total;
+    if (auto *tracker = static_cast<RuntimeAllocTracker *>(s->opaque))
+      tracker->record_alloc_state(s->malloc_size, s->malloc_count);
     return header + 1;
   }
 
@@ -164,6 +433,8 @@ extern "C"
     size_t total = header->size + sizeof(*header);
     s->malloc_count--;
     s->malloc_size -= total;
+    if (auto *tracker = static_cast<RuntimeAllocTracker *>(s->opaque))
+      tracker->record_alloc_state(s->malloc_size, s->malloc_count);
     jsSecureZero(header, total);
     free(header);
   }
@@ -192,6 +463,8 @@ extern "C"
     header->size = size;
     memcpy(header + 1, ptr, size < old_size ? size : old_size);
     s->malloc_size = remaining + total;
+    if (auto *tracker = static_cast<RuntimeAllocTracker *>(s->opaque))
+      tracker->record_alloc_state(s->malloc_size, s->malloc_count);
     jsSecureZero(old_header, old_size + sizeof(*old_header));
     free(old_header);
     return header + 1;
@@ -205,20 +478,125 @@ extern "C"
   };
 
   struct RuntimeOpaque {
-      JSChannel * channel;
-      int64_t timeout; /* ms, 0 = off */
-      int64_t start_ms; /* monotonic ms when outermost call began; 0 = inactive */
-      int call_depth; /* nested js_begin_call / end */
-      bool scrub_memory_on_free;
-      JSInterruptHandle *interrupt; /* not owned */
-      int32_t last_interrupt_reason;
+    JSChannel *channel;
+    int64_t timeout_us; /* us, 0 = off */
+    int64_t start_us; /* monotonic us when outermost call began; 0 = inactive */
+    int call_depth; /* nested js_begin_call / end */
+    bool scrub_memory_on_free;
+    JSInterruptHandle *interrupt; /* not owned */
+    int32_t last_interrupt_reason;
+    RuntimeAllocTracker *tracker; /* owned; deleted after JS_FreeRuntime */
+    int64_t local_active_since_us;
+    int64_t local_active_cpu_since_us;
+    bool local_active;
   };
+
+  static int32_t js_interrupt_effective_reason_locked(JSInterruptHandle *handle,
+                                                      int64_t now_us,
+                                                      bool include_budget) {
+    if (!handle)
+      return JSInterruptReason_NONE;
+    if (handle->triggered_reason != 0)
+      return handle->triggered_reason;
+    if (handle->cancel_requested != 0)
+      return JSInterruptReason_CANCELLED;
+    if (handle->deadline_us != 0 && now_us >= handle->deadline_us)
+      return JSInterruptReason_WALL_DEADLINE;
+    if (include_budget && handle->budget_us > 0) {
+      int64_t used = handle->budget_used_us;
+      if (handle->active && now_us > handle->active_since_us)
+        used += now_us - handle->active_since_us;
+      if (used >= handle->budget_us)
+        return JSInterruptReason_EXECUTION_BUDGET;
+    }
+    return JSInterruptReason_NONE;
+  }
+
+  static void js_flush_active_metrics(RuntimeOpaque *op,
+                                      int64_t now_us,
+                                      bool end_window) {
+    if (!op || !op->local_active)
+      return;
+    int64_t cpu_us = js_thread_cpu_us();
+    int64_t delta_wall = now_us > op->local_active_since_us
+                             ? (now_us - op->local_active_since_us)
+                             : 0;
+    int64_t delta_cpu = cpu_us > op->local_active_cpu_since_us
+                            ? (cpu_us - op->local_active_cpu_since_us)
+                            : 0;
+    if (op->tracker) {
+      op->tracker->local.add_wall_us(delta_wall);
+      op->tracker->local.add_cpu_us(delta_cpu);
+    }
+    if (op->interrupt) {
+      std::lock_guard<std::mutex> lock(op->interrupt->mu);
+      op->interrupt->metrics.add_wall_us(delta_wall);
+      op->interrupt->metrics.add_cpu_us(delta_cpu);
+      if (op->interrupt->active) {
+        if (now_us > op->interrupt->active_since_us)
+          op->interrupt->budget_used_us += now_us - op->interrupt->active_since_us;
+        if (end_window) {
+          op->interrupt->active = false;
+          op->interrupt->active_since_us = 0;
+          op->interrupt->wall_active_since_us = 0;
+        } else {
+          op->interrupt->active_since_us = now_us;
+          op->interrupt->wall_active_since_us = now_us;
+        }
+      }
+    }
+    if (end_window) {
+      op->local_active = false;
+      op->local_active_since_us = 0;
+      op->local_active_cpu_since_us = 0;
+    } else {
+      op->local_active_since_us = now_us;
+      op->local_active_cpu_since_us = cpu_us;
+    }
+  }
 
   JSModuleDef *js_module_loader(
       JSContext *ctx,
       const char *module_name, void *opaque)
   {
-    char *str = (char *)((RuntimeOpaque *)opaque)->channel(ctx, JSChannelType_MODULE, (void *)module_name);
+    auto *op = static_cast<RuntimeOpaque *>(opaque);
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    /* Pause active JS execution timing while waiting for host module I/O so
+       slow host resolution does not consume executionBudget or per-call timeout. */
+    int64_t elapsed_before_module = 0;
+    bool had_start = false;
+    bool paused = false;
+    if (op && op->local_active) {
+      int64_t pause_us = js_monotonic_us();
+      had_start = op->start_us > 0;
+      if (had_start && pause_us > op->start_us)
+        elapsed_before_module = pause_us - op->start_us;
+      js_flush_active_metrics(op, pause_us, true);
+      op->start_us = 0;
+      paused = true;
+    }
+    char *str = op && op->channel
+                    ? (char *)op->channel(ctx, JSChannelType_MODULE, (void *)module_name)
+                    : nullptr;
+    if (paused) {
+      int64_t resume_us = js_monotonic_us();
+      if (had_start) {
+        op->start_us = resume_us > elapsed_before_module
+                           ? (resume_us - elapsed_before_module)
+                           : 1;
+      }
+      op->local_active = true;
+      op->local_active_since_us = resume_us;
+      op->local_active_cpu_since_us = js_thread_cpu_us();
+      if (op->interrupt) {
+        std::lock_guard<std::mutex> lock(op->interrupt->mu);
+        op->interrupt->active = true;
+        op->interrupt->active_since_us = resume_us;
+        op->interrupt->wall_active_since_us = resume_us;
+        if (js_interrupt_effective_reason_locked(op->interrupt, resume_us, true) != 0)
+          qjs_force_interrupt_poll_rt(rt);
+      }
+    }
     if (str == 0)
     {
       /* The host reports "no such module" by returning null, which leaves no
@@ -228,8 +606,11 @@ extern "C"
         JS_ThrowReferenceError(ctx, "could not load module '%s'", module_name);
       return NULL;
     }
-    JSValue func_val = JS_Eval(ctx, str, strlen(str), module_name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
-    /* Dart allocates module source with malloc; free after copy into QuickJS */
+    size_t str_len = strlen(str);
+    JSValue func_val = JS_Eval(ctx, str, str_len, module_name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    /* Dart allocates module source with malloc; scrub when enabled, then free. */
+    if (op && op->scrub_memory_on_free)
+      jsSecureZero(str, str_len);
     free(str);
     if (JS_IsException(func_val))
       return NULL;
@@ -243,6 +624,8 @@ extern "C"
   {
     JSRuntime *rt = JS_GetRuntime(ctx);
     RuntimeOpaque *opaque = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
+    if (!opaque || !opaque->channel)
+      return JS_ThrowInternalError(ctx, "host channel closed");
     void *data[4];
     data[0] = &this_val;
     data[1] = &argc;
@@ -265,80 +648,36 @@ extern "C"
   {
     if (is_handled)
       return;
-    ((RuntimeOpaque *)opaque)->channel(ctx, JSChannelType_PROMISE_TRACK, &reason);
+    RuntimeOpaque *op = static_cast<RuntimeOpaque *>(opaque);
+    if (op && op->channel)
+      op->channel(ctx, JSChannelType_PROMISE_TRACK, &reason);
   }
 
-  static int32_t js_interrupt_effective_reason(JSInterruptHandle *handle,
-                                               int64_t now,
-                                               bool include_budget) {
-    if (!handle)
-      return JSInterruptReason_NONE;
-    int32_t triggered = handle->triggered_reason.load(std::memory_order_acquire);
-    if (triggered != 0)
-      return triggered;
-    if (handle->cancel_requested.load(std::memory_order_acquire))
-      return JSInterruptReason_CANCELLED;
-    int64_t deadline = handle->deadline_ms.load(std::memory_order_acquire);
-    if (deadline != 0 && now >= deadline)
-      return JSInterruptReason_WALL_DEADLINE;
-    if (include_budget) {
-      int64_t budget = handle->budget_ms.load(std::memory_order_acquire);
-      if (budget > 0) {
-        int64_t used = handle->budget_used_ms.load(std::memory_order_acquire);
-        int64_t active = handle->active_since_ms.load(std::memory_order_acquire);
-        if (active != 0 && now > active)
-          used += now - active;
-        if (used >= budget)
-          return JSInterruptReason_EXECUTION_BUDGET;
+  int js_interrupt_handler(JSRuntime *rt, void *opaque) {
+    RuntimeOpaque *op = static_cast<RuntimeOpaque *>(opaque);
+    if (!op)
+      return 0;
+    int64_t now_us = js_monotonic_us();
+    if (op->tracker)
+      op->tracker->inc_poll_count();
+    js_flush_active_metrics(op, now_us, false);
+    if (op->interrupt) {
+      std::lock_guard<std::mutex> lock(op->interrupt->mu);
+      int32_t reason = js_interrupt_effective_reason_locked(
+          op->interrupt, now_us, true);
+      if (reason != 0) {
+        if (op->interrupt->triggered_reason == 0)
+          op->interrupt->triggered_reason = reason;
+        else
+          reason = op->interrupt->triggered_reason;
+        op->interrupt->fast_stop.store(reason, std::memory_order_release);
+        op->last_interrupt_reason = reason;
+        return 1;
       }
     }
-    return JSInterruptReason_NONE;
-  }
-
-  static int32_t js_interrupt_record_reason(JSInterruptHandle *handle,
-                                            int32_t reason) {
-    if (reason == 0 || !handle)
-      return reason;
-    int32_t expected = 0;
-    if (handle->triggered_reason.compare_exchange_strong(
-            expected, reason, std::memory_order_acq_rel)) {
-      return reason;
-    }
-    return expected;
-  }
-
-  static void js_interrupt_begin_window(JSInterruptHandle *handle) {
-    if (!handle)
-      return;
-    int64_t now = js_monotonic_ms();
-    int64_t expected = 0;
-    handle->active_since_ms.compare_exchange_strong(
-        expected, now, std::memory_order_acq_rel);
-  }
-
-  static void js_interrupt_end_window(JSInterruptHandle *handle) {
-    if (!handle)
-      return;
-    int64_t since = handle->active_since_ms.load(std::memory_order_acquire);
-    if (since == 0)
-      return;
-    int64_t now = js_monotonic_ms();
-    if (now > since)
-      handle->budget_used_ms.fetch_add(now - since, std::memory_order_acq_rel);
-    handle->active_since_ms.store(0, std::memory_order_release);
-  }
-
-  int js_interrupt_handler(JSRuntime * rt, void * opaque) {
-    RuntimeOpaque *op = (RuntimeOpaque *)opaque;
-    int64_t now = js_monotonic_ms();
-    int32_t reason = js_interrupt_effective_reason(op->interrupt, now, true);
-    if (reason != 0) {
-      reason = js_interrupt_record_reason(op->interrupt, reason);
-      op->last_interrupt_reason = reason;
-      return 1;
-    }
-    if (op->timeout && op->start_ms && (now - op->start_ms) > op->timeout) {
-      op->start_ms = 0;
+    if (op->timeout_us > 0 && op->start_us > 0 &&
+        (now_us - op->start_us) > op->timeout_us) {
+      op->start_us = 0;
       op->last_interrupt_reason = JSInterruptReason_TIMEOUT;
       return 1;
     }
@@ -357,57 +696,110 @@ extern "C"
     if (!rt)
       return;
     RuntimeOpaque *opaque = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
-    if (opaque)
-      opaque->interrupt = handle;
+    if (!opaque || opaque->interrupt == handle)
+      return;
+    int64_t now_us = js_monotonic_us();
+    if (opaque->interrupt && opaque->local_active) {
+      js_flush_active_metrics(opaque, now_us, false);
+      std::lock_guard<std::mutex> old_lock(opaque->interrupt->mu);
+      opaque->interrupt->active = false;
+      opaque->interrupt->active_since_us = 0;
+      opaque->interrupt->wall_active_since_us = 0;
+    }
+    opaque->interrupt = handle;
+    if (!opaque->tracker)
+      return;
+    if (handle) {
+      std::lock_guard<std::mutex> lock(handle->mu);
+      handle->metrics.copy_from(opaque->tracker->local);
+      opaque->tracker->mirror = &handle->metrics;
+      if (opaque->local_active) {
+        handle->active = true;
+        handle->active_since_us = opaque->local_active_since_us;
+        handle->wall_active_since_us = opaque->local_active_since_us;
+      }
+      if (js_interrupt_effective_reason_locked(handle, now_us, true) != 0)
+        qjs_force_interrupt_poll_rt(rt);
+    } else {
+      opaque->tracker->mirror = nullptr;
+    }
   }
 
   DLLEXPORT void jsInterruptHandleCancel(JSInterruptHandle *handle) {
     if (!handle)
       return;
-    handle->cancel_requested.store(1, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(handle->mu);
+    handle->cancel_requested = 1;
+    if (handle->triggered_reason == 0)
+      handle->triggered_reason = JSInterruptReason_CANCELLED;
+    handle->fast_stop.store(handle->triggered_reason, std::memory_order_release);
+  }
+
+  DLLEXPORT void jsInterruptHandleExpireDeadline(JSInterruptHandle *handle) {
+    if (!handle)
+      return;
+    std::lock_guard<std::mutex> lock(handle->mu);
+    handle->deadline_us = 1; /* strictly in the past */
+    if (handle->triggered_reason == 0)
+      handle->triggered_reason = JSInterruptReason_WALL_DEADLINE;
+    handle->fast_stop.store(handle->triggered_reason, std::memory_order_release);
   }
 
   DLLEXPORT void jsInterruptHandleSetDeadlineIn(JSInterruptHandle *handle,
                                                 int64_t delay_ms) {
     if (!handle)
       return;
+    std::lock_guard<std::mutex> lock(handle->mu);
+    int64_t now_us = js_monotonic_us();
     if (delay_ms <= 0) {
-      handle->deadline_ms.store(0, std::memory_order_release);
-      int32_t expected = JSInterruptReason_WALL_DEADLINE;
-      handle->triggered_reason.compare_exchange_strong(
-          expected, 0, std::memory_order_acq_rel);
+      handle->deadline_us = 0;
+      if (handle->triggered_reason == JSInterruptReason_WALL_DEADLINE)
+        handle->triggered_reason = 0;
+      handle->fast_stop.store(
+          js_interrupt_effective_reason_locked(handle, now_us, true),
+          std::memory_order_release);
       return;
     }
-    int64_t now = js_monotonic_ms();
-    int64_t deadline =
-        now > INT64_MAX - delay_ms ? INT64_MAX : now + delay_ms;
-    handle->deadline_ms.store(deadline, std::memory_order_release);
-    int32_t expected = JSInterruptReason_WALL_DEADLINE;
-    handle->triggered_reason.compare_exchange_strong(
-        expected, 0, std::memory_order_acq_rel);
+    int64_t delay_us = delay_ms > INT64_MAX / 1000 ? INT64_MAX : delay_ms * 1000;
+    handle->deadline_us =
+        now_us > INT64_MAX - delay_us ? INT64_MAX : now_us + delay_us;
+    if (handle->triggered_reason == JSInterruptReason_WALL_DEADLINE)
+      handle->triggered_reason = 0;
+    handle->fast_stop.store(
+        js_interrupt_effective_reason_locked(handle, now_us, true),
+        std::memory_order_release);
   }
 
   DLLEXPORT void jsInterruptHandleResetBudget(JSInterruptHandle *handle,
                                               int64_t budget_ms) {
     if (!handle)
       return;
-    handle->budget_used_ms.store(0, std::memory_order_release);
-    handle->budget_ms.store(budget_ms > 0 ? budget_ms : 0,
-                            std::memory_order_release);
-    int32_t expected = JSInterruptReason_EXECUTION_BUDGET;
-    handle->triggered_reason.compare_exchange_strong(
-        expected, 0, std::memory_order_acq_rel);
+    std::lock_guard<std::mutex> lock(handle->mu);
+    int64_t now_us = js_monotonic_us();
+    handle->budget_used_us = 0;
+    handle->budget_us =
+        budget_ms <= 0
+            ? 0
+            : (budget_ms > INT64_MAX / 1000 ? INT64_MAX : budget_ms * 1000);
+    handle->budget_generation++;
+    /* If a JS window is currently active, anchor budget accounting at now so
+       pre-reset time cannot leak into the new budget (wall_active_since_us is
+       left untouched so activeWallTime stays monotonic). */
+    if (handle->active)
+      handle->active_since_us = now_us;
+    if (handle->triggered_reason == JSInterruptReason_EXECUTION_BUDGET)
+      handle->triggered_reason = 0;
+    handle->fast_stop.store(
+        js_interrupt_effective_reason_locked(handle, now_us, true),
+        std::memory_order_release);
   }
 
+  /* Pure read-only query: must never mutate triggered_reason. */
   DLLEXPORT int32_t jsInterruptHandleReason(JSInterruptHandle *handle) {
     if (!handle)
       return JSInterruptReason_NONE;
-    int32_t stored = handle->triggered_reason.load(std::memory_order_acquire);
-    if (stored != 0)
-      return stored;
-    int32_t reason = js_interrupt_effective_reason(
-        handle, js_monotonic_ms(), true);
-    return reason == 0 ? 0 : js_interrupt_record_reason(handle, reason);
+    std::lock_guard<std::mutex> lock(handle->mu);
+    return js_interrupt_effective_reason_locked(handle, js_monotonic_us(), true);
   }
 
   DLLEXPORT int32_t jsRuntimeTakeInterruptReason(JSRuntime *rt) {
@@ -421,6 +813,169 @@ extern "C"
     return reason;
   }
 
+  DLLEXPORT void jsInterruptHandleResourceUsage(JSInterruptHandle *handle,
+                                                int64_t *out, int32_t n) {
+    if (!out || n < 11)
+      return;
+    for (int32_t i = 0; i < 11; i++)
+      out[i] = 0;
+    if (!handle)
+      return;
+    int64_t now_us = js_monotonic_us();
+    int64_t extra_wall_us = 0;
+    int64_t is_executing = 0;
+    int64_t cpu_us = 0;
+    int64_t wall_us = 0;
+    {
+      std::lock_guard<std::mutex> lock(handle->mu);
+      cpu_us = handle->metrics.cpu_time_us.load(std::memory_order_relaxed);
+      wall_us = handle->metrics.active_wall_time_us.load(std::memory_order_relaxed);
+      if (handle->active) {
+        is_executing = 1;
+        if (now_us > handle->wall_active_since_us)
+          extra_wall_us = now_us - handle->wall_active_since_us;
+      }
+    }
+    out[0] = handle->metrics.malloc_bytes.load(std::memory_order_relaxed);
+    out[1] = handle->metrics.malloc_limit.load(std::memory_order_relaxed);
+    out[2] = handle->metrics.peak_malloc_bytes.load(std::memory_order_relaxed);
+    out[3] = handle->metrics.malloc_count.load(std::memory_order_relaxed);
+    out[4] = handle->metrics.external_owned_bytes.load(std::memory_order_relaxed);
+    out[5] = handle->metrics.peak_external_owned_bytes.load(std::memory_order_relaxed);
+    out[6] = cpu_us;
+    out[7] = wall_us + extra_wall_us;
+    out[8] = is_executing;
+    out[9] = handle->metrics.eval_count.load(std::memory_order_relaxed);
+    out[10] = handle->metrics.interrupt_poll_count.load(std::memory_order_relaxed);
+  }
+
+  DLLEXPORT void jsRuntimeResourceUsage(JSRuntime *rt, int64_t *out, int32_t n) {
+    if (!out || n < 11)
+      return;
+    for (int32_t i = 0; i < 11; i++)
+      out[i] = 0;
+    if (!rt)
+      return;
+    RuntimeOpaque *opaque = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
+    if (!opaque || !opaque->tracker)
+      return;
+    int64_t extra_wall_us = 0;
+    int64_t extra_cpu_us = 0;
+    int64_t is_executing = 0;
+    if (opaque->local_active) {
+      is_executing = 1;
+      int64_t now_us = js_monotonic_us();
+      int64_t cpu_us = js_thread_cpu_us();
+      if (now_us > opaque->local_active_since_us)
+        extra_wall_us = now_us - opaque->local_active_since_us;
+      if (cpu_us > opaque->local_active_cpu_since_us)
+        extra_cpu_us = cpu_us - opaque->local_active_cpu_since_us;
+    }
+    const RuntimeMetrics &m = opaque->tracker->local;
+    out[0] = m.malloc_bytes.load(std::memory_order_relaxed);
+    out[1] = m.malloc_limit.load(std::memory_order_relaxed);
+    out[2] = m.peak_malloc_bytes.load(std::memory_order_relaxed);
+    out[3] = m.malloc_count.load(std::memory_order_relaxed);
+    out[4] = m.external_owned_bytes.load(std::memory_order_relaxed);
+    out[5] = m.peak_external_owned_bytes.load(std::memory_order_relaxed);
+    out[6] = m.cpu_time_us.load(std::memory_order_relaxed) + extra_cpu_us;
+    out[7] = m.active_wall_time_us.load(std::memory_order_relaxed) + extra_wall_us;
+    out[8] = is_executing;
+    out[9] = m.eval_count.load(std::memory_order_relaxed);
+    out[10] = m.interrupt_poll_count.load(std::memory_order_relaxed);
+  }
+
+  DLLEXPORT JSModuleSlot *jsNewModuleSlot(void) {
+    return new (std::nothrow) JSModuleSlot();
+  }
+
+  DLLEXPORT void jsModuleSlotResolve(JSModuleSlot *slot, const char *source, size_t len) {
+    if (!slot)
+      return;
+    bool destroy = false;
+    {
+      std::lock_guard<std::mutex> lock(slot->mu);
+      if (slot->state == 0) {
+        char *copy = len < SIZE_MAX ? static_cast<char *>(malloc(len + 1)) : nullptr;
+        if (copy) {
+          if (len > 0 && source)
+            memcpy(copy, source, len);
+          copy[len] = '\0';
+          slot->source = copy;
+          slot->state = 1;
+        } else {
+          slot->state = 2;
+        }
+      }
+      destroy = (--slot->ref_count == 0);
+      if (!destroy)
+        slot->cv.notify_one();
+    }
+    if (destroy)
+      delete slot;
+  }
+
+  DLLEXPORT void jsModuleSlotReject(JSModuleSlot *slot) {
+    if (!slot)
+      return;
+    bool destroy = false;
+    {
+      std::lock_guard<std::mutex> lock(slot->mu);
+      if (slot->state == 0)
+        slot->state = 2;
+      destroy = (--slot->ref_count == 0);
+      if (!destroy)
+        slot->cv.notify_one();
+    }
+    if (destroy)
+      delete slot;
+  }
+
+  DLLEXPORT char *jsModuleSlotWait(JSModuleSlot *slot,
+                                   JSInterruptHandle *handle,
+                                   int32_t *out_status) {
+    if (out_status)
+      *out_status = 1;
+    if (!slot)
+      return nullptr;
+    char *result = nullptr;
+    int32_t status = 1;
+    bool destroy = false;
+    {
+      std::unique_lock<std::mutex> lock(slot->mu);
+      while (slot->state == 0) {
+        if (handle && jsInterruptHandleReason(handle) != JSInterruptReason_NONE) {
+          slot->state = 3;
+          break;
+        }
+        slot->cv.wait_for(lock, std::chrono::milliseconds(5));
+      }
+      if (slot->state == 1) {
+        result = slot->source;
+        slot->source = nullptr;
+        status = 0;
+      } else if (slot->state == 2) {
+        status = 1;
+      } else {
+        if (slot->source) {
+          free(slot->source);
+          slot->source = nullptr;
+        }
+        status = 2;
+      }
+      destroy = (--slot->ref_count == 0);
+    }
+    if (destroy)
+      delete slot;
+    if (out_status)
+      *out_status = status;
+    return result;
+  }
+
+  DLLEXPORT void jsFreeModuleSource(char *source) {
+    free(source);
+  }
+
   DLLEXPORT JSRuntime *jsNewRuntime(JSChannel channel, int64_t timeout)
   {
     return jsNewRuntimeEx(channel, timeout, 0);
@@ -429,16 +984,36 @@ extern "C"
   DLLEXPORT JSRuntime *jsNewRuntimeEx(JSChannel channel, int64_t timeout,
                                       int32_t scrub_memory_on_free)
   {
-    JSRuntime *rt = scrub_memory_on_free ? JS_NewRuntime2(&scrub_malloc_funcs, nullptr)
-                                        : JS_NewRuntime();
-    if (!rt)
+    auto *tracker = new (std::nothrow) RuntimeAllocTracker();
+    if (!tracker)
       return nullptr;
-    auto *opaque = new (std::nothrow) RuntimeOpaque({channel, timeout, 0, 0,
-                                                    scrub_memory_on_free != 0,
-                                                    nullptr,
-                                                    JSInterruptReason_NONE});
+    JSRuntime *rt = JS_NewRuntime2(
+        scrub_memory_on_free ? &scrub_malloc_funcs : &tracked_malloc_funcs,
+        tracker);
+    if (!rt) {
+      delete tracker;
+      return nullptr;
+    }
+    int64_t timeout_us =
+        timeout <= 0
+            ? 0
+            : (timeout > INT64_MAX / 1000 ? INT64_MAX : timeout * 1000);
+    auto *opaque = new (std::nothrow) RuntimeOpaque{
+        channel,
+        timeout_us,
+        0,
+        0,
+        scrub_memory_on_free != 0,
+        nullptr,
+        JSInterruptReason_NONE,
+        tracker,
+        0,
+        0,
+        false,
+    };
     if (!opaque) {
       JS_FreeRuntime(rt);
+      delete tracker;
       return nullptr;
     }
     JS_SetRuntimeOpaque(rt, opaque);
@@ -465,7 +1040,7 @@ extern "C"
             JSClassID classid = JS_GetClassID(obj);
             void *opaque = JS_GetOpaque(obj, classid);
             RuntimeOpaque *runtimeOpaque = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
-            if (runtimeOpaque == nullptr)
+            if (runtimeOpaque == nullptr || runtimeOpaque->channel == nullptr)
               return;
             runtimeOpaque->channel((JSContext *)rt, JSChannelType_FREE_OBJECT, opaque);
           }};
@@ -500,7 +1075,12 @@ extern "C"
 
   DLLEXPORT void jsSetMemoryLimit(JSRuntime *rt, size_t limit)
   {
+    if (!rt)
+      return;
     JS_SetMemoryLimit(rt, limit);
+    RuntimeOpaque *opaque = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
+    if (opaque && opaque->tracker)
+      opaque->tracker->set_limit(limit);
   }
 
   DLLEXPORT void jsSetStripInfo(JSRuntime *rt, int32_t flags)
@@ -554,15 +1134,19 @@ extern "C"
 #endif
   }
 
-  /* out[0..]: malloc_size, malloc_limit, memory_used_size, malloc_count,
+  /* out[0..12]: malloc_size, malloc_limit, memory_used_size, malloc_count,
      memory_used_count, atom_count, atom_size, str_count, str_size,
-     obj_count, obj_size, prop_count, prop_size (n must be >= 13). */
+     obj_count, obj_size, prop_count, prop_size (n must be >= 13).
+     If n >= 26, also fills out[13..25]: shape_count, shape_size,
+     js_func_count, js_func_size, js_func_code_size, js_func_pc2line_count,
+     js_func_pc2line_size, c_func_count, array_count, fast_array_count,
+     fast_array_elements, binary_object_count, binary_object_size. */
   DLLEXPORT void jsComputeMemoryUsage(JSRuntime *rt, int64_t *out, int32_t n)
   {
+    if (!rt || !out || n < 13)
+      return;
     JSMemoryUsage s;
     JS_ComputeMemoryUsage(rt, &s);
-    if (!out || n < 13)
-      return;
     out[0] = s.malloc_size;
     out[1] = s.malloc_limit;
     out[2] = s.memory_used_size;
@@ -576,15 +1160,46 @@ extern "C"
     out[10] = s.obj_size;
     out[11] = s.prop_count;
     out[12] = s.prop_size;
+    if (n >= 26) {
+      out[13] = s.shape_count;
+      out[14] = s.shape_size;
+      out[15] = s.js_func_count;
+      out[16] = s.js_func_size;
+      out[17] = s.js_func_code_size;
+      out[18] = s.js_func_pc2line_count;
+      out[19] = s.js_func_pc2line_size;
+      out[20] = s.c_func_count;
+      out[21] = s.array_count;
+      out[22] = s.fast_array_count;
+      out[23] = s.fast_array_elements;
+      out[24] = s.binary_object_count;
+      out[25] = s.binary_object_size;
+    }
   }
+
+  static void js_end_call(JSRuntime *rt);
 
   DLLEXPORT void jsFreeRuntime(JSRuntime *rt)
   {
-    RuntimeOpaque *opauqe = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
-    if (opauqe)
-      delete opauqe;
-    JS_SetRuntimeOpaque(rt, nullptr);
+    if (!rt)
+      return;
+    RuntimeOpaque *opaque = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
+    RuntimeAllocTracker *tracker = opaque ? opaque->tracker : nullptr;
+    if (opaque) {
+      if (opaque->call_depth > 0) {
+        opaque->call_depth = 1;
+        js_end_call(rt);
+      }
+      opaque->channel = nullptr;
+    }
+    /* Keep RuntimeOpaque & tracker alive during JS_FreeRuntime so owned-buffer
+       finalizers and allocator frees update external/heap accounting cleanly,
+       while DartObject destructors skip calling Dart (channel == nullptr). */
     JS_FreeRuntime(rt);
+    if (tracker)
+      tracker->mirror = nullptr;
+    delete opaque;
+    delete tracker;
   }
 
   DLLEXPORT JSValue *jsNewCFunction(JSContext *ctx, JSValue *funcData)
@@ -614,26 +1229,44 @@ extern "C"
     return JS_GetRuntime(ctx);
   }
 
-  void js_begin_call(JSRuntime *rt) {
+  static void js_begin_call(JSRuntime *rt) {
     JS_UpdateStackTop(rt);
     RuntimeOpaque *opaque = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
     if (!opaque)
       return;
     if (opaque->call_depth == 0) {
-      opaque->start_ms = js_monotonic_ms();
-      js_interrupt_begin_window(opaque->interrupt);
+      int64_t now_us = js_monotonic_us();
+      int64_t cpu_us = js_thread_cpu_us();
+      opaque->start_us = now_us;
+      opaque->local_active = true;
+      opaque->local_active_since_us = now_us;
+      opaque->local_active_cpu_since_us = cpu_us;
+      if (opaque->tracker)
+        opaque->tracker->inc_eval_count();
+      if (opaque->interrupt) {
+        std::lock_guard<std::mutex> lock(opaque->interrupt->mu);
+        opaque->interrupt->active = true;
+        opaque->interrupt->active_since_us = now_us;
+        opaque->interrupt->wall_active_since_us = now_us;
+        if (js_interrupt_effective_reason_locked(opaque->interrupt, now_us, true) != 0)
+          qjs_force_interrupt_poll_rt(rt);
+      }
+    } else if (opaque->interrupt &&
+               opaque->interrupt->fast_stop.load(std::memory_order_acquire) != 0) {
+      qjs_force_interrupt_poll_rt(rt);
     }
     opaque->call_depth++;
   }
 
-  void js_end_call(JSRuntime *rt) {
+  static void js_end_call(JSRuntime *rt) {
     RuntimeOpaque *opaque = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
     if (!opaque || opaque->call_depth <= 0)
       return;
     opaque->call_depth--;
     if (opaque->call_depth == 0) {
-      opaque->start_ms = 0;
-      js_interrupt_end_window(opaque->interrupt);
+      int64_t now_us = js_monotonic_us();
+      js_flush_active_metrics(opaque, now_us, true);
+      opaque->start_us = 0;
     }
   }
 
@@ -708,6 +1341,14 @@ extern "C"
     return (uint8_t *)malloc(len == 0 ? 1 : len);
   }
 
+  DLLEXPORT void jsFreeBuffer(uint8_t *buf)
+  {
+    if (!buf)
+      return;
+    bridge_free_calls.fetch_add(1);
+    free(buf);
+  }
+
   DLLEXPORT void jsMemcpy(uint8_t *dst, const uint8_t *src, size_t len)
   {
     bridge_memcpy_calls.fetch_add(1);
@@ -717,6 +1358,12 @@ extern "C"
 
   static void js_free_owned_buffer(JSRuntime *rt, void *opaque, void *ptr)
   {
+    size_t len = static_cast<size_t>(reinterpret_cast<uintptr_t>(opaque));
+    if (rt && len > 0) {
+      auto *runtime = static_cast<RuntimeOpaque *>(JS_GetRuntimeOpaque(rt));
+      if (runtime && runtime->tracker)
+        runtime->tracker->sub_external(static_cast<int64_t>(len));
+    }
     bridge_free_calls.fetch_add(1);
     free(ptr);
   }
@@ -724,21 +1371,24 @@ extern "C"
   static void js_free_scrubbed_owned_buffer(JSRuntime *rt, void *opaque, void *ptr)
   {
     jsSecureZero(ptr, reinterpret_cast<uintptr_t>(opaque));
-    js_free_owned_buffer(rt, nullptr, ptr);
+    js_free_owned_buffer(rt, opaque, ptr);
   }
 
   static JSValue js_new_owned_array_buffer(JSContext *ctx, uint8_t *buf, size_t len)
   {
-    auto *runtime = static_cast<RuntimeOpaque *>(JS_GetRuntimeOpaque(JS_GetRuntime(ctx)));
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    auto *runtime = static_cast<RuntimeOpaque *>(JS_GetRuntimeOpaque(rt));
     bool scrub = runtime && runtime->scrub_memory_on_free;
     JSFreeArrayBufferDataFunc *free_func = scrub ? js_free_scrubbed_owned_buffer
                                                 : js_free_owned_buffer;
-    /* Capture the original allocation length, including across transfer() and
-       runtime teardown (where RuntimeOpaque has already been released). */
-    void *opaque = scrub ? reinterpret_cast<void *>(static_cast<uintptr_t>(len)) : nullptr;
+    /* Capture the original allocation length for both external-byte accounting
+       and scrubbing across transfer() and runtime teardown. */
+    void *opaque = reinterpret_cast<void *>(static_cast<uintptr_t>(len));
+    if (runtime && runtime->tracker && len > 0)
+      runtime->tracker->add_external(static_cast<int64_t>(len));
     JSValue ret = JS_NewArrayBuffer(ctx, buf, len, free_func, opaque, 0);
     if (JS_IsException(ret))
-      free_func(JS_GetRuntime(ctx), opaque, buf);
+      free_func(rt, opaque, buf);
     return ret;
   }
 
@@ -851,71 +1501,23 @@ extern "C"
     return new JSValue(ta);
   }
 
-  // Infer JSTypedArrayEnum from element size + constructor name.
-  // Avoids hardcoding JS_CLASS_* numeric IDs (they change across QuickJS trees).
-  static int32_t js_typed_array_type_from_bpe_and_name(JSContext *ctx, JSValueConst val,
-                                                      size_t bytes_per_element)
-  {
-    JSValue ctor = JS_GetPropertyStr(ctx, val, "constructor");
-    if (JS_IsException(ctor) || JS_IsUndefined(ctor) || JS_IsNull(ctor)) {
-      JS_FreeValue(ctx, ctor);
-      return -1;
-    }
-    JSValue name_val = JS_GetPropertyStr(ctx, ctor, "name");
-    JS_FreeValue(ctx, ctor);
-    if (JS_IsException(name_val)) {
-      JS_FreeValue(ctx, name_val);
-      return -1;
-    }
-    const char *name = JS_ToCString(ctx, name_val);
-    JS_FreeValue(ctx, name_val);
-    if (!name)
-      return -1;
-
-    int32_t type = -1;
-    if (bytes_per_element == 1) {
-      if (!strcmp(name, "Uint8ClampedArray")) type = JS_TYPED_ARRAY_UINT8C;
-      else if (!strcmp(name, "Int8Array")) type = JS_TYPED_ARRAY_INT8;
-      else if (!strcmp(name, "Uint8Array")) type = JS_TYPED_ARRAY_UINT8;
-    } else if (bytes_per_element == 2) {
-      if (!strcmp(name, "Int16Array")) type = JS_TYPED_ARRAY_INT16;
-      else if (!strcmp(name, "Uint16Array")) type = JS_TYPED_ARRAY_UINT16;
-      else if (!strcmp(name, "Float16Array")) type = JS_TYPED_ARRAY_FLOAT16;
-    } else if (bytes_per_element == 4) {
-      if (!strcmp(name, "Int32Array")) type = JS_TYPED_ARRAY_INT32;
-      else if (!strcmp(name, "Uint32Array")) type = JS_TYPED_ARRAY_UINT32;
-      else if (!strcmp(name, "Float32Array")) type = JS_TYPED_ARRAY_FLOAT32;
-    } else if (bytes_per_element == 8) {
-      if (!strcmp(name, "BigInt64Array")) type = JS_TYPED_ARRAY_BIG_INT64;
-      else if (!strcmp(name, "BigUint64Array")) type = JS_TYPED_ARRAY_BIG_UINT64;
-      else if (!strcmp(name, "Float64Array")) type = JS_TYPED_ARRAY_FLOAT64;
-    }
-    JS_FreeCString(ctx, name);
-    return type;
-  }
-
-  // If `val` is a typed array, return a pointer to its element data, set
-  // `*plength` to the byte length and `*ptype` to the JSTypedArrayEnum.
-  // Returns NULL when `val` is not a (supported) typed array / DataView.
+  // If `val` is a typed array (including subclasses), return a pointer to its
+  // element data, set `*plength` to the byte length and `*ptype` to the
+  // JSTypedArrayEnum. Returns NULL when `val` is not a typed array / DataView.
   DLLEXPORT uint8_t *jsGetTypedArrayData(JSContext *ctx, JSValueConst *val,
                                          size_t *plength, int32_t *ptype)
   {
     bridge_typed_array_data_calls.fetch_add(1);
+    int32_t type = qjs_get_typed_array_type(*val);
+    if (type < 0)
+      return NULL;
     size_t byte_offset = 0, byte_length = 0, bytes_per_element = 0;
     JSValue buffer = JS_GetTypedArrayBuffer(ctx, *val, &byte_offset, &byte_length, &bytes_per_element);
     if (JS_IsException(buffer))
     {
       JS_FreeValue(ctx, buffer);
-      /* "not a TypedArray" is how this probe says no. Leaving it pending would
-         make the *next* unrelated exception check in the host report it. */
-      JS_FreeValue(ctx, JS_GetException(ctx));
-      return NULL;
-    }
-    // DataView also succeeds; we only want typed arrays with a known enum.
-    int32_t type = js_typed_array_type_from_bpe_and_name(ctx, *val, bytes_per_element);
-    if (type < 0)
-    {
-      JS_FreeValue(ctx, buffer);
+      /* Detached / OOB typed array probe fails by throwing; clear it so no
+         stale exception leaks to a subsequent unrelated call. */
       JS_FreeValue(ctx, JS_GetException(ctx));
       return NULL;
     }
@@ -925,6 +1527,11 @@ extern "C"
     // so `ptr` stays valid after freeing this duplicated handle.
     JS_FreeValue(ctx, buffer);
     if (ptr == nullptr)
+    {
+      JS_FreeValue(ctx, JS_GetException(ctx));
+      return NULL;
+    }
+    if (byte_offset > buf_size || byte_length > buf_size - byte_offset)
       return NULL;
     *plength = byte_length;
     *ptype = type;
@@ -1069,11 +1676,11 @@ extern "C"
     js_free(ctx, ptab);
   }
 
-  DLLEXPORT uint8_t *jsCompile(JSContext *ctx, const char *script, const char *fileName,
-                               int32_t eval_flags, size_t *lengthPtr) {
+  DLLEXPORT uint8_t *jsCompileLen(JSContext *ctx, const char *script, size_t script_len,
+                                  const char *fileName, int32_t eval_flags, size_t *lengthPtr) {
     JSRuntime *rt = JS_GetRuntime(ctx);
     js_begin_call(rt);
-    JSValue value = JS_Eval(ctx, script, strlen(script), fileName,
+    JSValue value = JS_Eval(ctx, script, script_len, fileName,
                             eval_flags | JS_EVAL_FLAG_COMPILE_ONLY);
 
     if (JS_IsException(value)) {
@@ -1086,6 +1693,11 @@ extern "C"
     JS_FreeValue(ctx, value);
     js_end_call(rt);
     return out;
+  }
+
+  DLLEXPORT uint8_t *jsCompile(JSContext *ctx, const char *script, const char *fileName,
+                               int32_t eval_flags, size_t *lengthPtr) {
+    return jsCompileLen(ctx, script, script ? strlen(script) : 0, fileName, eval_flags, lengthPtr);
   }
 
   DLLEXPORT uint8_t *CompileScript(JSContext *ctx, const char *script, const char *fileName, size_t *lengthPtr) {
@@ -1186,6 +1798,12 @@ extern "C"
         JS_FreeValue(ctx, buffer);
         return -1;
       }
+      if (offset > size || length > size - offset)
+      {
+        JS_FreeValue(ctx, buffer);
+        JS_ThrowRangeError(ctx, "TypedArray buffer out of bounds");
+        return -1;
+      }
       *pdata = ptr + offset;
       *plen = length;
     }
@@ -1257,8 +1875,9 @@ extern "C"
   // utf8Encode(string) -> Uint8Array
   static JSValue js_web_utf8_encode(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
   {
+    JSValueConst input = argc > 0 ? argv[0] : JS_UNDEFINED;
     size_t len = 0;
-    const char *str = JS_ToCStringLen(ctx, &len, argv[0]);
+    const char *str = JS_ToCStringLen(ctx, &len, input);
     if (!str)
       return JS_EXCEPTION;
     JSValue buffer = JS_NewArrayBufferCopy(ctx, (const uint8_t *)str, len);
@@ -1281,6 +1900,8 @@ extern "C"
   // utf8EncodeInto(string, Uint8Array) -> [read (UTF-16 units), written]
   static JSValue js_web_utf8_encode_into(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
   {
+    if (argc < 2)
+      return JS_ThrowTypeError(ctx, "utf8EncodeInto requires 2 arguments");
     size_t len = 0;
     const char *str = JS_ToCStringLen(ctx, &len, argv[0]);
     if (!str)
@@ -1299,7 +1920,7 @@ extern "C"
     {
       uint8_t b = src[i];
       size_t n = b < 0x80 ? 1 : b < 0xE0 ? 2 : b < 0xF0 ? 3 : 4;
-      if (i + n > len || written + n > cap)
+      if (n > len - i || n > cap - written)
         break;
       if (n == 3 && b == 0xED && src[i + 1] >= 0xA0)
       {
@@ -1327,11 +1948,13 @@ extern "C"
   // utf8Decode(Uint8Array, fatal) -> string; invalid input throws when fatal.
   static JSValue js_web_utf8_decode(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
   {
+    if (argc < 1)
+      return JS_ThrowTypeError(ctx, "utf8Decode requires at least 1 argument");
     uint8_t *src = NULL;
     size_t len = 0;
     if (js_web_get_bytes(ctx, argv[0], &src, &len) < 0)
       return JS_EXCEPTION;
-    int fatal = JS_ToBool(ctx, argv[1]);
+    int fatal = argc >= 2 ? JS_ToBool(ctx, argv[1]) : 0;
     size_t i = 0, skip = 0;
     while (i < len)
     {
@@ -1349,6 +1972,8 @@ extern "C"
       return JS_NewStringLen(ctx, len ? (const char *)src : "", len);
     if (fatal)
       return JS_ThrowTypeError(ctx, "The encoded data was not valid");
+    if (len > SIZE_MAX / 3)
+      return JS_ThrowOutOfMemory(ctx);
     uint8_t *out = (uint8_t *)js_malloc(ctx, len * 3);
     if (!out)
       return JS_EXCEPTION;

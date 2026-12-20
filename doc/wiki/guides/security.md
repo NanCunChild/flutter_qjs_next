@@ -25,8 +25,16 @@ final js = getJavascriptRuntime(
   per outermost call; for cumulative limits across `await`s / host calls use
   `IsolateQjs(executionBudget: ...)` (or `wallDeadline:`), and
   `interrupt()` / `terminate()` for host-driven cancellation. QuickJS
-  interpreter, regexp, parser/tokenizer and JSON parse/stringify poll the
-  native interrupt handler.
+  interpreter, JS-bytecode call entry, regexp, parser/tokenizer (including
+  string/template literals), JSON parse/stringify, and BigInt (`pow` /
+  `toString`) poll the native interrupt handler. Once interrupted, the interrupt
+  counter stays armed (`1`) so `try { ... } catch {}` handlers or subsequent
+  continuations cannot claim another 10,000 free instructions before aborting,
+  and `IsolateQjs.interrupt()` / `wallDeadline` also abort unsettled pure-JS
+  Promises and Web API timers.
+- `evaluateJson` uses a native `JSON.stringify` reference captured at context
+  creation so untrusted scripts modifying `globalThis.JSON` cannot hijack result
+  serialization.
 - Keep the **default `memoryLimit`** unless you have a measured reason to raise it.  
 - Treat `memoryLimit` as a per-runtime QuickJS heap budget, not a process RSS
   limit. For multiple engines, account for the aggregate budget and pool

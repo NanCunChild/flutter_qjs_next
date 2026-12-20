@@ -27,7 +27,13 @@ The upstream files themselves carry only small marked changes. `grep -n '_MSC_VE
 | `cutils.h` `#pragma pack` | `__attribute__((packed))` is gone with `__attribute__`; these three structs read unaligned integers out of byte buffers |
 | `quickjs.c` `JSClosureVar.closure_type` | **Not a style fix.** MSVC gives an enum bitfield a *signed* underlying type, so this 3-bit field read `JS_CLOSURE_GLOBAL` (5) back as `-3`, no case of the switch in `js_closure2()` matched, and the first global variable reference in any script took the process down. The other enum bitfields in the file are 8 bits wide, so they still hold every value their enums define. |
 
-Interrupt polling patches (all platforms): `quickjs.c` calls `js_poll_interrupts` from the source tokenizer (`next_token`), JSON tokenizer/parser/string scanner (`json_next_token`, `json_parse_value`, `json_parse_string`), and JSON stringifier (`JS_ToQuotedString`, `js_json_to_str`), in addition to the upstream interpreter and regexp polls. Keep these when re-applying upstream QuickJS updates.
+Interrupt polling & bridge helper patches (all platforms): `quickjs.c` / `quickjs.h` carry the following targeted patches on top of upstream QuickJS — keep all of them when re-applying upstream updates:
+
+- `__js_poll_interrupts`: keeps `ctx->interrupt_counter = 1` when `rt->interrupt_handler` returns non-zero (instead of resetting to `10000`), preventing `try/catch` or subsequent JS entries from getting 10,000 free instructions.
+- `qjs_force_interrupt_poll_rt` (`quickjs.h` / `quickjs.c`, hidden visibility): sets `ctx->interrupt_counter = 1` on all contexts in `rt->context_list` when entering JS or attaching an already-tripped handle.
+- `JS_CallInternal`: polls `js_poll_interrupts(caller_ctx)` at the two JS-bytecode entry paths (`JS_CALL_FLAG_GENERATOR` and `JS_CLASS_BYTECODE_FUNCTION`, *after* non-bytecode C-function dispatch so exception stringification and Promise rejection callbacks keep working after an interrupt).
+- Additional `js_poll_interrupts` sites: source tokenizer (`next_token`), string/template literal scanner (`js_parse_string`, plus `JS_HasException` check in `js_parse_template`), JSON tokenizer/parser/string scanner (`json_next_token`, `json_parse_value`, `json_parse_string`), JSON stringifier (`JS_ToQuotedString`, `js_json_to_str`), and BigInt (`js_bigint_pow`, `js_bigint_to_string1`), in addition to upstream interpreter and regexp polls.
+- `qjs_get_typed_array_type` (`quickjs.h` / `quickjs.c`, hidden visibility): O(1) internal `class_id` lookup for TypedArrays (including subclasses), avoiding JS `.constructor.name` reads.
 
 Build flags (`cxx/quickjs.cmake`, `windows/CMakeLists.txt`): the QuickJS C library needs `/std:c11 /experimental:c11atomics` for `<stdatomic.h>` behind `Atomics.*`, and the plugin needs C++20, because `quickjs.h` builds JSValues with compound literals that MSVC's C++ front end only accepts from C++20 on.
 

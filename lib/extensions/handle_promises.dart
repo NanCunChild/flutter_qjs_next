@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter_qjs_next/flutter_qjs_logger.dart';
 import 'package:flutter_qjs_next/javascript_runtime.dart';
 import 'package:flutter_qjs_next/js_eval_result.dart';
+
 /// Promise handling without Timer.periodic polling of JS query helpers.
 ///
 /// QuickJS converts JS Promises to Dart [Future] in `_jsToDart`. Awaiting that
@@ -17,41 +18,43 @@ extension HandlePromises on JavascriptRuntime {
     JsEvalResult value, {
     Duration? timeout,
   }) async {
-    final future = _doHandlePromise(value);
-    if (timeout != null) {
-      return future.timeout(timeout);
-    }
-    return future;
-  }
-
-  Future<JsEvalResult> _doHandlePromise(JsEvalResult value) async {
     final raw = value.rawResult;
 
     // Primary path: Promise already marshaled to Dart Future.
     if (raw is Future) {
       var completed = false;
+      Timer? pumpTimer;
+      void stopPumping() {
+        completed = true;
+        pumpTimer?.cancel();
+        pumpTimer = null;
+      }
+
       void pumpJobs() {
         if (completed) return;
-        executePendingJob();
-        Future.delayed(const Duration(milliseconds: 4), pumpJobs);
+        executePendingJobs();
+        if (!completed) {
+          pumpTimer = Timer(const Duration(milliseconds: 4), pumpJobs);
+        }
       }
 
       pumpJobs();
       try {
-        final res = await raw;
-        completed = true;
+        final Future<dynamic> awaited = timeout != null
+            ? raw.timeout(timeout)
+            : raw;
+        final res = await awaited;
         if (res is JsEvalResult) return res;
         return JsEvalResult(res?.toString() ?? 'null', res);
-      } catch (e, st) {
-        completed = true;
-        return Future.error(e, st);
+      } finally {
+        stopPumping();
       }
     }
 
     // Already resolved / not a promise.
     if (value.isPromise || value.stringResult == '[object Promise]') {
       // Fallback: raw was not converted (should be rare). Pump once and return.
-      executePendingJob();
+      executePendingJobs();
       if (JavascriptRuntime.debugEnabled) {
         FlutterQjsLogger.debug(
           'handlePromise: rawResult is not a Future for Promise-like result',

@@ -240,18 +240,34 @@ class _IsolateHostSession {
   bool closed = false;
   int pendingHostCalls = 0;
   JsInterruptReason cancelReason = JsInterruptReason.cancelled;
+  String cancelMessage = 'host call cancelled';
   final Completer<void> _closed = Completer<void>();
 
   Future<void> get closedFuture => _closed.future;
 
-  void close({JsInterruptReason reason = JsInterruptReason.cancelled}) {
-    if (!closed) cancelReason = reason;
+  void close({
+    JsInterruptReason reason = JsInterruptReason.cancelled,
+    String? message,
+  }) {
+    if (!closed) {
+      cancelReason = reason;
+      if (message != null && message.isNotEmpty) {
+        cancelMessage = message;
+      }
+    }
     closed = true;
     if (!_closed.isCompleted) _closed.complete();
   }
 
-  JSError cancelledError(String message) =>
-      JSError(message, null, 'cancelled', 'CancellationError', cancelReason);
+  JSError cancelledError([String? fallbackMessage]) => JSError(
+    cancelMessage.isNotEmpty
+        ? cancelMessage
+        : (fallbackMessage ?? 'host call cancelled'),
+    null,
+    'cancelled',
+    'CancellationError',
+    cancelReason,
+  );
 }
 
 /// Dart function wrapper for isolate
@@ -332,11 +348,11 @@ class IsolateFunction extends JSInvokable implements _IsolateEncodable {
   Future<dynamic> _handle(dynamic msg) async {
     switch (msg) {
       case #dup:
-        _refCount++;
+        _remoteRefCount++;
         return null;
       case #free:
-        _refCount--;
-        if (_refCount < 0) _destroy();
+        _remoteRefCount--;
+        if (_remoteRefCount < 0) _destroy();
         return null;
       case #destroy:
         _destroy();
@@ -389,7 +405,7 @@ class IsolateFunction extends JSInvokable implements _IsolateEncodable {
     };
   }
 
-  int _refCount = 0;
+  int _remoteRefCount = 0;
 
   @override
   void dup() {

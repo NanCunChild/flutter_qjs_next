@@ -20,7 +20,8 @@ void main() {
       expect(r.isError, isFalse);
       final v = r.rawResult;
       expect(v, isA<Uint8List>(),
-          reason: 'FLOAT16 not in _jsTypedArrayToDart switch → default Uint8List');
+          reason:
+              'FLOAT16 not in _jsTypedArrayToDart switch → default Uint8List');
       expect((v as Uint8List).length, 6);
     });
 
@@ -76,7 +77,8 @@ void main() {
       final v = r.rawResult;
       // _jsTypedArrayToDart should detect this as Uint8Array.
       expect(v, isA<Uint8List>(),
-          reason: 'SharedArrayBuffer-backed Uint8Array should decode as Uint8List');
+          reason:
+              'SharedArrayBuffer-backed Uint8Array should decode as Uint8List');
     });
   });
 
@@ -108,13 +110,16 @@ void main() {
 
       final setter = runtime.evaluate('(k,v)=>{globalThis[k]=v;}').rawResult
           as JSInvokable;
-      setter.invoke(['busy', () {
-        var x = 0;
-        for (var i = 0; i < 5000000; i++) {
-          x += i;
+      setter.invoke([
+        'busy',
+        () {
+          var x = 0;
+          for (var i = 0; i < 5000000; i++) {
+            x += i;
+          }
+          return x;
         }
-        return x;
-      }]);
+      ]);
       setter.free();
 
       // Host function runs in Dart; timeout only tracks JS wall-clock.
@@ -148,7 +153,8 @@ void main() {
       addTearDown(runtime.dispose);
 
       // A moderate loop should not be interrupted.
-      final r = runtime.evaluate('(function(){var s=0;for(var i=0;i<10000;i++)s+=i;return s;})()');
+      final r = runtime.evaluate(
+          '(function(){var s=0;for(var i=0;i<10000;i++)s+=i;return s;})()');
       expect(r.rawResult, isA<int>());
     });
   });

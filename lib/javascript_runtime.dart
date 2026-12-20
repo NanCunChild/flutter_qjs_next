@@ -5,10 +5,10 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import 'js_eval_result.dart';
-import 'quickjs/ffi.dart' show JsMemoryUsage;
+import 'quickjs/ffi.dart' show JsMemoryUsage, JsResourceUsage;
 import 'web/web_apis.dart';
 
-export 'quickjs/ffi.dart' show JsMemoryUsage;
+export 'quickjs/ffi.dart' show JsMemoryUsage, JsResourceUsage;
 
 /// Default QuickJS heap limit for all runtime construction paths.
 const int kDefaultJsMemoryLimit = 64 * 1024 * 1024;
@@ -21,9 +21,7 @@ const int kDefaultJsMemoryLimit = 64 * 1024 * 1024;
 /// never triggers and a deeply nested value (`JSON.stringify` on 20 000 levels,
 /// for instance) takes the process down; Linux and Apple threads start at
 /// 8 MiB.
-final int kDefaultJsStackSize = Platform.isWindows
-    ? 256 * 1024
-    : 1024 * 1024;
+final int kDefaultJsStackSize = Platform.isWindows ? 256 * 1024 : 1024 * 1024;
 
 /// Resolves the public memory-limit contract: zero is unlimited, while null
 /// and negative values fall back to the safe default.
@@ -210,6 +208,10 @@ abstract class JavascriptRuntime {
   /// QuickJS heap usage snapshot, or `null` if unavailable.
   JsMemoryUsage? getMemoryUsage() => null;
 
+  /// Live, O(1) per-container memory and CPU resource snapshot, or `null` if
+  /// unavailable.
+  JsResourceUsage? getResourceUsage() => null;
+
   /// Drop native heap and re-run channel / Web API setup.
   /// Used by [JsEnginePool] when resetting a leased engine. Default is no-op.
   void reinitialize() {}
@@ -248,9 +250,7 @@ abstract class JavascriptRuntime {
         "DART_TO_QUICKJS_CHANNEL_sendMessage($safeChannel, $safeArgs, $safeUuid);",
       );
     } else {
-      evaluate(
-        "DART_TO_QUICKJS_CHANNEL_sendMessage($safeChannel, $safeArgs);",
-      );
+      evaluate("DART_TO_QUICKJS_CHANNEL_sendMessage($safeChannel, $safeArgs);");
     }
   }
 

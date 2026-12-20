@@ -72,7 +72,10 @@ void main() {
     test('Uint8List becomes Uint8Array in JS', () {
       final setGlobal = runtime.evaluate('(k,v)=>{globalThis[k]=v;}').rawResult
           as JSInvokable;
-      setGlobal.invoke(['dartBytes', Uint8List.fromList([9, 8, 7, 6])]);
+      setGlobal.invoke([
+        'dartBytes',
+        Uint8List.fromList([9, 8, 7, 6])
+      ]);
       setGlobal.free();
 
       final r = runtime.evaluate(r'''
@@ -98,9 +101,18 @@ void main() {
     test('Uint8ClampedList / Int16List / Float64List types', () {
       final setGlobal = runtime.evaluate('(k,v)=>{globalThis[k]=v;}').rawResult
           as JSInvokable;
-      setGlobal.invoke(['c', Uint8ClampedList.fromList([1, 2, 255])]);
-      setGlobal.invoke(['i16', Int16List.fromList([100, -1])]);
-      setGlobal.invoke(['f64', Float64List.fromList([1.25, 3.5])]);
+      setGlobal.invoke([
+        'c',
+        Uint8ClampedList.fromList([1, 2, 255])
+      ]);
+      setGlobal.invoke([
+        'i16',
+        Int16List.fromList([100, -1])
+      ]);
+      setGlobal.invoke([
+        'f64',
+        Float64List.fromList([1.25, 3.5])
+      ]);
       setGlobal.free();
 
       final r = runtime.evaluate(r'''
@@ -151,7 +163,10 @@ void main() {
       final id = runtime.evaluate('(x) => x').rawResult as JSInvokable;
       // Single JS argument: [Uint8List, 'ok']
       final out = id.invoke([
-        [Uint8List.fromList([1, 2]), 'ok'],
+        [
+          Uint8List.fromList([1, 2]),
+          'ok'
+        ],
       ]);
       id.free();
       expect(out, isA<List>());
@@ -166,7 +181,10 @@ void main() {
     test('create Uint8Array in JS after dart push', () {
       final setGlobal = runtime.evaluate('(k,v)=>{globalThis[k]=v;}').rawResult
           as JSInvokable;
-      setGlobal.invoke(['a', Uint8List.fromList([1])]);
+      setGlobal.invoke([
+        'a',
+        Uint8List.fromList([1])
+      ]);
       setGlobal.free();
       final r = runtime.evaluate('new Uint8Array([2,3]).length');
       expect(r.rawResult, 2);

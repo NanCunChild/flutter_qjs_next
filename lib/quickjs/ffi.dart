@@ -128,6 +128,8 @@ abstract base class JSPropertyEnum extends Opaque {}
 
 abstract base class JSInterruptHandleOpaque extends Opaque {}
 
+abstract base class JSModuleSlotOpaque extends Opaque {}
+
 /// Why a runtime interrupted JS execution.
 enum JsInterruptReason {
   none,
@@ -185,6 +187,12 @@ _jsInterruptHandleCancel = _qjsLib
       'jsInterruptHandleCancel',
     )
     .asFunction();
+final void Function(Pointer<JSInterruptHandleOpaque>)
+_jsInterruptHandleExpireDeadline = _qjsLib
+    .lookup<NativeFunction<Void Function(Pointer<JSInterruptHandleOpaque>)>>(
+      'jsInterruptHandleExpireDeadline',
+    )
+    .asFunction();
 final void Function(Pointer<JSInterruptHandleOpaque>, int)
 _jsInterruptHandleSetDeadlineIn = _qjsLib
     .lookup<
@@ -208,12 +216,239 @@ final int Function(Pointer<JSRuntime>) _jsRuntimeTakeInterruptReason = _qjsLib
       'jsRuntimeTakeInterruptReason',
     )
     .asFunction();
+final void Function(Pointer<JSInterruptHandleOpaque>, Pointer<Int64>, int)
+_jsInterruptHandleResourceUsage = _qjsLib
+    .lookup<
+      NativeFunction<
+        Void Function(Pointer<JSInterruptHandleOpaque>, Pointer<Int64>, Int32)
+      >
+    >('jsInterruptHandleResourceUsage')
+    .asFunction();
+final void Function(Pointer<JSRuntime>, Pointer<Int64>, int)
+_jsRuntimeResourceUsage = _qjsLib
+    .lookup<
+      NativeFunction<Void Function(Pointer<JSRuntime>, Pointer<Int64>, Int32)>
+    >('jsRuntimeResourceUsage')
+    .asFunction();
+
+final Pointer<JSModuleSlotOpaque> Function() jsNewModuleSlot = _qjsLib
+    .lookup<NativeFunction<Pointer<JSModuleSlotOpaque> Function()>>(
+      'jsNewModuleSlot',
+    )
+    .asFunction();
+final void Function(Pointer<JSModuleSlotOpaque>, Pointer<Uint8>, int)
+_jsModuleSlotResolve = _qjsLib
+    .lookup<
+      NativeFunction<
+        Void Function(Pointer<JSModuleSlotOpaque>, Pointer<Uint8>, Size)
+      >
+    >('jsModuleSlotResolve')
+    .asFunction();
+final void Function(Pointer<JSModuleSlotOpaque>) jsModuleSlotReject = _qjsLib
+    .lookup<NativeFunction<Void Function(Pointer<JSModuleSlotOpaque>)>>(
+      'jsModuleSlotReject',
+    )
+    .asFunction();
+final Pointer<Utf8> Function(
+  Pointer<JSModuleSlotOpaque>,
+  Pointer<JSInterruptHandleOpaque>,
+  Pointer<Int32>,
+)
+_jsModuleSlotWait = _qjsLib
+    .lookup<
+      NativeFunction<
+        Pointer<Utf8> Function(
+          Pointer<JSModuleSlotOpaque>,
+          Pointer<JSInterruptHandleOpaque>,
+          Pointer<Int32>,
+        )
+      >
+    >('jsModuleSlotWait')
+    .asFunction();
+final void Function(Pointer<Utf8>) jsFreeModuleSource = _qjsLib
+    .lookup<NativeFunction<Void Function(Pointer<Utf8>)>>('jsFreeModuleSource')
+    .asFunction();
+
+void jsModuleSlotResolveString(
+  Pointer<JSModuleSlotOpaque> slot,
+  String source,
+) {
+  final bytes = utf8.encode(source);
+  final buf = malloc<Uint8>(bytes.isEmpty ? 1 : bytes.length);
+  try {
+    if (bytes.isNotEmpty) {
+      buf.asTypedList(bytes.length).setAll(0, bytes);
+    }
+    _jsModuleSlotResolve(slot, buf, bytes.length);
+  } finally {
+    malloc.free(buf);
+  }
+}
+
+/// Wait on a cross-isolate module slot. Returns `(status, source)` where
+/// status is `0` (resolved), `1` (rejected), or `2` (interrupted).
+(int, String?) jsModuleSlotWaitString(
+  Pointer<JSModuleSlotOpaque> slot,
+  JsInterruptHandle? handle,
+) {
+  final statusPtr = calloc<Int32>();
+  try {
+    final handlePtr = (handle == null || handle.isDisposed)
+        ? nullptr.cast<JSInterruptHandleOpaque>()
+        : handle._requirePtr;
+    final ptr = _jsModuleSlotWait(slot, handlePtr, statusPtr);
+    final status = statusPtr.value;
+    if (status != 0 || ptr.address == 0) {
+      if (ptr.address != 0) jsFreeModuleSource(ptr);
+      return (status, null);
+    }
+    try {
+      return (0, ptr.toDartString());
+    } finally {
+      jsFreeModuleSource(ptr);
+    }
+  } finally {
+    calloc.free(statusPtr);
+  }
+}
+
+/// Live, per-container memory and CPU resource snapshot for one QuickJS runtime.
+///
+/// Unlike [JsMemoryUsage] (which walks the full QuickJS heap on the engine
+/// thread), this snapshot reads O(1) counters updated directly by the runtime's
+/// allocator and execution windows. For [IsolateQjs], calling
+/// `readResourceUsage()` does not queue behind running JS or pending awaits.
+class JsResourceUsage {
+  /// Current bytes held by QuickJS's runtime allocator (checked against
+  /// [mallocLimit]).
+  final int mallocBytes;
+
+  /// Configured QuickJS heap limit in bytes (`0` means unlimited).
+  final int mallocLimit;
+
+  /// High-water mark of [mallocBytes] observed for this runtime.
+  final int peakMallocBytes;
+
+  /// Current number of live allocations in QuickJS's runtime allocator.
+  final int mallocCount;
+
+  /// Live bytes held by externally owned `ArrayBuffer` / `TypedArray` buffers
+  /// transferred into this runtime (`jsNewArrayBufferOwned` /
+  /// `jsNewTypedArrayOwned`).
+  final int externalOwnedBytes;
+
+  /// High-water mark of [externalOwnedBytes] observed for this runtime.
+  final int peakExternalOwnedBytes;
+
+  /// Cumulative OS thread CPU time consumed during active JS calls on this
+  /// runtime (`CLOCK_THREAD_CPUTIME_ID` on POSIX, `GetThreadTimes` on Windows).
+  ///
+  /// Sleeping or waiting on host Futures does not accumulate CPU time. During
+  /// tight loops, QuickJS interrupt polls flush incremental CPU time so the
+  /// host can observe live CPU growth even before the call returns.
+  final Duration cpuTime;
+
+  /// Cumulative monotonic wall-clock time spent inside active JS calls
+  /// (including the currently executing call if [isExecuting] is true).
+  final Duration activeWallTime;
+
+  /// Whether the runtime is currently inside an active JS execution window.
+  final bool isExecuting;
+
+  /// Total number of outermost JS execution windows entered.
+  final int evalCount;
+
+  /// Total number of QuickJS interrupt polls executed on this runtime.
+  final int interruptPollCount;
+
+  const JsResourceUsage({
+    required this.mallocBytes,
+    required this.mallocLimit,
+    required this.peakMallocBytes,
+    required this.mallocCount,
+    required this.externalOwnedBytes,
+    required this.peakExternalOwnedBytes,
+    required this.cpuTime,
+    required this.activeWallTime,
+    required this.isExecuting,
+    required this.evalCount,
+    required this.interruptPollCount,
+  });
+
+  /// Combined live native bytes tracked for this container
+  /// ([mallocBytes] + [externalOwnedBytes]).
+  int get totalTrackedBytes => mallocBytes + externalOwnedBytes;
+
+  Map<String, Object> toMap() => {
+    'mallocBytes': mallocBytes,
+    'mallocLimit': mallocLimit,
+    'peakMallocBytes': peakMallocBytes,
+    'mallocCount': mallocCount,
+    'externalOwnedBytes': externalOwnedBytes,
+    'peakExternalOwnedBytes': peakExternalOwnedBytes,
+    'totalTrackedBytes': totalTrackedBytes,
+    'cpuTimeMicros': cpuTime.inMicroseconds,
+    'activeWallTimeMicros': activeWallTime.inMicroseconds,
+    'isExecuting': isExecuting,
+    'evalCount': evalCount,
+    'interruptPollCount': interruptPollCount,
+  };
+
+  factory JsResourceUsage.fromMap(Map<dynamic, dynamic> map) {
+    int readInt(String key) => (map[key] as num?)?.toInt() ?? 0;
+    return JsResourceUsage(
+      mallocBytes: readInt('mallocBytes'),
+      mallocLimit: readInt('mallocLimit'),
+      peakMallocBytes: readInt('peakMallocBytes'),
+      mallocCount: readInt('mallocCount'),
+      externalOwnedBytes: readInt('externalOwnedBytes'),
+      peakExternalOwnedBytes: readInt('peakExternalOwnedBytes'),
+      cpuTime: Duration(microseconds: readInt('cpuTimeMicros')),
+      activeWallTime: Duration(microseconds: readInt('activeWallTimeMicros')),
+      isExecuting: map['isExecuting'] == true,
+      evalCount: readInt('evalCount'),
+      interruptPollCount: readInt('interruptPollCount'),
+    );
+  }
+
+  static JsResourceUsage _fromNativeBuffer(Pointer<Int64> out) =>
+      JsResourceUsage(
+        mallocBytes: out[0],
+        mallocLimit: out[1],
+        peakMallocBytes: out[2],
+        mallocCount: out[3],
+        externalOwnedBytes: out[4],
+        peakExternalOwnedBytes: out[5],
+        cpuTime: Duration(microseconds: out[6]),
+        activeWallTime: Duration(microseconds: out[7]),
+        isExecuting: out[8] != 0,
+        evalCount: out[9],
+        interruptPollCount: out[10],
+      );
+
+  @override
+  String toString() =>
+      'JsResourceUsage(malloc=$mallocBytes, peak=$peakMallocBytes, '
+      'external=$externalOwnedBytes, cpu=${cpuTime.inMicroseconds}us, '
+      'wall=${activeWallTime.inMicroseconds}us, executing=$isExecuting)';
+}
+
+JsResourceUsage jsRuntimeResourceUsage(Pointer<JSRuntime> rt) {
+  final out = calloc<Int64>(11);
+  try {
+    _jsRuntimeResourceUsage(rt, out, 11);
+    return JsResourceUsage._fromNativeBuffer(out);
+  } finally {
+    calloc.free(out);
+  }
+}
 
 /// Consume the last native interrupt reason recorded for [rt].
 JsInterruptReason jsTakeRuntimeInterruptReason(Pointer<JSRuntime> rt) =>
     jsInterruptReasonFromNative(_jsRuntimeTakeInterruptReason(rt));
 
-/// Shared interrupt control block passed between the host isolate and a worker.
+/// Shared interrupt & resource-metrics control block passed between the host
+/// isolate and a worker.
 ///
 /// Create with [JsInterruptHandle.create], pass [address] to the worker (which
 /// uses [JsInterruptHandle.fromAddress] and must not dispose it), and only
@@ -257,8 +492,17 @@ class JsInterruptHandle {
     _jsSetInterruptHandle(rt, _requirePtr);
   }
 
+  /// Detach any handle from a native runtime (worker-thread operation).
+  static void detachFromRuntime(Pointer<JSRuntime> rt) {
+    _jsSetInterruptHandle(rt, nullptr);
+  }
+
   /// Request cooperative interruption from any isolate.
   void cancel() => _jsInterruptHandleCancel(_requirePtr);
+
+  /// Mark the wall deadline as expired immediately (sticky reason
+  /// [JsInterruptReason.wallDeadline]).
+  void expireDeadline() => _jsInterruptHandleExpireDeadline(_requirePtr);
 
   /// Set a wall deadline relative to now. `null` or non-positive disables it.
   void setDeadlineIn(Duration? delay) {
@@ -279,6 +523,19 @@ class JsInterruptHandle {
 
   JsInterruptReason get reason =>
       jsInterruptReasonFromNative(_jsInterruptHandleReason(_requirePtr));
+
+  /// Read a live, non-blocking O(1) memory & CPU snapshot of the attached
+  /// runtime from any isolate.
+  JsResourceUsage readResourceUsage() {
+    final ptr = _requirePtr;
+    final out = calloc<Int64>(11);
+    try {
+      _jsInterruptHandleResourceUsage(ptr, out, 11);
+      return JsResourceUsage._fromNativeBuffer(out);
+    } finally {
+      calloc.free(out);
+    }
+  }
 
   void dispose() {
     final ptr = _ptr;
@@ -303,9 +560,31 @@ const List<String> _requiredNativeSymbols = [
   'jsSetStripInfo',
   'jsGetStripInfo',
   'jsCompile',
+  'jsCompileLen',
   'jsReadModuleBytecode',
   'jsTrimNativeHeap',
   'jsNativeHeapUsage',
+  'jsNewRuntimeEx',
+  'jsSecureZero',
+  'jsHasCustomCodec',
+  'jsRegisterCustomModule',
+  'jsNewInterruptHandle',
+  'jsFreeInterruptHandle',
+  'jsSetInterruptHandle',
+  'jsInterruptHandleCancel',
+  'jsInterruptHandleExpireDeadline',
+  'jsInterruptHandleSetDeadlineIn',
+  'jsInterruptHandleResetBudget',
+  'jsInterruptHandleReason',
+  'jsRuntimeTakeInterruptReason',
+  'jsInterruptHandleResourceUsage',
+  'jsRuntimeResourceUsage',
+  'jsNewModuleSlot',
+  'jsModuleSlotResolve',
+  'jsModuleSlotReject',
+  'jsModuleSlotWait',
+  'jsFreeModuleSource',
+  'jsFreeBuffer',
 ];
 
 DynamicLibrary _checkNativeAbi(DynamicLibrary library, String origin) {
@@ -517,6 +796,33 @@ late final compileWithFlagsFn = _qjsLib
       )
     >();
 
+/// DLLEXPORT uint8_t *jsCompileLen(JSContext *, const char *script,
+///     size_t script_len, const char *fileName, int32_t eval_flags,
+///     size_t *lengthPtr)
+late final compileWithFlagsLenFn = _qjsLib
+    .lookup<
+      NativeFunction<
+        Pointer<Uint8> Function(
+          Pointer<JSContext>,
+          Pointer<Uint8>,
+          Size,
+          Pointer<Char>,
+          Int32,
+          Pointer<IntPtr>,
+        )
+      >
+    >('jsCompileLen')
+    .asFunction<
+      Pointer<Uint8> Function(
+        Pointer<JSContext>,
+        Pointer<Uint8>,
+        int,
+        Pointer<Char>,
+        int,
+        Pointer<IntPtr>,
+      )
+    >();
+
 /// DLLEXPORT int32_t jsReadModuleBytecode(JSContext *, size_t, uint8_t *, int32_t)
 late final readModuleBytecodeFn = _qjsLib
     .lookup<
@@ -694,6 +1000,19 @@ class JsMemoryUsage {
   final int objSize;
   final int propCount;
   final int propSize;
+  final int shapeCount;
+  final int shapeSize;
+  final int jsFuncCount;
+  final int jsFuncSize;
+  final int jsFuncCodeSize;
+  final int jsFuncPc2lineCount;
+  final int jsFuncPc2lineSize;
+  final int cFuncCount;
+  final int arrayCount;
+  final int fastArrayCount;
+  final int fastArrayElements;
+  final int binaryObjectCount;
+  final int binaryObjectSize;
 
   const JsMemoryUsage({
     required this.mallocSize,
@@ -709,6 +1028,19 @@ class JsMemoryUsage {
     required this.objSize,
     required this.propCount,
     required this.propSize,
+    this.shapeCount = 0,
+    this.shapeSize = 0,
+    this.jsFuncCount = 0,
+    this.jsFuncSize = 0,
+    this.jsFuncCodeSize = 0,
+    this.jsFuncPc2lineCount = 0,
+    this.jsFuncPc2lineSize = 0,
+    this.cFuncCount = 0,
+    this.arrayCount = 0,
+    this.fastArrayCount = 0,
+    this.fastArrayElements = 0,
+    this.binaryObjectCount = 0,
+    this.binaryObjectSize = 0,
   });
 
   /// Plain-map form for crossing an isolate boundary.
@@ -726,6 +1058,19 @@ class JsMemoryUsage {
     'objSize': objSize,
     'propCount': propCount,
     'propSize': propSize,
+    'shapeCount': shapeCount,
+    'shapeSize': shapeSize,
+    'jsFuncCount': jsFuncCount,
+    'jsFuncSize': jsFuncSize,
+    'jsFuncCodeSize': jsFuncCodeSize,
+    'jsFuncPc2lineCount': jsFuncPc2lineCount,
+    'jsFuncPc2lineSize': jsFuncPc2lineSize,
+    'cFuncCount': cFuncCount,
+    'arrayCount': arrayCount,
+    'fastArrayCount': fastArrayCount,
+    'fastArrayElements': fastArrayElements,
+    'binaryObjectCount': binaryObjectCount,
+    'binaryObjectSize': binaryObjectSize,
   };
 
   factory JsMemoryUsage.fromMap(Map<dynamic, dynamic> map) {
@@ -744,6 +1089,19 @@ class JsMemoryUsage {
       objSize: read('objSize'),
       propCount: read('propCount'),
       propSize: read('propSize'),
+      shapeCount: read('shapeCount'),
+      shapeSize: read('shapeSize'),
+      jsFuncCount: read('jsFuncCount'),
+      jsFuncSize: read('jsFuncSize'),
+      jsFuncCodeSize: read('jsFuncCodeSize'),
+      jsFuncPc2lineCount: read('jsFuncPc2lineCount'),
+      jsFuncPc2lineSize: read('jsFuncPc2lineSize'),
+      cFuncCount: read('cFuncCount'),
+      arrayCount: read('arrayCount'),
+      fastArrayCount: read('fastArrayCount'),
+      fastArrayElements: read('fastArrayElements'),
+      binaryObjectCount: read('binaryObjectCount'),
+      binaryObjectSize: read('binaryObjectSize'),
     );
   }
 
@@ -753,9 +1111,9 @@ class JsMemoryUsage {
 }
 
 JsMemoryUsage jsComputeMemoryUsage(Pointer<JSRuntime> rt) {
-  final out = calloc<Int64>(13);
+  final out = calloc<Int64>(26);
   try {
-    _jsComputeMemoryUsage(rt, out, 13);
+    _jsComputeMemoryUsage(rt, out, 26);
     return JsMemoryUsage(
       mallocSize: out[0],
       mallocLimit: out[1],
@@ -770,6 +1128,19 @@ JsMemoryUsage jsComputeMemoryUsage(Pointer<JSRuntime> rt) {
       objSize: out[10],
       propCount: out[11],
       propSize: out[12],
+      shapeCount: out[13],
+      shapeSize: out[14],
+      jsFuncCount: out[15],
+      jsFuncSize: out[16],
+      jsFuncCodeSize: out[17],
+      jsFuncPc2lineCount: out[18],
+      jsFuncPc2lineSize: out[19],
+      cFuncCount: out[20],
+      arrayCount: out[21],
+      fastArrayCount: out[22],
+      fastArrayElements: out[23],
+      binaryObjectCount: out[24],
+      binaryObjectSize: out[25],
     );
   } finally {
     calloc.free(out);
@@ -1038,6 +1409,11 @@ final Pointer<Uint8> Function(int len) jsAllocBuffer = _qjsLib
     .lookup<NativeFunction<Pointer<Uint8> Function(IntPtr)>>('jsAllocBuffer')
     .asFunction();
 
+/// void jsFreeBuffer(uint8_t *buf)
+final void Function(Pointer<Uint8> buf) jsFreeBuffer = _qjsLib
+    .lookup<NativeFunction<Void Function(Pointer<Uint8>)>>('jsFreeBuffer')
+    .asFunction();
+
 /// void jsMemcpy(uint8_t *dst, const uint8_t *src, size_t len)
 final void Function(Pointer<Uint8>, Pointer<Uint8>, int) jsMemcpy = _qjsLib
     .lookup<
@@ -1244,15 +1620,19 @@ jsFreeCString = _qjsLib
 String jsToCString(Pointer<JSContext> ctx, Pointer<JSValue> val) {
   final ptr = _jsToCString(ctx, val, _cStringLength);
   if (ptr.address == 0) throw Exception('JSValue cannot convert to string');
-  final length = _cStringLength.value;
-  final bytes = ptr.cast<Uint8>();
-  // Utf8Decoder silently drops a leading BOM: decode past it and restore it.
-  final str =
-      length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF
-      ? '\uFEFF${(bytes + 3).cast<Utf8>().toDartString(length: length - 3)}'
-      : ptr.toDartString(length: length);
-  jsFreeCString(ctx, ptr);
-  return str;
+  try {
+    final length = _cStringLength.value;
+    final bytes = ptr.cast<Uint8>();
+    // Utf8Decoder silently drops a leading BOM: decode past it and restore it.
+    return length >= 3 &&
+            bytes[0] == 0xEF &&
+            bytes[1] == 0xBB &&
+            bytes[2] == 0xBF
+        ? '\uFEFF${(bytes + 3).cast<Utf8>().toDartString(length: length - 3)}'
+        : ptr.toDartString(length: length);
+  } finally {
+    jsFreeCString(ctx, ptr);
+  }
 }
 
 /// DLLEXPORT uint32_t jsNewClass(JSContext *ctx, const char *name)
@@ -1356,7 +1736,7 @@ class JsTypedArrayTransfer {
   void dispose() {
     if (_transferred) return;
     _transferred = true;
-    malloc.free(pointer);
+    jsFreeBuffer(pointer);
   }
 
   Pointer<Uint8> takeOwnership() {

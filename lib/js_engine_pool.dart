@@ -148,7 +148,11 @@ class JsEnginePool {
   /// Return an engine to the pool. Do not use [engine] after this call.
   void release(JavascriptRuntime engine) {
     if (_disposed) {
-      _destroy(engine);
+      // [dispose] already disposed and counted every engine in [_all].
+      // Only ensure teardown here without inflating [_disposeCount].
+      try {
+        engine.dispose();
+      } catch (_) {}
       return;
     }
     if (!_all.contains(engine)) {
@@ -159,17 +163,16 @@ class JsEnginePool {
     }
     _prepareForReuse(engine);
     if (!_all.contains(engine)) {
-      // reinitialize failed and engine was destroyed; try to fill a waiter with a new one
-      if (_waiters.isNotEmpty && _all.length < maxSize) {
-        final eng = _create();
-        _all.add(eng);
-        _leased.add(eng);
+      // Reset failed and engine was destroyed; try to fill an active waiter.
+      while (_waiters.isNotEmpty) {
         final w = _waiters.removeFirst();
-        if (!w.isCompleted) {
+        if (!w.isCompleted && _all.length < maxSize) {
+          final eng = _create();
+          _all.add(eng);
+          _leased.add(eng);
           w.complete(eng);
           return;
         }
-        _idle.addLast(eng);
       }
       return;
     }

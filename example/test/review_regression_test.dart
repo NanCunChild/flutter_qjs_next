@@ -63,9 +63,9 @@ void main() {
     });
 
     test('shared reference stays identical on the JS side', () {
-      final same =
-          js.evaluate('(x) => x[0] === x[1] && x[1] === x[2].k').rawResult
-              as JSInvokable;
+      final same = js
+          .evaluate('(x) => x[0] === x[1] && x[1] === x[2].k')
+          .rawResult as JSInvokable;
       addTearDown(same.free);
 
       final a = [1];
@@ -82,9 +82,8 @@ void main() {
     });
 
     test('cyclic List still converts to a cyclic JS array', () {
-      final isCyclic =
-          js.evaluate('(x) => x[1] === x && x[0] === 1').rawResult
-              as JSInvokable;
+      final isCyclic = js.evaluate('(x) => x[1] === x && x[0] === 1').rawResult
+          as JSInvokable;
       addTearDown(isCyclic.free);
 
       final a = <dynamic>[1];
@@ -93,12 +92,15 @@ void main() {
     });
 
     test('repeated shared conversions do not leak JS heap', () {
-      final count =
-          js.evaluate('(x) => x.length').rawResult as JSInvokable;
+      final count = js.evaluate('(x) => x.length').rawResult as JSInvokable;
       addTearDown(count.free);
 
       final a = List.generate(20, (i) => {'i': i});
-      final payload = [a, a, {'a': a}];
+      final payload = [
+        a,
+        a,
+        {'a': a}
+      ];
       count.invoke([payload]);
       js.runGC();
       final before = js.getMemoryUsage()!.objCount;
@@ -179,7 +181,8 @@ void main() {
       );
       dynamic received;
       js.onMessage('tenantB', (args) => received = args);
-      final r = js.evaluate('console.log("x"); sendMessage("tenantB", "{\\"a\\":1}")');
+      final r = js
+          .evaluate('console.log("x"); sendMessage("tenantB", "{\\"a\\":1}")');
       expect(r.isError, isFalse, reason: r.stringResult);
       expect(received, {'a': 1});
     });
@@ -201,7 +204,8 @@ void main() {
       js.runGC();
       final first = js.getMemoryUsage()!.objCount;
       for (var i = 0; i < 200; i++) {
-        js.evaluate('var t$i = { data: new Array(100).fill($i) }; let l = t$i;');
+        js.evaluate(
+            'var t$i = { data: new Array(100).fill($i) }; let l = t$i;');
         js.softReset();
       }
       js.runGC();
@@ -255,7 +259,8 @@ void main() {
     });
 
     test('JSInvokable.invoke result conversion throws', () {
-      final fn = js.evaluate('() => ({ get x() { $busy return 1; } })')
+      final fn = js
+          .evaluate('() => ({ get x() { $busy return 1; } })')
           .rawResult as JSInvokable;
       addTearDown(fn.free);
       final sw = Stopwatch()..start();
@@ -319,9 +324,11 @@ void main() {
       addTearDown(id.free);
       const s = 'x\u0000y😀中\u0000';
       expect(id.invoke([s]), s);
-      expect(id.invoke([
-        {'k\u0000ey': s, 'plain': ''},
-      ]), {'k\u0000ey': s, 'plain': ''});
+      expect(
+          id.invoke([
+            {'k\u0000ey': s, 'plain': ''},
+          ]),
+          {'k\u0000ey': s, 'plain': ''});
     });
   });
 

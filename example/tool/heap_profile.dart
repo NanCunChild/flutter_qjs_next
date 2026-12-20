@@ -39,7 +39,8 @@ Future<void> main(List<String> args) async {
         if (round == 0) {
           baseline[name] = bytes;
         } else if (base != null) {
-          rows.add(MapEntry('$name (n=${member.instancesCurrent})', bytes - base));
+          rows.add(
+              MapEntry('$name (n=${member.instancesCurrent})', bytes - base));
         }
       }
       if (rows.isEmpty) continue;

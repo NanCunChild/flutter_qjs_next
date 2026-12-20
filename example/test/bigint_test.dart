@@ -80,7 +80,8 @@ void main() {
     });
 
     test('Dart BigInt round-trips correctly through JS', () {
-      final id = runtime.evaluate('(x) => typeof x === "bigint" ? x : null')
+      final id = runtime
+          .evaluate('(x) => typeof x === "bigint" ? x : null')
           .rawResult as JSInvokable;
       final out = id.invoke([BigInt.from(42)]);
       id.free();
@@ -169,7 +170,8 @@ void main() {
     });
 
     test('BigUint64Array returns Uint64List', () {
-      final r = runtime.evaluate('new BigUint64Array([1n, 0xFFFFFFFFFFFFFFFFn])');
+      final r =
+          runtime.evaluate('new BigUint64Array([1n, 0xFFFFFFFFFFFFFFFFn])');
       expect(r.isError, isFalse);
       final v = r.rawResult;
       expect(v, isA<Uint64List>());

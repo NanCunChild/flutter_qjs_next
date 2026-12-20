@@ -44,7 +44,21 @@ void main() {
            full.defaultPrevented, full.composed, custom.detail.a, custom instanceof Event,
            Object.prototype.toString.call(plain)]
         '''),
-        ['x', false, false, false, false, 0, null, 'number', true, true, 1, true, '[object Event]'],
+        [
+          'x',
+          false,
+          false,
+          false,
+          false,
+          0,
+          null,
+          'number',
+          true,
+          true,
+          1,
+          true,
+          '[object Event]'
+        ],
       );
     });
 
@@ -75,7 +89,8 @@ void main() {
       );
     });
 
-    test('stopImmediatePropagation, preventDefault result and listener errors', () {
+    test('stopImmediatePropagation, preventDefault result and listener errors',
+        () {
       expect(
         eval(r'''
           const target = new EventTarget();
@@ -252,7 +267,10 @@ void main() {
 
     test('the JS to Dart bridge keeps a leading BOM', () {
       expect(eval(r"'\ufeffabc'"), '\ufeffabc');
-      expect(eval(r"new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array([0xef, 0xbb, 0xbf]))"), '\ufeff');
+      expect(
+          eval(
+              r"new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array([0xef, 0xbb, 0xbf]))"),
+          '\ufeff');
     });
 
     test('only UTF-8 labels are accepted', () {
@@ -271,7 +289,10 @@ void main() {
     final core = QuickJsRuntime2();
     addTearDown(core.dispose);
     expect(
-      core.evaluate('[typeof Event, typeof TextEncoder, typeof structuredClone]').rawResult,
+      core
+          .evaluate(
+              '[typeof Event, typeof TextEncoder, typeof structuredClone]')
+          .rawResult,
       ['undefined', 'undefined', 'function'],
     );
   });
