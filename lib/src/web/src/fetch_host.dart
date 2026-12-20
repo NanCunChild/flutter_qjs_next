@@ -173,7 +173,7 @@ class _FetchHost {
   final JsFetchOptions _options;
   final _HttpClientFetchHandler? _ownedHandler;
   final Map<int, _FetchOperation> _operations = {};
-  Map<String, JSInvokable> _exports = const {};
+  Map<String, JsInvokable> _exports = const {};
   bool _disposed = false;
 
   static const _redirectStatuses = {301, 302, 303, 307, 308};
@@ -191,7 +191,7 @@ class _FetchHost {
     'abort': _abortRequest,
   };
 
-  void bind(Map<String, JSInvokable> exports) {
+  void bind(Map<String, JsInvokable> exports) {
     _exports = exports;
   }
 
