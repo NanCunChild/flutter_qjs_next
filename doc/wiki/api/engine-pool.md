@@ -1,26 +1,26 @@
 # Engine pool
 
-`JsEnginePool` bounds how many `JavascriptRuntime` instances exist and hands them out for short jobs.
+`JsRuntimePool` bounds how many `JsRuntime` instances exist and hands them out for short jobs.
 
 ## Config
 
 ```dart
-enum EngineResetMode { none, soft, hard }
+enum JsResetMode { none, soft, hard }
 
-class JsEnginePoolConfig {
-  final int stackSize;           // default 1 MiB
-  final int? timeout;
-  final int? memoryLimit;        // default kDefaultJsMemoryLimit
-  final EngineResetMode resetMode; // default none
-  // resetOnRelease: true  → same as resetMode: hard (compat)
+class JsRuntimePoolConfig {
+  final int? stackSize;            // default kDefaultJsStackSize
+  final Duration? callTimeout;     // per-call wall-clock interrupt
+  final int? memoryLimit;          // default kDefaultJsMemoryLimit (64 MiB)
+  final JsResetMode resetMode;     // default JsResetMode.none
+  final JsWebApis webApis;         // default const JsWebApis()
 }
 ```
 
 | Mode | On `release` | When |
 |------|--------------|------|
-| `none` (default) | No wipe | Trusted / same-tenant warm reuse |
-| `soft` | `softReset()` — clear globals, channels, timers; keep native heap | Multi-tenant (cheaper than `hard`) |
-| `hard` | `reinitialize()` — full native rebuild | Strongest isolation |
+| `JsResetMode.none` (default) | No wipe | Trusted / same-tenant warm reuse |
+| `JsResetMode.soft` | `softReset()` — replace `JSContext`, clear globals/channels/timers; keep native heap + `engineInstanceId` | Multi-tenant (cheaper than `hard`) |
+| `JsResetMode.hard` | `hardReset()` — full native rebuild | Strongest isolation |
 
 On reset failure the engine is destroyed.
 
@@ -32,17 +32,19 @@ QuickJS heap before Dart, Flutter and native overhead. Use a conservative
 ## Usage
 
 ```dart
-final pool = JsEnginePool(
+final pool = JsRuntimePool(
   maxSize: 4,
-  config: JsEnginePoolConfig(timeout: 3000),
+  config: const JsRuntimePoolConfig(
+    callTimeout: Duration(seconds: 3),
+  ),
 );
 
 final out = await pool.withEngine((js) async {
-  return js.evaluate('1 + 1').stringResult;
+  return js.eval('1 + 1');
 });
 
 // or:
-final eng = await pool.acquire(timeout: Duration(seconds: 5));
+final eng = await pool.acquire(timeout: const Duration(seconds: 5));
 try {
   // ...
 } finally {
@@ -57,7 +59,8 @@ pool.dispose();
 | Member | Meaning |
 |--------|---------|
 | `maxSize` | Cap on live engines |
-| `size` / `idleCount` / `inUseCount` | Stats |
+| `size` / `idleCount` / `inUseCount` | Live pool counts |
+| `createdCount` / `resetCount` / `disposeCount` | Cumulative lifecycle counters |
 | `acquire` | Borrow; waits if all busy; optional timeout → `TimeoutException` |
 | `release` | Return (+ optional reset) |
 | `withEngine` | acquire → fn → release |
@@ -66,20 +69,21 @@ pool.dispose();
 ### Custom factory
 
 ```dart
-JsEnginePool(
+JsRuntimePool(
   maxSize: 2,
-  factory: () => QuickJsRuntime2(timeout: 1000).. /* optional */,
+  factory: () => QuickJsRuntime(
+    callTimeout: const Duration(seconds: 1),
+    moduleHandler: myModuleHandler,
+  ),
 );
 ```
-
-If you skip `getJavascriptRuntime`, call `enableHandlePromises()` yourself when you need `handlePromise`.
 
 ## Guidance
 
 - Prefer the pool for **multi-tenant** or high-churn script execution.  
-- Multi-tenant: prefer **`resetMode: EngineResetMode.soft`**. Use `hard` / `resetOnRelease: true` only when soft isolation is not enough — it rebuilds the engine on every release, which costs throughput and does not lower process RSS.  
+- Multi-tenant: prefer **`resetMode: JsResetMode.soft`**. Use `JsResetMode.hard` only when soft isolation is not enough — it rebuilds the engine on every release, which costs throughput and does not lower process RSS.  
 - Still dispose the **pool** at shutdown.  
-- Do not treat the pool as a free pass for multi‑MiB `evaluate` on the UI isolate.
+- Do not treat the pool as a free pass for multi‑MiB `eval` on the UI isolate.
 
 Recipe: [Multi-tenant pool](../recipes/multi-tenant-pool.md).  
 Checklist: [Production integration checklist](../guides/production-checklist.md).  

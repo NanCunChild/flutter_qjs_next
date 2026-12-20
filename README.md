@@ -4,7 +4,7 @@ Flutter / Dart bindings for [QuickJS](https://github.com/bellard/quickjs) via `d
 
 - Embedded QuickJS **2026-06-04**
 - Platforms: **Android, iOS, macOS, Linux, Windows** (no Web — native FFI only)
-- API style compatible with [flutter_js](https://github.com/abner/flutter_js) (`JavascriptRuntime`, `getJavascriptRuntime()`)
+- Unified 1.7.0 public API (`package:flutter_qjs_next/flutter_qjs_next.dart`) with a zero-breaking 1.6.x / [flutter_js](https://github.com/abner/flutter_js) compatibility layer (`package:flutter_qjs_next/flutter_qjs.dart`, deprecated for 2.0.0) and `dart fix --apply` support
 
 ## Install
 
@@ -13,26 +13,30 @@ flutter pub add flutter_qjs_next
 ```
 
 ```dart
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
+// Optional low-level diagnostics / telemetry / native memory helpers:
+// import 'package:flutter_qjs_next/diagnostics.dart';
 ```
 
 ## Quick start
 
 ```dart
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 
 void main() {
-  final js = getJavascriptRuntime(
-    timeout: 5000, // recommended for untrusted scripts; null/0 = off
+  final js = createJsRuntime(
+    callTimeout: const Duration(seconds: 5), // recommended for untrusted scripts; null/Duration.zero = off
     // memoryLimit defaults to 64 MiB; use 0 for unlimited
   );
 
-  final r = js.evaluate('Math.trunc(Math.random() * 100).toString()');
-  print(r.stringResult);
-
-  // Promise / setTimeout need the host event loop:
-  // either call js.dispatch() after async work, or use evaluateAsync + handlePromises.
-  js.dispose(); // always dispose — free native heap + channel maps
+  try {
+    final value = js.eval('Math.trunc(Math.random() * 100)');
+    print(value); // e.g. 42 (throws JsError on JS exception)
+  } on JsError catch (e) {
+    print('JS error (${e.code}): ${e.message}');
+  } finally {
+    js.dispose(); // always dispose — frees native heap + channel maps
+  }
 }
 ```
 
@@ -40,56 +44,54 @@ void main() {
 
 | Parameter | Meaning | Default |
 |-----------|---------|---------|
-| `stackSize` | JS stack size in bytes | 1 MiB |
-| `timeout` | Interrupt after this many **ms** of wall-clock JS work in an outermost engine call — **per call**, not cumulative across async chunks (`null`/`0` = off) | off |
+| `stackSize` | JS stack size in bytes (`kDefaultJsStackSize`: 256 KiB on Windows, 1 MiB elsewhere) | platform default |
+| `callTimeout` | Interrupt after this `Duration` of wall-clock JS work in an outermost engine call — **per call**, not cumulative across async chunks (`null` / `<= Duration.zero` = off) | off |
 | `memoryLimit` | Heap limit in bytes (`0` = unlimited) | **64 MiB** |
 
-Each `getJavascriptRuntime()` is a **separate** QuickJS engine (own heap, channels, `ReceivePort`). Create many only when you need isolation; otherwise reuse one runtime or use a pool.
+Each `createJsRuntime()` / `QuickJsRuntime()` is a **separate** QuickJS engine (own heap, channels, `ReceivePort`). Create many only when you need isolation; otherwise reuse one runtime or use a pool.
 
-For a worker-isolate engine (`IsolateQjs`), use `wallDeadline` for a whole-run deadline, `executionBudget` for cumulative JS time across awaits, and `interrupt()` / `terminate()` for host-driven cancellation. See [Runtime API](doc/wiki/api/runtime.md#isolateqjs).
+For a worker-isolate engine (`JsIsolateRuntime`), use `wallDeadline` for a whole-run deadline, `executionBudget` for cumulative JS time across awaits, and `interrupt()` / `terminate()` for host-driven cancellation. See [Runtime API](doc/wiki/api/runtime.md#jsisolateruntime).
 
 ### Multi-engine pool
 
 ```dart
-final pool = JsEnginePool(
+final pool = JsRuntimePool(
   maxSize: 4,
-  config: JsEnginePoolConfig(
-    timeout: 3000,
-    // default: resetMode none (warm reuse).
-    // multi-tenant: prefer soft; hard/resetOnRelease only when soft is not enough
-    // resetMode: EngineResetMode.soft,
+  config: const JsRuntimePoolConfig(
+    callTimeout: Duration(seconds: 3),
+    // default: resetMode JsResetMode.none (warm reuse).
+    // multi-tenant: prefer soft; hard only when soft is not enough
+    // resetMode: JsResetMode.soft,
   ),
 );
 final out = await pool.withEngine((js) async {
-  return js.evaluate('1 + 1').stringResult;
+  return js.eval('1 + 1');
 });
 pool.dispose();
 ```
 
-Production (pool size, soft reset, `evaluateJson` / TypedArray, process RSS):
+Production (pool size, soft reset, `evalJson` / TypedArray, process RSS):
 see **[Production checklist](doc/wiki/guides/production-checklist.md)** and
 `example/lib/production_tenant_worker.dart`.
 
-Engine ids include the isolate hash (`qjs-<isolate>-<serial>-<us>`) so parallel isolates do not collide in channel maps.
-
-`forceJavascriptCoreOnAndroid` and `xhr` are accepted for API compatibility with flutter_js but **are not implemented** (always QuickJS; there is no XHR).
+Engine ids (`engineInstanceId`) include the isolate hash (`qjs-<isolate>-<serial>-<us>`) so parallel isolates do not collide in channel maps.
 
 ### Web APIs
 
 Every engine gets timers, `queueMicrotask`, `console`, `performance`,
 `structuredClone`, `atob`/`btoa` and `crypto` random values. The standard
 library (`URL`, streams, `Headers`/`Request`/`Response`, `crypto.subtle`, …) and
-`fetch` are opt-in:
+`fetch` are opt-in — on both `QuickJsRuntime` and `JsIsolateRuntime`:
 
 ```dart
-final js = getJavascriptRuntime(
+final js = createJsRuntime(
   webApis: JsWebApis.standard(
     fetch: JsFetchOptions(allowUrl: (url) => url.host == 'api.example.com'),
   ),
 );
 ```
 
-Or name individual modules — `JsWebApis(modules: {JsWebModule.url})` installs URL
+Or name individual modules — `const JsWebApis(modules: {JsWebModule.url})` installs URL
 parsing and nothing else. Some features need a second module that is never
 pulled in for you: `response.blob()` / `formData()` need `JsWebModule.blob`,
 `TextEncoderStream` needs `JsWebModule.encoding`. Modules are a functional
@@ -103,7 +105,7 @@ Reference (module table, per-module costs, deviations):
 
 ```dart
 js.onMessage('log', (args) {
-  print(args); // typically a List from JSON
+  print(args); // typically a List or Map decoded from JSON
 });
 ```
 
@@ -111,29 +113,33 @@ js.onMessage('log', (args) {
 sendMessage('log', JSON.stringify([1, 2, 3]));
 ```
 
-Prefer `setupBridge` / newer channel APIs when available; channel names and payloads should be treated as untrusted if they come from user scripts.
+Inspect registered channels on a runtime with `js.hasChannel('log')` and `js.registeredChannels`. Channel names and payloads should be treated as untrusted if they come from user scripts.
 
 ### TypedArray / binary
 
 `TypedData` (e.g. `Uint8List`) maps to JS TypedArrays via a bulk buffer path.  
 `ByteBuffer` maps to `ArrayBuffer`.  
-Use `evaluateJson` when you only need a Dart JSON-like tree (often faster for large objects).
+Use `evalJson` / `evalJsonBatch` when you only need a Dart JSON-like tree (often faster for large objects).
 
 ### Event loop / Promises
 
-QuickJS jobs are drained through the runtime’s `ReceivePort`. Timer and `fetch` callbacks run their own microtask checkpoint; for other async paths call `dispatch()` (or rely on paths that already pump the port, e.g. promise helpers in `handle_promises.dart`).
+QuickJS jobs are drained through the runtime’s `ReceivePort`. Timer and `fetch` callbacks run their own microtask checkpoint; for Promises returned by `eval()`, await them with `awaitPromise()` (or call `dispatch()` for long-lived native/async notification loops):
 
 ```dart
-// Drain Promise microtasks / jobs in a tight loop:
-js.executePendingJobs(); // or executePendingJob() once per job
+final value = await js.awaitPromise(
+  js.eval('Promise.resolve(42)'),
+  timeout: const Duration(seconds: 5),
+);
 
-// QuickJsRuntime2 only:
-// (js as QuickJsRuntime2).hasPendingJobs
+// Drain Promise microtasks / jobs manually when autoExecutePendingJobs is false:
+js.executePendingJobs(); // or executePendingJob() once per job
+// QuickJsRuntime only:
+// (js as QuickJsRuntime).hasPendingJobs
 ```
 
-#### `autoExecutePendingJobs` (QuickJsRuntime2)
+#### `autoExecutePendingJobs` (`QuickJsRuntime`)
 
-Default is **`true`**: after `evaluate`, `evaluateJson`, `evaluateBytecode`, and `callFunction`, the runtime automatically drains the QuickJS job queue via `executePendingJobs()` (Promise reactions / microtasks).
+Default is **`true`**: after `eval`, `evalJson`, `evalBytecode`, and `evalRaw`, the runtime automatically drains the QuickJS job queue via `executePendingJobs()` (Promise reactions / microtasks).
 
 Implications:
 
@@ -144,28 +150,37 @@ Implications:
 Disable when you need explicit control or minimal post-call work:
 
 ```dart
-final js = QuickJsRuntime2(autoExecutePendingJobs: false);
+final js = QuickJsRuntime(autoExecutePendingJobs: false);
 // or:
-(js as QuickJsRuntime2).autoExecutePendingJobs = false;
+(js as QuickJsRuntime).autoExecutePendingJobs = false;
 ```
 
-With `autoExecutePendingJobs: false`, drain jobs yourself (`executePendingJobs()`, `dispatch()`, or `handlePromises`) after async JS.
+With `autoExecutePendingJobs: false`, drain jobs yourself (`executePendingJobs()`, `dispatch()`, or `awaitPromise()`) after async JS.
 
-### Memory / GC
+### Memory / GC / diagnostics
 
 ```dart
 js.runGC();
-final m = js.getMemoryUsage(); // JsMemoryUsage? (malloc / JS heap sizes)
+final m = js.getMemoryUsage();     // JsMemoryUsage? (26-field QuickJS heap breakdown)
+final r = js.getResourceUsage();   // JsResourceUsage? (O(1) live memory + OS thread CPU)
 ```
+
+For process-wide C heap accounting, bridge counters, and low-level transfer primitives, import `package:flutter_qjs_next/diagnostics.dart` (`readNativeHeapUsage()`, `trimNativeHeap()`, `readBridgeStatsReport()`, `JsTypedArrayTransfer.of(...)`, `JsRef`, `js.debugReferenceCount`).
 
 Default **heap limit is 64 MiB** (`memoryLimit: 0` for unlimited). Always call **`dispose()`** so native `JSRuntime` / `JSContext`, `ReceivePort`, and channel maps are released.
 
 ### Logging
 
 ```dart
-FlutterQjsLogger.level = FlutterQjsLogLevel.debug;
-FlutterQjsLogger.handler = (level, message, error) { /* ... */ };
+JsLogger.level = JsLogLevel.debug;
+JsLogger.handler = (level, message, error) { /* ... */ };
 ```
+
+### Upgrading from 1.6.x
+
+`1.7.0` is **100% source-compatible** with `1.6.x`: `package:flutter_qjs_next/flutter_qjs.dart` and legacy names (`getJavascriptRuntime`, `JavascriptRuntime`, `QuickJsRuntime2`, `IsolateQjs`, `JsEnginePool`, `evaluate`, `handlePromise`, …) remain available as `@Deprecated` shims through the 1.x line and will be removed in `2.0.0`.
+
+Run `dart fix --apply` to migrate identifier renames automatically, then follow the checklist in [Migration guide](doc/wiki/guides/migration-from-flutter-js.md#migrating-from-16x-to-170).
 
 ## Documentation
 
@@ -176,7 +191,7 @@ Full package wiki: **[doc/wiki/](doc/wiki/README.md)**
 | Start here | [Getting started](doc/wiki/getting-started.md) · [Concepts](doc/wiki/concepts.md) |
 | API | [API reference](doc/wiki/api/overview.md) · [Runtime](doc/wiki/api/runtime.md) · [Bridge](doc/wiki/api/bridge.md) |
 | Guides | [**Production checklist**](doc/wiki/guides/production-checklist.md) · [Security](doc/wiki/guides/security.md) · [Performance](doc/wiki/guides/performance.md) · [Migration](doc/wiki/guides/migration-from-flutter-js.md) |
-| Recipes | [Hello evaluate](doc/wiki/recipes/hello-evaluate.md) · [Async bridge](doc/wiki/recipes/async-bridge.md) · [Pool](doc/wiki/recipes/multi-tenant-pool.md) |
+| Recipes | [Hello eval](doc/wiki/recipes/hello-evaluate.md) · [Async bridge](doc/wiki/recipes/async-bridge.md) · [Pool](doc/wiki/recipes/multi-tenant-pool.md) |
 | Ops | [FAQ](doc/wiki/faq.md) · [Troubleshooting](doc/wiki/troubleshooting.md) · [Testing](doc/wiki/testing-and-benchmarks.md) |
 
 ## Example app
@@ -212,11 +227,11 @@ Shared logic: `example/lib/benchmark_runner.dart`
 
 Coverage:
 
-1. Hot path: tiny `evaluate` and cached `JSInvokable.invoke`
+1. Hot path: tiny `eval` and cached `JsInvokable.invoke`
 2. String / small `Map` Dart↔JS identity round-trips
 3. Buffer size ladder (1 KiB / 64 KiB / 1 MiB / 16 MiB) for owned TypedArray paths
 4. TypedArray variants and non-zero-offset views in both directions
-5. `evaluateJson` vs full `evaluate` (deep jsToDart) on array and object payloads
+5. `evalJson` vs full `eval` (deep jsToDart) on array and object payloads
 6. Multi-seed mean ± σ (`kBenchmarkDefaultSeeds`, default **8** runs) plus OS /
    CPU / executable banner for cross-commit comparison
 
@@ -241,14 +256,14 @@ therefore directional, not exact apples-to-apples results.
 
 | Scenario | 3261eb4 (us/op) | current (us/op) | Speedup |
 |----------|----------------:|----------------:|--------:|
-| evaluate tiny (`1+1`) | 4.1 | 3.5 | **1.2×** |
+| eval tiny (`1+1`) | 4.1 | 3.5 | **1.2×** |
 | host invoke `(a,b)=>a+b` | 2.4 | 2.2 | **1.1×** |
 | string Dart→JS→Dart | 3.2 | 3.1 | **1.0×** |
 | small Map Dart→JS→Dart | 21.1 | 18.1 | **1.2×** |
 | Dart `Uint8List`→JS (1 MiB) | 141.6 | 49.3 | **2.9×** |
 | Dart `Float64List`→JS (10k) | 1863.5 | 4.6 | **405×** |
-| evaluate large array (full jsToDart) | 3004.1 | 1877.5 | **1.6×** |
-| evaluate large object (full jsToDart) | 5934.5 | 4916.3 | **1.2×** |
+| eval large array (full jsToDart) | 3004.1 | 1877.5 | **1.6×** |
+| eval large object (full jsToDart) | 5934.5 | 4916.3 | **1.2×** |
 | JS `Uint8Array`→Dart (1 KiB) | 602.7 | 5.9 | **102×** |
 | JS `Uint8Array`→Dart (64 KiB) | 47392.2 | 21.9 | **2164×** |
 | JS `Uint8Array`→Dart (1 MiB) | 975550.7 | 421.5 | **2314×** |
@@ -260,7 +275,7 @@ therefore directional, not exact apples-to-apples results.
 - **TypedArray / buffer paths** — bulk copy instead of per-element marshalling
   (largest wins on JS→Dart and non-byte TypedArrays Dart→JS).
 - **String / host invoke** — leaner FFI and value conversion.
-- **Large array `evaluate`** — faster recursive jsToDart; use **`evaluateJson`**
+- **Large array `eval`** — faster recursive jsToDart; use **`evalJson`**
   when you only need a JSON-like tree (avoids deep object graph conversion).
 
 Raw logs (full suite output + aggregated means):  
@@ -298,18 +313,20 @@ recent ops, sample `getMemoryUsage`). Native core dump is optional/external
 
 ## Architecture (short)
 
-- `lib/quickjs/*` — Dart FFI bindings and marshalling  
-- `cxx/ffi.cpp` — stable C ABI around QuickJS (`JSValue*` on the heap)  
+- `lib/flutter_qjs_next.dart` — main public API entrypoint (zero `dart:ffi` symbols)
+- `lib/diagnostics.dart` — diagnostics, native memory/bridge telemetry, `JsTypedArrayTransfer`, `JsRef`
+- `lib/src/` — implementation (runtime, isolate worker, pool, module bundles, Web APIs, FFI bindings)
+- `cxx/ffi.cpp` — stable C ABI around QuickJS (`JSValue*` on the heap)
 - `cxx/quickjs/` — embedded engine (the single copy all CMake platforms build; the iOS/macOS SPM trees are generated from it by `scripts/sync-native.sh`)
 
 ## Limitations / security
 
 - Scripts run with full engine capability; do not eval untrusted code without your own sandbox policy.
-- Prefer **`timeout`** (wall-clock interrupt) and the default **`memoryLimit`** (64 MiB) for untrusted scripts.
+- Prefer **`callTimeout`** (wall-clock interrupt) and the default **`memoryLimit`** (64 MiB) for untrusted scripts.
 - No Flutter Web target (native FFI only) and no XHR; `fetch` is opt-in through `JsFetchOptions`.
 - Dispose runtimes you create (`dispose()`) to free native resources.
 - Module sources from `moduleHandler` are copied into QuickJS then **`free`’d in native** (no Dart microtask free race).
-- `JSValue*` returned across the FFI boundary is heap-allocated; callers must free via the package APIs (`jsFreeValue` / Dart wrappers) — double-free of the same handle after dispose is undefined.
+- `JSValue*` returned across the FFI boundary is heap-allocated; callers must free via the package APIs (`JsInvokable.dispose()` / runtime `dispose()`) — double-free of the same handle after dispose is undefined.
 
 ## References
 

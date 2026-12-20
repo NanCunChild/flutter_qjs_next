@@ -17,16 +17,18 @@
 
 | Symptom | Fix |
 |---------|-----|
-| Evaluate after dispose | Create a new runtime; `dispose` is final |
+| Eval after dispose | Create a new runtime; `dispose()` is final |
 | `TimeoutException` from pool | Increase `maxSize`, shorten work, or longer `acquire` timeout |
-| Cross-tenant pollution | Set `resetMode: soft` or `hard` (default is warm reuse); re-register bridges after reset |
-| Channel “already exists” | `setupBridge` returns false if name taken; dispose/reinit or pick a new name |
+| Cross-tenant pollution | Set `resetMode: JsResetMode.soft` or `JsResetMode.hard` (default is warm reuse); re-register bridges after reset |
+| Channel “already exists” | `onMessage` returns `false` if name taken; inspect with `hasChannel` / `registeredChannels`, reset, or pick a new name |
+| `ArgumentError` passing both `callTimeout` and `timeout` | Use `callTimeout: Duration(...)` only |
+| `ArgumentError` with `JsIsolateRuntime(webApis: ...)` | Custom `JsFetchOptions.handler` callbacks cannot cross isolates; omit `handler` (use `allowUrl`) or run in-isolate with `QuickJsRuntime` |
 
 ## Promises / timers
 
 | Symptom | Fix |
 |---------|-----|
-| Promise never completes | `executePendingJob` / leave auto drain on; `await handlePromise`; ensure Dart event loop runs |
+| Promise never completes | `executePendingJob` / leave auto drain on; `await js.awaitPromise(...)`; ensure Dart event loop runs |
 | `setTimeout` never fires | Flutter isolate must process timers (normal UI isolate); don’t block the isolate forever |
 | Unhandled rejection logs | Provide `hostPromiseRejectionHandler` or fix JS |
 
@@ -35,19 +37,19 @@
 | Symptom | Fix |
 |---------|-----|
 | OOM / allocate failures | Lower JS/payload size; raise per-runtime `memoryLimit` carefully; run `runGC`; use fewer engines |
-| Slow large objects | Use `evaluateJson` or TypedArray |
-| Growing RSS over time | Before 1.5.0, calls into JS on long-lived engines leaked at least 32 B each (upgrade). Otherwise: `memoryLimit` does not cap RSS; check dispose/free, pool max, bridge payloads and native/Dart allocations; `readNativeHeapUsage()` tells C heap from Dart heap; use leak tests |
+| Slow large objects | Use `evalJson` or TypedArray |
+| Growing RSS over time | Before 1.5.0, calls into JS on long-lived engines leaked at least 32 B each (upgrade). Otherwise: `memoryLimit` does not cap RSS; check `dispose()`, pool `maxSize`, bridge payloads and native/Dart allocations; `readNativeHeapUsage()` (`diagnostics.dart`) tells C heap from Dart heap; use leak tests |
 
 ## Modules
 
 | Symptom | Fix |
 |---------|-----|
-| `No ModuleHandler` | Pass `moduleHandler` to `QuickJsRuntime2` |
-| Module not found | Handler must return source for that name |
+| `No ModuleHandler` | Pass `moduleHandler` to `QuickJsRuntime`, or precompile with `JsModuleBundle` / `JsIsolateRuntime(moduleSources: ...)` |
+| Module not found (`JsErrorCode.moduleNotFound`) | Handler / `moduleSources` must include source for that specifier |
 
 ## Still stuck
 
-1. Minimal reproduce with `getJavascriptRuntime` + one `evaluate`.  
+1. Minimal reproduce with `createJsRuntime` + one `eval`.  
 2. Run `example/test/typed_array_test.dart`.  
 3. Open an issue with platform, Flutter version, and snippet.  
 

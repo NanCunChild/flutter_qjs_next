@@ -4,38 +4,38 @@ Production issues are often **process RSS, UI jank, and integration misuse** rat
 
 ## Prefer reuse
 
-Creating a QuickJS engine is far more expensive than `evaluate` on a warm runtime.
+Creating a QuickJS engine is far more expensive than `eval` on a warm runtime.
 
-- Long-lived feature → **one** `JavascriptRuntime`  
-- Parallel short scripts → **`JsEnginePool`** with a modest `maxSize`  
-- Avoid `getJavascriptRuntime()` per request in a hot loop  
-- Multi-tenant: prefer **`resetMode: soft`**. Do **not** use `hard` / `resetOnRelease: true` as a generic “memory fix” — it rebuilds the engine on every release (~19 % less throughput in the `no_typed_array` soak) and process RSS ends no lower. See [Soak RSS analysis](soak-rss-analysis.md).
+- Long-lived feature → **one** `JsRuntime`  
+- Parallel short scripts → **`JsRuntimePool`** with a modest `maxSize`  
+- Avoid `createJsRuntime()` per request in a hot loop  
+- Multi-tenant: prefer **`resetMode: JsResetMode.soft`**. Do **not** use `JsResetMode.hard` as a generic “memory fix” — it rebuilds the engine on every release (~19 % less throughput in the `no_typed_array` soak) and process RSS ends no lower. See [Soak RSS analysis](soak-rss-analysis.md).
 
-## Choose the right evaluate path
+## Choose the right eval path
 
 | Workload | Prefer |
 |----------|--------|
-| Small expressions, mixed types, functions | `evaluate` |
-| Large pure JSON-like trees | **`evaluateJson`** |
+| Small expressions, mixed types, functions | `eval` |
+| Large pure JSON-like trees | **`evalJson`** / **`evalJsonBatch`** |
 | Binary buffers | TypedArray / `Uint8List` bulk path, not nested JS arrays of numbers |
-| Same script many times | `compile` once + `evaluateBytecode` |
+| Same script many times | `compile` once + `evalBytecode` |
 
-**Misuse that burns CPU and memory:** deep `evaluate` on multi‑MiB graphs, binary as `number[]`, and Dart→JS bulk copies in a tight UI-isolate loop.
+**Misuse that burns CPU and memory:** deep `eval` on multi‑MiB graphs, binary as `number[]`, and Dart→JS bulk copies in a tight UI-isolate loop.
 
 ## Cache host callables
 
 ```dart
-final add = js.evaluate('(a,b)=>a+b').rawResult as JSInvokable;
+final add = js.eval('(a,b)=>a+b') as JsInvokable;
 // invoke many times
-add.free();
+add.dispose();
 ```
 
-Creating a new function value every call allocates and needs free discipline.
+Creating a new function value every call allocates and needs dispose discipline.
 
 ### Call cost since 1.5.0
 
-Calls into JS became much cheaper in 1.5.0. Before it, `JSInvokable.invoke`,
-`evaluateJson` and `callFunction` posted a message to the engine's event-loop
+Calls into JS became much cheaper in 1.5.0. Before it, `JsInvokable.invoke`,
+`evalJson` and `callFunction` posted a message to the engine's event-loop
 port on every call, and nothing read it unless `dispatch()` was running. The
 cost grew with the backlog. One engine, no `dispatch()`, millions of calls
 (`benchmark_results/87a7363/`):
@@ -45,19 +45,19 @@ cost grew with the backlog. One engine, no `dispatch()`, millions of calls
 | `invoke` `(a,b)=>a+b` | 2.09 µs | 0.50 µs | 4.2× |
 | `invoke` identity, short string | 4.12 µs | 0.71 µs | 5.8× |
 | `invoke` identity, 1 KiB `Uint8List` | 10.3 µs | 2.6 µs | 4.0× |
-| `evaluateJson('[1,2,3]')` | 13.8 µs | 8.1 µs | 1.7× |
-| `evaluate('1+1')` (no port message either way) | 5.5 µs | 3.6 µs | 1.5× |
+| `evalJson('[1,2,3]')` | 13.8 µs | 8.1 µs | 1.7× |
+| `eval('1+1')` (no port message either way) | 5.5 µs | 3.6 µs | 1.5× |
 | process RSS after the run | 2.7 GiB | 173 MiB | |
 
-`evaluate` never posted the message; it got slower on 1.4 only because the
+`eval` never posted the message; it got slower on 1.4 only because the
 backlog from the earlier cases had grown the Dart heap. In the standard suite
 (`benchmark_test.dart`, a few hundred calls per case, so little backlog) the
 same fix shows as 2.2× on `invoke host`, 1.7× on string identity and 1.2–1.7×
-on the small TypedArray calls; large copies and `evaluate` are unchanged.
+on the small TypedArray calls; large copies and `eval` are unchanged.
 
 ## Jobs
 
-Default `autoExecutePendingJobs: true` drains the job queue after evaluates. For micro-benchmarks of pure sync work you may disable it; for real apps leave it on unless you pump yourself.
+Default `autoExecutePendingJobs: true` drains the job queue after evals. For micro-benchmarks of pure sync work you may disable it; for real apps leave it on unless you pump yourself.
 
 ## Benchmarks in this repo
 
@@ -78,11 +78,13 @@ omitted and its 1 MiB steady cases use two iterations. Use the comparison for
 directional evidence, not product SLOs or exact apples-to-apples ratios.
 
 The largest gains come from TypedArray bulk paths: the bridge avoids per-element
-FFI conversion and performs a native-buffer copy. This is **not zero-copy**.
-The current Dart → JS path copies Dart memory into a native buffer, while the
+FFI conversion and performs a native-buffer copy. This is **not zero-copy**
+unless you allocate a transfer buffer directly with
+`JsTypedArrayTransfer.of(kind, elementCount)` from `package:flutter_qjs_next/diagnostics.dart`.
+The standard Dart → JS path copies Dart memory into a native buffer, while the
 JS → Dart path copies JS-owned memory into a Dart-owned list.
 
-Bridge operation counters are available in the independent diagnostic test:
+Bridge operation counters (`readBridgeStatsReport()` from `diagnostics.dart`) are exercised in:
 
 ```bash
 cd example
@@ -106,11 +108,11 @@ measurements from different revisions remain separate.
 
 ## UI isolate
 
-`evaluate` / `evaluateJson` / bulk bridge work is **synchronous on the calling isolate**. Multi‑ms or multi‑MiB work on the UI isolate causes jank — move it off-UI when latency matters.
+`eval` / `evalJson` / bulk bridge work on `QuickJsRuntime` is **synchronous on the calling isolate**. Multi‑ms or multi‑MiB work on the UI isolate causes jank — move it off-UI with `JsIsolateRuntime` (or a dedicated worker isolate) when latency matters.
 
 ## Logging
 
-`FlutterQjsLogger` and `console.*` have cost; raise level or disable in hot production paths if needed.
+`JsLogger` and `console.*` have cost; raise level or disable in hot production paths if needed.
 
 ## See also
 

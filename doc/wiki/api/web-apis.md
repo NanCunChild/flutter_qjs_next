@@ -19,7 +19,7 @@ pay only for the APIs it uses. Leaving a module out is not a sandbox, and
 modules other than `fetch` touch the host too (`core` has timers, `console` and
 the system random source; `navigator` reports the configured user agent). What
 scripts may do outside the heap is set by host objects such as `JsFetchOptions`
-and by `memoryLimit` / `timeout`; see [Security](../guides/security.md).
+and by `memoryLimit` / `callTimeout`; see [Security](../guides/security.md).
 
 **Optional** dependencies are never installed on a module's behalf. When you
 install them anyway, they come first and the listed features appear.
@@ -50,9 +50,10 @@ const JsWebApis(modules: {JsWebModule.http});  // pulls url, events and streams;
                                                // add blob for blob()/formData()
 ```
 
-`getJavascriptRuntime(webApis: ...)` and `JsEnginePoolConfig(webApis: ...)` take
-the same object. `JsWebApis.resolvedModules` returns the ordered closure and
-`installs(module)` answers whether a module ends up in it.
+`createJsRuntime(webApis: ...)`, `QuickJsRuntime(webApis: ...)`,
+`JsRuntimePoolConfig(webApis: ...)`, and `JsIsolateRuntime(webApis: ...)` all
+take the same object. `JsWebApis.resolvedModules` returns the ordered closure
+and `installs(module)` answers whether a module ends up in it.
 
 ### `fetch` needs its host configuration
 
@@ -72,6 +73,14 @@ JsWebApis.standard(fetch: JsFetchOptions(...))       // everything
 `JsWebApis(fetch: ...)` alone does not install `blob`, so `response.blob()` and
 `response.formData()` are absent; add `JsWebModule.blob` or use `standard`.
 Without `JsFetchOptions` the engine has no network at all.
+
+### `JsIsolateRuntime` support (since 1.7.0)
+
+`JsIsolateRuntime(webApis: ...)` supports all presets, module sets, and `fetch`:
+
+- Module names and scalar `JsFetchOptions` fields (`userAgent`, `maxResponseBytes`, `maxRedirects`, `connectionTimeout`) are sent across `Isolate.spawn`.
+- `JsFetchOptions.allowUrl` is bridged automatically back to the host isolate and evaluated on the initial URL and every redirect hop, surviving `close()` and worker recreation.
+- Custom `JsFetchOptions.handler` callbacks cannot cross isolates and throw `ArgumentError` synchronously in the `JsIsolateRuntime` constructor.
 
 ## Cost per module
 
@@ -130,19 +139,19 @@ callback continues without a manual pump.
 setTimeout(() => { Promise.resolve().then(() => { done = true; }); }, 5);
 ```
 
-When `QuickJsRuntime2.autoExecutePendingJobs` is `false` the checkpoint is left
-to you, as with `evaluate`.
+When `QuickJsRuntime.autoExecutePendingJobs` is `false` the checkpoint is left
+to you, as with `eval`.
 
 `clearTimeout` / `clearInterval` cancel the Dart `Timer`. An exception thrown by
 a timer callback, a `queueMicrotask` callback or an event listener is reported
-through `reportError`, which logs at error level via `FlutterQjsLogger`.
+through `reportError`, which logs at error level via `JsLogger`.
 
 ## `fetch`
 
 ```dart
 JsFetchOptions(
   allowUrl: (url) => url.scheme == 'https' && url.host.endsWith('.example.com'),
-  handler: myHandler,           // optional: replace the network implementation
+  handler: myHandler,           // optional (in-isolate only): replace the network implementation
   maxResponseBytes: 64 << 20,   // 0 = unlimited
   maxRedirects: 20,
   connectionTimeout: Duration(seconds: 10),
@@ -157,7 +166,8 @@ JsFetchOptions(
   `301`/`302` on `POST`, become a bodyless `GET`, and `Authorization` is dropped
   when the origin changes.
 - A custom `handler` performs exactly one exchange and must not follow
-  redirects. Use it to plug in your own HTTP stack or a test stub:
+  redirects (in-isolate `QuickJsRuntime` only). Use it to plug in your own HTTP
+  stack or a test stub:
 
 ```dart
 JsFetchOptions(handler: (request) async => JsFetchResponse(
@@ -185,7 +195,8 @@ network. See [Security](../guides/security.md).
   response rather than an opaque one.
 - **Not implemented**: `WebAssembly`, `CompressionStream` / `DecompressionStream`,
   `URLPattern`, `XMLHttpRequest`, `WebSocket`.
-- **`IsolateQjs`** installs `core` only.
+- **`JsIsolateRuntime`**: supports all `JsWebApis` modules and `fetch` (including
+  host-bridged `allowUrl`), except custom `JsFetchOptions.handler` callbacks.
 
 Behaviour is verified against Node.js 24 by the differential tests in
 `example/test/web_apis_*_test.dart`. Where Node itself deviates from the spec
@@ -197,5 +208,5 @@ Behaviour is verified against Node.js 24 by the differential tests in
 The previous `console` / `setTimeout` implementation used the internal channels
 `ConsoleLog` and `SetTimeout` and the globals `__NATIVE_FLUTTER_JS__*`. Both are
 gone: `console` now formats like `util.format` / `util.inspect` (`%s`, `%d`,
-`%o`, BigInt, cycles, `Error` stacks) and calls the logger directly, and global
+`%o`, BigInt, cycles, `Error` stacks) and calls `JsLogger` directly, and global
 Web API properties are non-enumerable, as in a browser.

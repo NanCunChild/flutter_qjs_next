@@ -163,7 +163,7 @@ So the problem is **not only** large TypedArray bridges. Mixed object/string/arr
    - **Sawtooth + rising floor** (`dart_to_js`): GC reclaims large blobs; floor still climbs.
    - **Smooth linear** (`no_typed_array` reset_off): little visible reclaim; ~22 B/op process-level.
 3. **Hard `reinitialize` / `resetOnRelease: true`** clears QJS state (malloc down) but **does not** give a free RSS win; on `tiny` it **creates** a climb.
-4. Prefer **`EngineResetMode.soft` for isolation** under churn; use **hard** only when you need a full native rebuild — not as a memory strategy.
+4. Prefer **`JsResetMode.soft` for isolation** under churn; use **hard** only when you need a full native rebuild — not as a memory strategy.
 5. Production risk depends on traffic shape:
    - mostly tiny evaluate / JS→Dart bytes → closer to **plateau**;
    - sustained Dart→JS large buffers or heavy mixed marshalling → plan multi‑hundred‑MiB to multi‑GiB RSS over hours.

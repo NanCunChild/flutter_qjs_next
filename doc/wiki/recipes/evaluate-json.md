@@ -1,18 +1,21 @@
-# Recipe: evaluateJson
+# Recipe: evalJson
 
 ## Goal
 
 Pull a large JSON-serializable structure out of JS without deep FFI graph walks.
 
 ```dart
-final js = getJavascriptRuntime();
+final js = createJsRuntime();
 
-final list = js.evaluateJson(
+final list = js.evalJson(
   'Array.from({length: 1000}, (_, i) => ({ i: i, v: i * i }))',
 );
 // list is List<dynamic> of Map-like entries
 
-final obj = js.evaluateJson('{ a: 1, b: [true, null, "x"] }');
+final obj = js.evalJson('({ a: 1, b: [true, null, "x"] })');
+
+// Multiple expressions in one native round trip:
+final batch = js.evalJsonBatch(['1 + 1', '({ ok: true })']);
 
 js.dispose();
 ```
@@ -20,7 +23,8 @@ js.dispose();
 ## Rules
 
 - No functions / Promises in the result tree (same as `JSON.stringify`).  
-- On exception, **throws** (unlike `evaluate` → `isError`).  
+- Immune to script tampering of `globalThis.JSON` (uses the native `JSON.stringify` captured at context init).  
+- Throws `JsError` on JS exception (same as `eval`).  
 - Use for analytics blobs, schema data, AJV-like output, etc.
 
 Compare speed: [Performance](../guides/performance.md).

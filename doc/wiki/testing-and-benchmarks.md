@@ -19,6 +19,10 @@ flutter pub get
 | `test/soak_stress_test.dart` | Short soak (~30 s smoke) |
 | `test/event_loop_port_test.dart` | Calls without `dispatch()` leave nothing queued on the event-loop port |
 | `test/web_apis_*_test.dart` | Web API modules, dependency closure, `internal` name checks, Node.js-verified behaviour |
+| `test/isolate_web_apis_test.dart` | `JsIsolateRuntime(webApis: ...)` modules and host-bridged `fetch` `allowUrl` |
+| `test/api_1_7_convergence_test.dart` | 1.7.0 canonical API, `diagnostics.dart`, and `JsError` behavior |
+| `test/legacy_1_6_compat_test.dart` | 1.6.x zero-breaking compatibility shims |
+| `test/main_entry_no_ffi_test.dart` | Verifies `flutter_qjs_next.dart` exposes zero `dart:ffi` symbols/signatures |
 
 ```bash
 flutter test test/typed_array_test.dart
@@ -120,12 +124,13 @@ Long-haul results (the 2026-07 matrix, the event-loop port leak fixed in 1.5.0, 
 ## Minimal smoke for app authors
 
 ```dart
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
+import 'package:flutter_test/flutter_test.dart';
+
 test('qjs smoke', () {
-  final js = getJavascriptRuntime(timeout: 3000);
+  final js = createJsRuntime(callTimeout: const Duration(seconds: 3));
   addTearDown(js.dispose);
-  final r = js.evaluate('1+1');
-  expect(r.isError, isFalse);
-  expect(r.rawResult, 2);
+  expect(js.eval('1+1'), 2);
 });
 ```
 

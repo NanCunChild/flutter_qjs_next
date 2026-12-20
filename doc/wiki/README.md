@@ -7,7 +7,8 @@ Flutter / Dart bindings for [QuickJS](https://github.com/bellard/quickjs) via `d
 | **Engine** | QuickJS **2026-06-04** (embedded) |
 | **Platforms** | Android, iOS, macOS, Linux, Windows |
 | **Not supported** | Web (native FFI only) |
-| **API style** | Compatible with [flutter_js](https://github.com/abner/flutter_js) (`JavascriptRuntime`, `getJavascriptRuntime()`) |
+| **Public entrypoint** | `package:flutter_qjs_next/flutter_qjs_next.dart` (`createJsRuntime`, `QuickJsRuntime`, `JsIsolateRuntime`, `JsRuntimePool`) + optional `diagnostics.dart` |
+| **Legacy shim** | `package:flutter_qjs_next/flutter_qjs.dart` (deprecated 1.6.x / [flutter_js](https://github.com/abner/flutter_js) compatibility layer, removed in 2.0.0) |
 | **Package** | `flutter_qjs_next` |
 
 This tree under `doc/wiki/` is the **source of truth** for the project wiki.  
@@ -20,7 +21,7 @@ On push to `main`/`master` (paths under `doc/wiki/**`), CI runs `scripts/sync-wi
 1. **[Getting Started](getting-started.md)** — install, integrate, Flutter commands, minimal test  
 2. **[Concepts](concepts.md)** — one runtime, jobs, bridges, isolation  
 3. **[Security](guides/security.md)** — defaults for untrusted scripts  
-4. **[Production checklist](guides/production-checklist.md)** — multi-tenant pool, evaluate paths, RSS  
+4. **[Production checklist](guides/production-checklist.md)** — multi-tenant pool, eval paths, RSS  
 
 ## Documentation map
 
@@ -40,19 +41,19 @@ On push to `main`/`master` (paths under `doc/wiki/**`), CI runs `scripts/sync-wi
 
 - [Security](guides/security.md)
 - [Performance](guides/performance.md)
-- [**Production integration checklist**](guides/production-checklist.md) — pool / soft / evaluateJson / TypedArray / RSS
+- [**Production integration checklist**](guides/production-checklist.md) — pool / soft / evalJson / TypedArray / RSS
 - [Memory & lifecycle](guides/memory-and-lifecycle.md)
 - [Soak RSS analysis](guides/soak-rss-analysis.md)
 - [ES modules](guides/modules.md)
-- [Migration (flutter_js / older flutter_qjs)](guides/migration-from-flutter-js.md)
+- [Migration (1.6.x → 1.7.0 / flutter_js)](guides/migration-from-flutter-js.md)
 - [Platforms](guides/platforms.md)
 
 ### Recipes
 
-- [Hello evaluate](recipes/hello-evaluate.md)
+- [Hello eval](recipes/hello-evaluate.md)
 - [Async bridge + Promise](recipes/async-bridge.md)
 - [TypedArrays](recipes/typed-arrays.md)
-- [evaluateJson](recipes/evaluate-json.md)
+- [evalJson](recipes/evaluate-json.md)
 - [Multi-tenant pool](recipes/multi-tenant-pool.md)
 - [AJV validation](recipes/ajv-validation.md)
 - [Choosing Web APIs](recipes/choosing-web-apis.md)
@@ -70,7 +71,7 @@ On push to `main`/`master` (paths under `doc/wiki/**`), CI runs `scripts/sync-wi
 - A browser or a complete Web API surface (no DOM, no `WebAssembly`, no XHR)  
 - A WinterTC-conformant runtime — see [Web APIs](api/web-apis.md) for the subset that is installed  
 - JavaScriptCore on Android (always QuickJS)  
-- Networked by default: `fetch` exists only when you pass `JsFetchOptions` (`xhr: true` is still ignored)  
+- Networked by default: `fetch` exists only when you pass `JsFetchOptions`  
 - A security sandbox by itself — you must set limits and control bridges  
 
 ## Links

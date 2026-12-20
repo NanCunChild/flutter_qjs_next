@@ -4,13 +4,13 @@ Mental model for **flutter_qjs_next**. Read this after [Getting Started](getting
 
 ## One runtime = one QuickJS engine
 
-`getJavascriptRuntime()` (or `QuickJsRuntime2(...)`) creates:
+`createJsRuntime()` (or `QuickJsRuntime(...)`) creates:
 
 - A native `JSRuntime` + `JSContext` (QuickJS heap)
-- Dart channel maps keyed by a **unique engine instance id**
+- Dart channel maps keyed by a **unique engine instance id** (`engineInstanceId`)
 - A `ReceivePort` used for the JS job / event loop side
 
-Engines do **not** share `globalThis`. Create many only when you need isolation; otherwise reuse one runtime or use [`JsEnginePool`](api/engine-pool.md).
+Engines do **not** share `globalThis`. Create many only when you need isolation; otherwise reuse one runtime or use [`JsRuntimePool`](api/engine-pool.md).
 
 Engine ids look like:
 
@@ -18,7 +18,7 @@ Engine ids look like:
 qjs-<isolateHash>-<serial>-<microseconds>
 ```
 
-so parallel isolates do not collide in the static channel registry.
+so parallel isolates do not collide in the channel registry.
 
 ## Layering
 
@@ -26,7 +26,9 @@ so parallel isolates do not collide in the static channel registry.
 Your Flutter / Dart app
         │
         ▼
-lib/  (JavascriptRuntime, QuickJsRuntime2, pool, marshalling)
+lib/flutter_qjs_next.dart  (JsRuntime, QuickJsRuntime, JsIsolateRuntime, JsRuntimePool, JsWebApis)
+lib/diagnostics.dart       (JsTypedArrayTransfer, JsBridgeStats, JsRef, native heap, debug probes)
+lib/src/                   (internal implementation + dart:ffi marshalling)
         │  dart:ffi
         ▼
 cxx/ffi.cpp   stable C ABI (heap-allocated JSValue*)
@@ -35,42 +37,40 @@ cxx/ffi.cpp   stable C ABI (heap-allocated JSValue*)
 cxx/quickjs/  embedded QuickJS 2026-06-04
 ```
 
-You almost always stay on the Dart API. Freeing raw `JSValue*` yourself is undefined; use package wrappers (`JSInvokable.free()`, `dispose()`, etc.).
+You almost always stay on `package:flutter_qjs_next/flutter_qjs_next.dart`, which exposes zero `dart:ffi` types. Freeing raw `JSValue*` yourself is undefined; use package wrappers (`JsInvokable.dispose()`, `runtime.dispose()`, etc.).
 
 ## Built-ins on `init()`
 
-When a runtime is constructed, `JavascriptRuntime.init()` installs:
+When a runtime is constructed, `JsRuntime.init()` installs:
 
 | Feature | Role |
 |---------|------|
 | [Web APIs](api/web-apis.md) `core` | `console`, timers, `queueMicrotask`, `performance`, `structuredClone`, `atob`/`btoa`, `DOMException`, `crypto` random values |
 | [Web APIs](api/web-apis.md) other modules | Off by default: `URL`, encoding, events, streams, `Blob`, `Headers`/`Request`/`Response`, `crypto.subtle`, `navigator`, and `fetch` |
-| `sendMessage(channel, payload)` | Call Dart handlers registered with `onMessage` / `setupBridge` |
+| `sendMessage(channel, payload)` | Call Dart handlers registered with `onMessage` |
 
-These are reinstalled after [`reinitialize()`](api/runtime.md) and `softReset()` (pool reset).
+These are reinstalled after [`hardReset()`](api/runtime.md) and `softReset()` (pool reset).
 Web APIs are selected per module and installed with their dependency closure:
-`JsWebApis()` installs `core` only, `JsWebApis(modules: {JsWebModule.url})` adds
-URL parsing, `JsWebApis.standard()` installs every module except `fetch`,
-and `JsWebApis.none()` gives an engine with no Web APIs at all.
+`const JsWebApis()` installs `core` only, `const JsWebApis(modules: {JsWebModule.url})` adds
+URL parsing, `const JsWebApis.standard()` installs every module except `fetch`,
+and `const JsWebApis.none()` gives an engine with no Web APIs at all. The same `webApis:` option works on `JsIsolateRuntime` too.
 
 ## Evaluating code
 
 | API | Use when |
 |-----|----------|
-| `evaluate` | Normal path; full JS→Dart conversion of the result |
-| `evaluateAsync` | Same work, returned as `Future` (implementation is still sync evaluate) |
-| `evaluateJson` | Result is a JSON-serializable tree; **much faster** for large arrays/objects |
-| `compile` + `evaluateBytecode` | Precompile once, run bytecode many times |
-
-Results are wrapped in [`JsEvalResult`](api/overview.md): `stringResult`, `rawResult`, `isError`, `isPromise`.
+| `eval` | Normal path; direct JS→Dart conversion of the result (throws `JsError` on JS exceptions) |
+| `evalJson` / `evalJsonBatch` | Result is a JSON-serializable tree; **much faster** for large arrays/objects |
+| `compile` + `evalBytecode` | Precompile once, run bytecode many times |
+| `JsIsolateRuntime.eval` | Off-UI-isolate async evaluation with `wallDeadline` / `executionBudget` / `interrupt()` |
 
 ## Jobs, Promises, and the host loop
 
 QuickJS Promise reactions and other microtasks sit on a **job queue**.
 
-- By default **`autoExecutePendingJobs` is `true`**: after `evaluate` / `evaluateJson` / `evaluateBytecode` / `callFunction`, the runtime drains pending jobs.
+- By default **`autoExecutePendingJobs` is `true`**: after `eval` / `evalJson` / `evalBytecode`, the runtime drains pending jobs.
 - You can also call `executePendingJob()` / `executePendingJobs()` yourself.
-- Timer and `fetch` callbacks run a microtask checkpoint themselves; host Futures resolved back into JS may still need `dispatch()` and/or [`handlePromise`](api/promises-and-event-loop.md).
+- Timer and `fetch` callbacks run a microtask checkpoint themselves; for Promises returned from `eval()`, await them with [`awaitPromise`](api/promises-and-event-loop.md) (or run `dispatch()` for long-lived event-loop notification).
 
 Disabling auto-drain is useful when you want explicit control or minimal post-call work.
 
@@ -79,12 +79,12 @@ Disabling auto-drain is useful when you want explicit control or minimal post-ca
 Marshalling converts:
 
 - Primitives, lists, maps  
-- Errors → `JSError`  
-- Functions → `JSInvokable` (call with `invoke`, then **`free()`** when done)  
+- Errors → `JsError` (implements `Exception`, with `code`, `category`, `interruptReason`, `copyWith`)  
+- Functions → `JsInvokable` (call with `invoke`, then **`dispose()`** when done)  
 - `TypedData` ↔ TypedArray (bulk copy fast path)  
 - `ByteBuffer` ↔ `ArrayBuffer`  
 
-Deep object graphs via full `jsToDart` are convenient but slower; prefer `evaluateJson` when you only need data.
+Deep object graphs via full `jsToDart` are convenient but slower; prefer `evalJson` when you only need data.
 
 Details: [Types & marshalling](api/types-and-marshalling.md).
 
@@ -109,19 +109,14 @@ Treat channel names and payloads as **untrusted** if scripts are untrusted. Pref
 | Approach | When |
 |----------|------|
 | Single long-lived runtime | One app feature, trusted or carefully gated scripts |
-| Multiple runtimes | Hard isolation between features/tenants |
-| [`JsEnginePool`](api/engine-pool.md) | Bounded concurrency; default warm reuse (`resetMode: none`); multi-tenant prefer **`soft`** (not `hard` as RSS fix) |
+| Multiple runtimes / `JsIsolateRuntime` | Hard isolation or off-UI execution between features/tenants |
+| [`JsRuntimePool`](api/engine-pool.md) | Bounded concurrency; default warm reuse (`resetMode: JsResetMode.none`); multi-tenant prefer **`JsResetMode.soft`** (not `hard` as RSS fix) |
 
 Ship multi-tenant / high-churn code with the [Production checklist](guides/production-checklist.md).
 
-## Compatibility knobs
+## Compatibility layer (1.6.x / `flutter_js`)
 
-`getJavascriptRuntime(forceJavascriptCoreOnAndroid: …, xhr: …)` accepts flutter_js-style arguments but:
-
-- Always uses QuickJS  
-- Installs `fetch` only when you pass `JsFetchOptions` ([Web APIs](api/web-apis.md)); never XHR  
-
-See [Migration](guides/migration-from-flutter-js.md).
+The legacy `package:flutter_qjs_next/flutter_qjs.dart` barrel and `getJavascriptRuntime(...)` / `evaluate(...)` / `JsEvalResult` remain supported as `@Deprecated` shims throughout 1.7.x and will be removed in 2.0.0. See [Migration](guides/migration-from-flutter-js.md).
 
 ## Next
 

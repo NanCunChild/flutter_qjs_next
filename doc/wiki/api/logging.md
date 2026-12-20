@@ -1,24 +1,26 @@
 # Logging
 
-## `FlutterQjsLogger`
+## `JsLogger`
 
 ```dart
-enum FlutterQjsLogLevel { debug, info, warning, error }
+enum JsLogLevel { debug, info, warning, error }
 
-FlutterQjsLogger.enabled = true;
-FlutterQjsLogger.level = FlutterQjsLogLevel.debug;
+JsLogger.enabled = true;
+JsLogger.level = JsLogLevel.debug;
 
-FlutterQjsLogger.handler = (level, message, error) {
+JsLogger.handler = (level, message, error) {
   // custom sink
 };
 
-FlutterQjsLogger.info('hello');
-FlutterQjsLogger.error('failed', exception);
+JsLogger.info('hello');
+JsLogger.error('failed', exception);
 ```
 
 Default sink: `dart:developer` `log` with name `flutter_qjs_next`.
 
 Messages below `level` are dropped. Set `enabled = false` to silence all.
+
+> Legacy aliases `FlutterQjsLogger`, `FlutterQjsLogLevel`, and `FlutterQjsLogHandler` remain available as `@Deprecated` shims through 1.x.
 
 ## JS `console`
 
@@ -34,7 +36,7 @@ console.assert(condition, ...); console.dir(value); console.table(value);
 ```
 
 Values are formatted in JS (BigInt, `Map` / `Set`, TypedArrays, cycles, getters
-and `Error` stacks) and handed to the logger directly:
+and `Error` stacks) and handed to `JsLogger` directly:
 
 | Method | Level |
 |--------|-------|

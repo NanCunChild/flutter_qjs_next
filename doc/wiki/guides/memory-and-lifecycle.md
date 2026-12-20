@@ -5,8 +5,8 @@
 Default: **`kDefaultJsMemoryLimit` = 64 MiB** per QuickJS engine.
 
 ```dart
-getJavascriptRuntime(memoryLimit: 32 * 1024 * 1024);
-getJavascriptRuntime(memoryLimit: 0); // unlimited — avoid for multi-engine / untrusted
+createJsRuntime(memoryLimit: 32 * 1024 * 1024);
+createJsRuntime(memoryLimit: 0); // unlimited — avoid for multi-engine / untrusted
 ```
 
 `memoryLimit` applies to the QuickJS heap of one runtime. `0` means unlimited;
@@ -18,11 +18,11 @@ and Dart-side result allocations are not fully accounted for.
 
 `getMemoryUsage()` returns a full 26-field QuickJS heap breakdown (`JsMemoryUsage`) when the engine is live; `null` if disposed / not ready.
 
-For real-time per-container memory **and CPU** monitoring, use **`getResourceUsage()`** (on `QuickJsRuntime2` / `JavascriptRuntime`) or **`readResourceUsage()`** (on `IsolateQjs` / `JsInterruptHandle`):
+For real-time per-container memory **and CPU** monitoring, use **`getResourceUsage()`** (unified on `QuickJsRuntime`, `JsRuntime`, `JsIsolateRuntime`, and `JsInterruptHandle`):
 
 ```dart
-// On an IsolateQjs worker (synchronous, O(1), non-blocking even during a tight JS loop):
-final usage = qjs.readResourceUsage();
+// On a JsIsolateRuntime worker (synchronous, O(1), non-blocking even during a tight JS loop):
+final usage = qjs.getResourceUsage();
 if (usage != null) {
   print('QJS heap: ${usage.mallocBytes} / ${usage.mallocLimit} B '
       '(peak ${usage.peakMallocBytes} B), '
@@ -32,15 +32,15 @@ if (usage != null) {
       'executing: ${usage.isExecuting}');
 }
 
-// Same-isolate QuickJsRuntime2:
+// Same-isolate QuickJsRuntime:
 final rtUsage = js.getResourceUsage();
 ```
 
 | API | Scope | Blocks on JS loop / `await`? | What it reports |
 |-----|-------|------------------------------|-----------------|
-| `IsolateQjs.readResourceUsage()` / `JsInterruptHandle.readResourceUsage()` / `QuickJsRuntime2.getResourceUsage()` | Single container | **No** (O(1) native atomic read; live mid-loop) | QuickJS live/peak/limit bytes, allocation count, owned native ArrayBuffer/TypedArray live/peak bytes, worker OS thread CPU time (`CLOCK_THREAD_CPUTIME_ID` / `GetThreadTimes`), active JS wall time, `isExecuting`, `evalCount`, `interruptPollCount` |
-| `IsolateQjs.memoryUsage()` / `QuickJsRuntime2.getMemoryUsage()` | Single container | Out-of-band during idle `await`; waits if worker is in a tight sync loop | Full 26-field QuickJS `JS_ComputeMemoryUsage` breakdown (atoms, strings, objects, properties, shapes, JS/C functions, bytecode/pc2line, arrays, binary objects) |
-| `readNativeHeapUsage()` / `trimNativeHeap()` | Whole process | No | Process-wide C allocator arena / in-use / free / mmapped bytes (glibc ≥ 2.33) |
+| `JsIsolateRuntime.getResourceUsage()` / `JsInterruptHandle.getResourceUsage()` / `QuickJsRuntime.getResourceUsage()` | Single container | **No** (O(1) native atomic read; live mid-loop) | QuickJS live/peak/limit bytes, allocation count, owned native ArrayBuffer/TypedArray live/peak bytes, worker OS thread CPU time (`CLOCK_THREAD_CPUTIME_ID` / `GetThreadTimes`), active JS wall time, `isExecuting`, `evalCount`, `interruptPollCount` |
+| `JsIsolateRuntime.getMemoryUsage()` / `QuickJsRuntime.getMemoryUsage()` | Single container | Out-of-band during idle `await`; waits if worker is in a tight sync loop | Full 26-field QuickJS `JS_ComputeMemoryUsage` breakdown (atoms, strings, objects, properties, shapes, JS/C functions, bytecode/pc2line, arrays, binary objects) |
+| `readNativeHeapUsage()` / `trimNativeHeap()` (`diagnostics.dart`) | Whole process | No | Process-wide C allocator arena / in-use / free / mmapped bytes (glibc ≥ 2.33) |
 
 ```dart
 js.runGC(); // force QuickJS GC
@@ -55,10 +55,12 @@ Soak evidence (RSS climb vs flat QJS / balanced bridge): see
 ### Native (C) heap
 
 `getMemoryUsage()` covers one engine's QuickJS heap. For the whole process's C
-allocator — every engine, the bridge buffers, the allocator's free lists — use
-`readNativeHeapUsage()`:
+allocator — every engine, the bridge buffers, the allocator's free lists — import
+`package:flutter_qjs_next/diagnostics.dart` and use `readNativeHeapUsage()`:
 
 ```dart
+import 'package:flutter_qjs_next/diagnostics.dart';
+
 final heap = readNativeHeapUsage();
 if (heap.isSupported) {
   print('arena ${heap.arenaBytes >> 20} MiB, in use ${heap.inUseBytes >> 20} MiB, '
@@ -85,52 +87,52 @@ if (trimNativeHeap()) {
 ## Runtime lifecycle
 
 ```text
-create → evaluate… → (optional close / reinitialize) → dispose
+create → eval… → (optional close / softReset / hardReset) → dispose
 ```
 
 | Call | Effect |
 |------|--------|
-| `close()` | Free native rt/ctx; caches released; may recreate on next evaluate |
-| `softReset()` | Clear globals / channels / timers; keep native heap + engine id |
-| `reinitialize()` | close + clear maps + new id + init (pool `hard` reset) |
+| `close()` | Free native rt/ctx; caches released; may recreate on next eval |
+| `softReset()` | Replace `JSContext`; clear globals / channels / timers; keep native heap + `engineInstanceId` |
+| `hardReset()` | `close()` + clear maps + new `engineInstanceId` + `init()` (pool `JsResetMode.hard`) |
 | `dispose()` | Final: no reopen; port closed; channels removed |
 
-### `IsolateQjs` lifecycle
+### `JsIsolateRuntime` lifecycle
 
-`IsolateQjs` creates one worker isolate per lifecycle. `close()` is graceful and
-idempotent (a later `evaluate()` recreates the worker); `terminate()` cancels
+`JsIsolateRuntime` creates one worker isolate per lifecycle. `close()` (and `dispose()`) is graceful and
+idempotent (a later `eval()` recreates the worker); `terminate()` cancels
 the shared native handle, rejects pending host calls, waits up to `grace`, and
 falls back to `Isolate.kill(priority: Isolate.immediate)`. Host-function
-handlers are scoped to the worker session and released on close/terminate even
-if the worker never sends its final `#free` messages.
+handlers (and bridged `allowUrl` callbacks) are scoped to the worker session and
+released on close/terminate even if the worker never sends its final `#free` messages.
 
-- `await qjs.memoryUsage()` returns the worker's QuickJS `JsMemoryUsage` (null
-  when no worker is running); `getMemoryUsage()` on `QuickJsRuntime2` is the
+- `await qjs.getMemoryUsage()` returns the worker's QuickJS `JsMemoryUsage` (null
+  when no worker is running); `getMemoryUsage()` on `QuickJsRuntime` is the
   synchronous equivalent on the same isolate.
 - `pendingHostCallCount` reports host-function calls currently awaited by the
   bridge; `lastInterruptReason` reports the last `JsInterruptReason`.
-- `readNativeHeapUsage()` / `trimNativeHeap()` are **process-wide**. They are
-  not per-isolate metrics; use them alongside `memoryUsage()` when diagnosing
+- `readNativeHeapUsage()` / `trimNativeHeap()` (`diagnostics.dart`) are **process-wide**. They are
+  not per-isolate metrics; use them alongside `getMemoryUsage()` when diagnosing
   repeated create/destroy cycles.
 
 ## Common leak / RSS patterns
 
 1. Never calling **`dispose()`** on owned runtimes  
-2. Creating engines in a loop without a pool cap (`getJavascriptRuntime` per request)  
-3. Holding **`JSInvokable`** without **`free()`**  
-4. Registering many unique channel names without dispose/reinitialize  
-5. `resetMode: none` (the default) with dirty globals between tenants  
-6. Using **`hard` / `resetOnRelease: true` hoping to “free memory”** under multi-tenant load — it does not lower process RSS and costs throughput; prefer **`soft`** first  
+2. Creating engines in a loop without a pool cap (`createJsRuntime` per request)  
+3. Holding **`JsInvokable`** without **`dispose()`**  
+4. Registering many unique channel names without dispose/reset  
+5. `resetMode: JsResetMode.none` (the default) with dirty globals between tenants  
+6. Using **`JsResetMode.hard` hoping to “free memory”** under multi-tenant load — it does not lower process RSS and costs throughput; prefer **`JsResetMode.soft`** first  
 7. Watching only QJS `getMemoryUsage()` while **process RSS** climbs (Dart + Flutter + FFI + OS heaps are outside `memoryLimit`)
-8. Staying on a version before **1.5.0** with long-lived engines that call into JS: every `JSInvokable.invoke` / `evaluateJson` queued a message on the engine's event-loop port, at least 32 B per call that was never released (more while a synchronous loop keeps the isolate busy)
+8. Staying on a version before **1.5.0** with long-lived engines that call into JS: every `JsInvokable.invoke` / `evalJson` queued a message on the engine's event-loop port, at least 32 B per call that was never released (more while a synchronous loop keeps the isolate busy)
 
 ## Pool
 
 - `maxSize` caps concurrent engines.  
 - Each engine has its own heap limit; the pool's aggregate QuickJS usage can be
   roughly `maxSize * memoryLimit`, before Dart and native overhead.
-- Default **`resetMode: none`** reuses warm engines (better process RSS under
-  churn). For tenants use **`soft`** first; **`hard`** / `resetOnRelease: true`
+- Default **`resetMode: JsResetMode.none`** reuses warm engines (better process RSS under
+  churn). For tenants use **`JsResetMode.soft`** first; **`JsResetMode.hard`**
   only when you need a full native rebuild.
 - Integration checklist: [Production integration checklist](production-checklist.md).
 

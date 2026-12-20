@@ -1,6 +1,6 @@
 # Getting Started
 
-Integrate **flutter_qjs_next** into a Flutter app, run a one-liner evaluate, then verify with a minimal widget test.
+Integrate **flutter_qjs_next** into a Flutter app, run a one-liner eval, then verify with a minimal test.
 
 **Requirements**
 
@@ -47,36 +47,47 @@ flutter pub get
 ## 2. Import
 
 ```dart
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 ```
 
-That export gives you:
+That main entrypoint gives you the complete, FFI-free public API:
 
-- `getJavascriptRuntime`
-- `JavascriptRuntime` / `QuickJsRuntime2`
-- `JsEvalResult`, `JsEnginePool`, `FlutterQjsLogger`
-- Promise helpers (`handlePromise`, …)
-- `JsWebApis` / `JsWebModule` / `JsFetchOptions` (Web APIs, see [Choosing Web APIs](recipes/choosing-web-apis.md))
-- `JsModuleBundle`, `IsolateQjs`
+- `createJsRuntime` / `JsRuntime` / `QuickJsRuntime` / `JsIsolateRuntime`
+- `JsEvalMode`, `JsInvokable`, `JsError`, `JsErrorCode`, `JsInterruptHandle`, `JsInterruptReason`
+- `JsRuntimePool`, `JsRuntimePoolConfig`, `JsResetMode`
+- `JsLogger`, `JsLogLevel`, `JsLogHandler`
+- `JsWebApis` / `JsWebModule` / `JsFetchOptions` / `JsFetchRequest` / `JsFetchResponse` / `JsFetchHandler` (see [Choosing Web APIs](recipes/choosing-web-apis.md))
+- `JsModuleBundle`, `JsMemoryUsage`, `JsResourceUsage`
+
+For low-level telemetry, native heap tools, zero-copy transfer buffers, or runtime debug probes, add:
+
+```dart
+import 'package:flutter_qjs_next/diagnostics.dart';
+```
+
+> Upgrading from `1.6.x`? `package:flutter_qjs_next/flutter_qjs.dart` still works as a deprecated compatibility shim through 1.x; run `dart fix --apply` and see [Migration](guides/migration-from-flutter-js.md#migrating-from-16x-to-170).
 
 ---
 
-## 3. Minimal integration (sync evaluate)
+## 3. Minimal integration (sync eval)
 
 ```dart
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 
 void runOnce() {
-  final js = getJavascriptRuntime(
-    timeout: 5000, // ms; recommended for untrusted scripts; null/0 = off
+  final js = createJsRuntime(
+    callTimeout: const Duration(seconds: 5), // recommended for untrusted scripts; null/Duration.zero = off
     // per-runtime QuickJS heap limit; null/negative -> 64 MiB, 0 -> unlimited
   );
 
-  final r = js.evaluate('Math.trunc(Math.random() * 100).toString()');
-  print(r.stringResult); // e.g. "42"
-  print(r.isError);      // false on success
-
-  js.dispose(); // always dispose — frees native heap + channel maps
+  try {
+    final value = js.eval('Math.trunc(Math.random() * 100)');
+    print(value); // e.g. 42
+  } on JsError catch (e) {
+    print('JS error: ${e.message}');
+  } finally {
+    js.dispose(); // always dispose — frees native heap + channel maps
+  }
 }
 ```
 
@@ -84,15 +95,15 @@ void runOnce() {
 
 | Parameter | Meaning | Default |
 |-----------|---------|---------|
-| `stackSize` | JS stack size (bytes) | 1 MiB |
-| `timeout` | Interrupt after this many **ms** of wall-clock JS work (`null`/`0` = off) | off |
+| `stackSize` | JS stack size (bytes) (`kDefaultJsStackSize`: 256 KiB on Windows, 1 MiB elsewhere) | platform default |
+| `callTimeout` | Interrupt after this `Duration` of wall-clock JS work (`null` / `<= Duration.zero` = off) | off |
 | `memoryLimit` | Per-runtime QuickJS heap limit; `0` = unlimited; null/negative use default | **64 MiB** |
 
-Each call to `getJavascriptRuntime()` creates a **separate** QuickJS engine (own heap, channels, `ReceivePort`). Prefer one long-lived runtime or a [pool](api/engine-pool.md) over create-per-call.
+Each call to `createJsRuntime()` creates a **separate** QuickJS engine (own heap, channels, `ReceivePort`). Prefer one long-lived runtime or a [pool](api/engine-pool.md) over create-per-call.
 
 The heap limit is not a cap on the Flutter process or its RSS. Dart, Flutter,
 plugin/native allocations and all runtime overhead remain outside it. For
-untrusted inputs, also use a positive timeout, validate bridge payload sizes,
+untrusted inputs, also use a positive `callTimeout`, validate bridge payload sizes,
 and limit the number of live engines.
 
 ---
@@ -101,12 +112,12 @@ and limit the number of live engines.
 
 ```dart
 class _HomeState extends State<Home> {
-  late final JavascriptRuntime _js;
+  late final JsRuntime _js;
 
   @override
   void initState() {
     super.initState();
-    _js = getJavascriptRuntime(timeout: 5000);
+    _js = createJsRuntime(callTimeout: const Duration(seconds: 5));
   }
 
   @override
@@ -116,8 +127,8 @@ class _HomeState extends State<Home> {
   }
 
   void _onPressed() {
-    final r = _js.evaluate('1 + 1');
-    setState(() { /* use r.stringResult / r.rawResult */ });
+    final value = _js.eval('1 + 1');
+    setState(() { /* use value */ });
   }
 
   // ...
@@ -222,7 +233,7 @@ flutter test test/typed_array_test.dart
 You should see tests pass for `Uint8Array` → `Uint8List` and related paths. That confirms:
 
 - native library loads  
-- evaluate works  
+- `eval` works  
 - marshalling works  
 
 Other useful tests:
@@ -255,17 +266,14 @@ Create `test/qjs_smoke_test.dart`:
 
 ```dart
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 
 void main() {
-  test('evaluate 1+1', () {
-    final js = getJavascriptRuntime(timeout: 3000);
+  test('eval 1+1', () {
+    final js = createJsRuntime(callTimeout: const Duration(seconds: 3));
     addTearDown(js.dispose);
 
-    final r = js.evaluate('1 + 1');
-    expect(r.isError, isFalse);
-    expect(r.rawResult, 2);
-    expect(r.stringResult, '2');
+    expect(js.eval('1 + 1'), 2);
   });
 }
 ```
@@ -286,7 +294,7 @@ Use a **Flutter** project (not a pure Dart package without the Flutter plugin to
 |------|-----|
 | Understand engine / jobs / isolation | [Concepts](concepts.md) |
 | Channel `sendMessage` / Dart handlers | [Bridge](api/bridge.md) |
-| Promises, `setTimeout`, `handlePromise` | [Promises & event loop](api/promises-and-event-loop.md) |
+| Promises, `setTimeout`, `awaitPromise` | [Promises & event loop](api/promises-and-event-loop.md) |
 | Untrusted scripts | [Security](guides/security.md) |
 | Multi-tenant / high-churn production posture | [Production checklist](guides/production-checklist.md) · [Multi-tenant pool](recipes/multi-tenant-pool.md) |
 | Copy-paste snippets | [Recipes](recipes/hello-evaluate.md) |
