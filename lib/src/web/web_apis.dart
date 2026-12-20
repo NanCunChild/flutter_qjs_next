@@ -244,3 +244,36 @@ class JsWebApis {
   bool installs(JsWebModule module) =>
       resolvedModules.any((m) => m.name == module.name);
 }
+
+/// Package-internal compile-time module table used by `JsIsolateRuntime` so
+/// worker isolates resolve Web API modules locally without copying JS sources
+/// across `Isolate.spawn`.
+const Map<String, JsWebModule> _webModulesByName = <String, JsWebModule>{
+  'core': JsWebModule.core,
+  'events': JsWebModule.events,
+  'encoding': JsWebModule.encoding,
+  'url': JsWebModule.url,
+  'crypto': JsWebModule.crypto,
+  'navigator': JsWebModule.navigator,
+  'streams': JsWebModule.streams,
+  'blob': JsWebModule.blob,
+  'http': JsWebModule.http,
+  'fetch': JsWebModule.fetch,
+};
+
+/// Package-internal lookup by stable [JsWebModule.name].
+JsWebModule? lookupWebModuleByName(String name) => _webModulesByName[name];
+
+/// Package-internal [JsFetchOptions] builder for worker isolates supporting an
+/// asynchronous host-bridged URL allow-list check.
+JsFetchOptions createIsolateFetchOptions({
+  Future<bool> Function(Uri url)? allowUrlAsync,
+  int maxResponseBytes = kDefaultJsMemoryLimit,
+  int maxRedirects = 20,
+  Duration? connectionTimeout,
+}) => JsFetchOptions._isolate(
+  allowUrlAsync: allowUrlAsync,
+  maxResponseBytes: maxResponseBytes,
+  maxRedirects: maxRedirects,
+  connectionTimeout: connectionTimeout,
+);

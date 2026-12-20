@@ -160,6 +160,48 @@ void _runJsIsolate(Map spawnMessage) async {
   );
   final bundleBytes = spawnMessage[#bundle] as Uint8List?;
   final hasRemoteHandler = spawnMessage[#hasModuleHandler] == true;
+  JsWebApis workerWebApis = const JsWebApis();
+  final rawWebModuleNames = (spawnMessage[#webApiModules] as List?)
+      ?.cast<String>();
+  if (rawWebModuleNames != null) {
+    final modules = <JsWebModule>{
+      for (final name in rawWebModuleNames)
+        if (lookupWebModuleByName(name) case final mod?
+            when mod.name != JsWebModule.fetch.name)
+          mod,
+    };
+    JsFetchOptions? fetchOptions;
+    if (spawnMessage[#webApiFetch] == true) {
+      final rawAllow = spawnMessage[#webApiFetchAllowUrl];
+      final allowFn = rawAllow == null
+          ? null
+          : _decodeData(rawAllow) as JsInvokable;
+      final timeoutUs = spawnMessage[#webApiFetchConnectionTimeoutUs] as int?;
+      fetchOptions = createIsolateFetchOptions(
+        allowUrlAsync: allowFn == null
+            ? null
+            : (Uri uri) async {
+                final res = await (allowFn.invoke([uri.toString()])
+                    as Future<dynamic>);
+                return res == true;
+              },
+        maxResponseBytes:
+            (spawnMessage[#webApiFetchMaxResponseBytes] as int?) ??
+            kDefaultJsMemoryLimit,
+        maxRedirects: (spawnMessage[#webApiFetchMaxRedirects] as int?) ?? 20,
+        connectionTimeout: timeoutUs == null
+            ? null
+            : Duration(microseconds: timeoutUs),
+      );
+    }
+    final userAgent =
+        (spawnMessage[#webApiUserAgent] as String?) ?? 'flutter_qjs_next';
+    workerWebApis = JsWebApis(
+      modules: modules,
+      fetch: fetchOptions,
+      userAgent: userAgent,
+    );
+  }
   final QuickJsRuntime qjs;
   final JsModuleBundle? bundle;
   try {
@@ -168,6 +210,7 @@ void _runJsIsolate(Map spawnMessage) async {
       callTimeout: durationFromTimeoutMs(spawnMessage[#timeout] as int?),
       memoryLimit: spawnMessage[#memoryLimit],
       interruptHandle: interruptHandle,
+      webApis: workerWebApis,
       hostPromiseRejectionHandler: (reason) {
         sendPort.send({
           #type: #hostPromiseRejection,
@@ -493,11 +536,20 @@ class JsIsolateRuntime {
   /// Handler for unhandled JS Promise rejections.
   final _JsHostPromiseRejectionHandler? hostPromiseRejectionHandler;
 
+  /// Web platform APIs installed into the worker runtime.
+  ///
+  /// Only module names and scalar network options cross `Isolate.spawn`;
+  /// module JS sources are resolved locally inside the worker. When
+  /// [JsFetchOptions.allowUrl] is set, each request and redirect hop invokes
+  /// the closure on this (spawning) isolate through the active host session.
+  final JsWebApis webApis;
+
   /// Host functions to expose on `globalThis`, wrapped as cross-isolate
   /// functions. Bound onto the worker's globalThis on the first evaluation
   /// (inject-once); invoking from JS routes back to this isolate, and a
   /// returned Future becomes a JS Promise.
   final Map<String, _IsolateFunction> _hostFunctions = {};
+  _IsolateFunction? _fetchAllowUrlFn;
   bool _hostFunctionsBound = false;
 
   /// QuickJS engine running on a background Dart [Isolate].
@@ -516,9 +568,25 @@ class JsIsolateRuntime {
     this.wallDeadline,
     this.executionBudget,
     this.hostPromiseRejectionHandler,
+    this.webApis = const JsWebApis(),
     Map<String, Function>? hostFunctions,
   }) : _timeoutMs = resolveCallTimeoutMs(callTimeout, timeout),
        callTimeout = callTimeout ?? durationFromTimeoutMs(timeout) {
+    final fetchOptions = webApis.fetch;
+    if (fetchOptions?.handler != null) {
+      throw ArgumentError(
+        'JsIsolateRuntime does not support a custom JsFetchOptions.handler '
+        'closure across isolates; use allowUrl policy with the built-in '
+        'worker HttpClient.',
+      );
+    }
+    if (webApis.modules.contains(JsWebModule.fetch) && fetchOptions == null) {
+      throw ArgumentError.value(
+        webApis,
+        'webApis',
+        'JsWebModule.fetch needs JsFetchOptions; pass JsWebApis(fetch: ...)',
+      );
+    }
     if (hostFunctions != null && hostFunctions.isNotEmpty) {
       setHostFunctions(hostFunctions);
     }
@@ -549,6 +617,10 @@ class JsIsolateRuntime {
 
   void _cleanupHostState() {
     _hostSession.close();
+    try {
+      _fetchAllowUrlFn?._destroy();
+    } catch (_) {}
+    _fetchAllowUrlFn = null;
     for (final handler in _hostFunctions.values) {
       try {
         handler._destroy();
@@ -787,6 +859,20 @@ class JsIsolateRuntime {
     completer.future.then<void>((_) {}, onError: (_) {});
     _sendPortCompleter = completer;
     _sendPort = completer.future;
+    final resolvedWebModules = webApis.resolvedModules
+        .map((m) => m.name)
+        .toList(growable: false);
+    final fetchOptions = webApis.fetch;
+    Map<dynamic, dynamic>? encodedAllowUrl;
+    if (fetchOptions?.allowUrl != null) {
+      final hostAllow = fetchOptions!.allowUrl!;
+      _fetchAllowUrlFn?._destroy();
+      _fetchAllowUrlFn = _IsolateFunction._withSession(
+        (String url) => hostAllow(Uri.parse(url)),
+        _hostSession,
+      );
+      encodedAllowUrl = _fetchAllowUrlFn!._encode();
+    }
     final isolateFuture = Isolate.spawn(
       _runJsIsolate,
       {
@@ -800,6 +886,16 @@ class JsIsolateRuntime {
         #interruptHandle: jsInterruptHandleAddress(handle),
         #wallDeadlineMs: wallDeadline?.inMilliseconds,
         #executionBudgetMs: executionBudget?.inMilliseconds,
+        #webApiModules: resolvedWebModules,
+        #webApiUserAgent: webApis.userAgent,
+        if (fetchOptions != null) ...{
+          #webApiFetch: true,
+          #webApiFetchMaxResponseBytes: fetchOptions.maxResponseBytes,
+          #webApiFetchMaxRedirects: fetchOptions.maxRedirects,
+          #webApiFetchConnectionTimeoutUs:
+              fetchOptions.connectionTimeout?.inMicroseconds,
+          if (encodedAllowUrl != null) #webApiFetchAllowUrl: encodedAllowUrl,
+        },
       },
       errorsAreFatal: true,
       onError: errorPort.sendPort,

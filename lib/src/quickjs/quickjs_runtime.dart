@@ -12,7 +12,13 @@ import '../eval_result.dart';
 import '../logger.dart';
 import '../module_bundle.dart';
 import '../runtime_base.dart';
-import '../web/web_apis.dart' show JsWebApis;
+import '../web/web_apis.dart'
+    show
+        JsFetchOptions,
+        JsWebApis,
+        JsWebModule,
+        createIsolateFetchOptions,
+        lookupWebModuleByName;
 import 'ffi.dart';
 
 export 'ffi.dart'
