@@ -13,6 +13,29 @@ int jsEvalModeToNativeFlag(JsEvalMode mode) => switch (mode) {
   JsEvalMode.module => 1,
 };
 
+/// Package-internal timeout resolution shared by `QuickJsRuntime`,
+/// `JsIsolateRuntime`, and `JsRuntimePoolConfig`.
+///
+/// Sub-millisecond positive durations round up to `1` ms; non-positive
+/// durations disable the timeout (`0`).
+int? resolveCallTimeoutMs(Duration? callTimeout, int? legacyTimeout) {
+  if (callTimeout != null && legacyTimeout != null) {
+    throw ArgumentError('Specify either callTimeout or timeout, not both.');
+  }
+  if (callTimeout != null) {
+    final us = callTimeout.inMicroseconds;
+    if (us <= 0) return 0;
+    return (us + 999) ~/ 1000;
+  }
+  return legacyTimeout;
+}
+
+/// Package-internal conversion from legacy millisecond timeout to [Duration].
+Duration? durationFromTimeoutMs(int? timeoutMs) {
+  if (timeoutMs == null || timeoutMs <= 0) return null;
+  return Duration(milliseconds: timeoutMs);
+}
+
 /// Legacy evaluation wrapper kept for 1.7.x backward compatibility.
 ///
 /// Prefer `eval()`, `evalBytecode()`, `evalJson()`, and `JsModuleBundle.eval()`,

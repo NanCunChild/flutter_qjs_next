@@ -51,7 +51,11 @@ JsRuntime getJavascriptRuntime({
 
   return QuickJsRuntime(
     stackSize: resolvedStack,
-    timeout: resolvedTimeout,
+    callTimeout: resolvedTimeout == null
+        ? null
+        : (resolvedTimeout <= 0
+              ? Duration.zero
+              : Duration(milliseconds: resolvedTimeout)),
     memoryLimit: resolvedMemory,
     webApis: webApis,
   );

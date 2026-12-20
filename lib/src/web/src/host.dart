@@ -108,9 +108,7 @@ class WebApiHost {
       module.name,
       module._source,
     );
-    final result = _runtime.evaluateBytecode(bytecode);
-    if (result.isError) throw result.rawResult as Object;
-    return result.rawResult as JsInvokable;
+    return _runtime.evalBytecode(bytecode) as JsInvokable;
   }
 
   /// Compile a module in a scratch engine so that the peak cost of parsing is

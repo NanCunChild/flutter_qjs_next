@@ -85,29 +85,29 @@ Pointer<JSValue> _jsGetPropertyValue(
 /// single memcpy, bypassing per-element marshaling. Returns null for typed data
 /// kinds without a matching JS TypedArray (falls back to the generic path).
 Pointer<JSValue>? _typedDataToJs(Pointer<JSContext> ctx, TypedData val) {
-  final int type;
+  final JsTypedArrayKind kind;
   if (val is Int8List) {
-    type = JSTypedArrayType.INT8;
+    kind = JsTypedArrayKind.int8;
   } else if (val is Uint8ClampedList) {
-    type = JSTypedArrayType.UINT8C;
+    kind = JsTypedArrayKind.uint8Clamped;
   } else if (val is Uint8List) {
-    type = JSTypedArrayType.UINT8;
+    kind = JsTypedArrayKind.uint8;
   } else if (val is Int16List) {
-    type = JSTypedArrayType.INT16;
+    kind = JsTypedArrayKind.int16;
   } else if (val is Uint16List) {
-    type = JSTypedArrayType.UINT16;
+    kind = JsTypedArrayKind.uint16;
   } else if (val is Int32List) {
-    type = JSTypedArrayType.INT32;
+    kind = JsTypedArrayKind.int32;
   } else if (val is Uint32List) {
-    type = JSTypedArrayType.UINT32;
+    kind = JsTypedArrayKind.uint32;
   } else if (val is Int64List) {
-    type = JSTypedArrayType.BIG_INT64;
+    kind = JsTypedArrayKind.bigInt64;
   } else if (val is Uint64List) {
-    type = JSTypedArrayType.BIG_UINT64;
+    kind = JsTypedArrayKind.bigUint64;
   } else if (val is Float32List) {
-    type = JSTypedArrayType.FLOAT32;
+    kind = JsTypedArrayKind.float32;
   } else if (val is Float64List) {
-    type = JSTypedArrayType.FLOAT64;
+    kind = JsTypedArrayKind.float64;
   } else {
     return null;
   }
@@ -118,7 +118,12 @@ Pointer<JSValue>? _typedDataToJs(Pointer<JSContext> ctx, TypedData val) {
   final bytes = val.buffer.asUint8List(val.offsetInBytes, byteLength);
   jsBridgeStatsRecordCopy(byteLength);
   ptr.asTypedList(byteLength).setAll(0, bytes);
-  return jsNewTypedArrayOwned(ctx, ptr, byteLength, type);
+  return jsNewTypedArrayOwned(
+    ctx,
+    ptr,
+    byteLength,
+    jsTypedArrayKindNativeValue(kind),
+  );
 }
 
 /// Fast path: convert a JS TypedArray to the matching Dart typed list via a
@@ -142,31 +147,32 @@ TypedData? _jsTypedArrayToDart(Pointer<JSContext> ctx, Pointer<JSValue> val) {
   jsBridgeStatsRecordCopy(byteLength);
   final copy = Uint8List.fromList(bytes);
   final bd = copy.buffer;
-  switch (type) {
-    case JSTypedArrayType.INT8:
+  switch (jsTypedArrayKindFromNative(type)) {
+    case JsTypedArrayKind.int8:
       return bd.asInt8List();
-    case JSTypedArrayType.UINT8:
+    case JsTypedArrayKind.uint8:
       return copy;
-    case JSTypedArrayType.UINT8C:
+    case JsTypedArrayKind.uint8Clamped:
       // Reuse the copied buffer; fromList would copy it a second time.
       return bd.asUint8ClampedList();
-    case JSTypedArrayType.INT16:
+    case JsTypedArrayKind.int16:
       return bd.asInt16List();
-    case JSTypedArrayType.UINT16:
+    case JsTypedArrayKind.uint16:
       return bd.asUint16List();
-    case JSTypedArrayType.INT32:
+    case JsTypedArrayKind.int32:
       return bd.asInt32List();
-    case JSTypedArrayType.UINT32:
+    case JsTypedArrayKind.uint32:
       return bd.asUint32List();
-    case JSTypedArrayType.BIG_INT64:
+    case JsTypedArrayKind.bigInt64:
       return bd.asInt64List();
-    case JSTypedArrayType.BIG_UINT64:
+    case JsTypedArrayKind.bigUint64:
       return bd.asUint64List();
-    case JSTypedArrayType.FLOAT32:
+    case JsTypedArrayKind.float32:
       return bd.asFloat32List();
-    case JSTypedArrayType.FLOAT64:
+    case JsTypedArrayKind.float64:
       return bd.asFloat64List();
-    default:
+    case JsTypedArrayKind.float16:
+    case null:
       return copy;
   }
 }
@@ -260,7 +266,7 @@ Pointer<JSValue> _dartToJs(
       return jsNewBigInt64(ctx, val.toInt());
     }
     final code = 'BigInt("${val.toString()}")';
-    final jsVal = jsEval(ctx, code, '<bigint>', JSEvalFlag.GLOBAL);
+    final jsVal = jsEval(ctx, code, '<bigint>', kJsEvalFlagGlobal);
     if (jsIsException(jsVal) != 0) {
       jsFreeValue(ctx, jsVal);
       throw JsError('Failed to create BigInt from Dart value');
@@ -275,7 +281,7 @@ Pointer<JSValue> _dartToJs(
       ctx,
       val.takeOwnership(),
       val.byteLength,
-      val.type,
+      jsTypedArrayTransferNativeType(val),
     );
   }
   if (val is TypedData) {

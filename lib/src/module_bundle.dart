@@ -146,9 +146,19 @@ class JsModuleBundle {
     runtime.registerModuleBytecode(entryBytecode, resolve: resolveEntry);
   }
 
+  /// [install] the bundle and evaluate its entry module directly, returning
+  /// the entry evaluation result (typically a `Future` representing the ES
+  /// module evaluation Promise) and throwing [JsError] on failure.
+  dynamic eval(JsRuntime runtime) {
+    install(runtime);
+    return runtime.evalBytecode(modules[entry]!);
+  }
+
   /// [install] the bundle and evaluate its entry module.
+  @Deprecated('Use eval() instead. Will be removed in 2.0.0.')
   _LegacyEvalResult evaluate(JsRuntime runtime) {
     install(runtime);
+    // ignore: deprecated_member_use_from_same_package
     return runtime.evaluateBytecode(modules[entry]!);
   }
 

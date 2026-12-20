@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 
+import 'eval_result.dart' show durationFromTimeoutMs, resolveCallTimeoutMs;
 import 'quickjs/quickjs_runtime.dart';
 import 'runtime_base.dart';
 import 'web/web_apis.dart' show JsWebApis;
@@ -22,14 +23,15 @@ enum JsResetMode {
   /// [JsRuntime.softReset]: clear globals/channels/timers, keep native heap.
   soft,
 
-  /// Full native rebuild between tenants.
+  /// [JsRuntime.hardReset]: full native rebuild between tenants.
   hard,
 }
 
 /// Configuration for engines created by [JsRuntimePool].
 class JsRuntimePoolConfig {
   final int? stackSize;
-  final int? timeout;
+  final Duration? _callTimeout;
+  final int? _legacyTimeout;
   final int? memoryLimit;
 
   /// Web platform APIs installed into pooled engines.
@@ -38,18 +40,38 @@ class JsRuntimePoolConfig {
   /// Isolation strategy between leases. Default [JsResetMode.none].
   final JsResetMode resetMode;
 
+  /// Per-call wall-clock timeout applied to pooled engines (`null` or
+  /// non-positive = off).
+  Duration? get callTimeout =>
+      _callTimeout ?? durationFromTimeoutMs(_legacyTimeout);
+
+  /// Legacy millisecond timeout getter. Prefer [callTimeout].
+  @Deprecated('Use callTimeout instead. Will be removed in 2.0.0.')
+  int? get timeout =>
+      _legacyTimeout ?? resolveCallTimeoutMs(_callTimeout, null);
+
   /// When true, equivalent to [JsResetMode.hard] if [resetMode] is omitted
   /// (see constructor). Prefer setting [resetMode] explicitly.
+  @Deprecated('Use resetMode == JsResetMode.hard instead. Will be removed in 2.0.0.')
   bool get resetOnRelease => resetMode == JsResetMode.hard;
 
   const JsRuntimePoolConfig({
     this.stackSize,
-    this.timeout,
+    Duration? callTimeout,
+    @Deprecated('Use callTimeout instead. Will be removed in 2.0.0.')
+    int? timeout,
     this.memoryLimit = kDefaultJsMemoryLimit,
     this.webApis = const JsWebApis(),
     JsResetMode resetMode = JsResetMode.none,
+    @Deprecated('Use resetMode: JsResetMode.hard instead. Will be removed in 2.0.0.')
     bool resetOnRelease = false,
-  }) : resetMode = resetOnRelease && resetMode == JsResetMode.none
+  }) : assert(
+         callTimeout == null || timeout == null,
+         'Specify either callTimeout or timeout, not both.',
+       ),
+       _callTimeout = callTimeout,
+       _legacyTimeout = timeout,
+       resetMode = resetOnRelease && resetMode == JsResetMode.none
            ? JsResetMode.hard
            : resetMode;
 }
@@ -94,9 +116,14 @@ class JsRuntimePool {
 
   JsRuntime _create() {
     if (_factory != null) return _factory();
+    final resolvedTimeoutMs = resolveCallTimeoutMs(
+      config._callTimeout,
+      config._legacyTimeout,
+    );
     return QuickJsRuntime(
       stackSize: config.stackSize,
-      timeout: config.timeout,
+      callTimeout:
+          config._callTimeout ?? durationFromTimeoutMs(resolvedTimeoutMs),
       memoryLimit: config.memoryLimit,
       webApis: config.webApis,
     );
@@ -148,7 +175,7 @@ class JsRuntimePool {
       case JsResetMode.hard:
         _resetCount++;
         try {
-          engine.reinitialize();
+          engine.hardReset();
         } catch (_) {
           _destroy(engine);
         }

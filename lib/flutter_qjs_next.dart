@@ -32,6 +32,7 @@ export 'src/web/web_apis.dart'
 JsRuntime createJsRuntime({
   String Function(String name)? moduleHandler,
   int? stackSize,
+  Duration? callTimeout,
   JsInterruptHandle? interruptHandle,
   int? memoryLimit = kDefaultJsMemoryLimit,
   void Function(dynamic reason)? hostPromiseRejectionHandler,
@@ -41,6 +42,7 @@ JsRuntime createJsRuntime({
   return QuickJsRuntime(
     moduleHandler: moduleHandler,
     stackSize: stackSize,
+    callTimeout: callTimeout,
     interruptHandle: interruptHandle,
     memoryLimit: memoryLimit,
     hostPromiseRejectionHandler: hostPromiseRejectionHandler,

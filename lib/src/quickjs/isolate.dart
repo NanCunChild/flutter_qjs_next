@@ -149,7 +149,7 @@ void _runJsIsolate(Map spawnMessage) async {
   final interruptAddress = spawnMessage[#interruptHandle] as int? ?? 0;
   final interruptHandle = interruptAddress == 0
       ? null
-      : JsInterruptHandle.fromAddress(interruptAddress);
+      : jsInterruptHandleFromAddress(interruptAddress);
   final wallDeadlineMs = spawnMessage[#wallDeadlineMs] as int?;
   final executionBudgetMs = spawnMessage[#executionBudgetMs] as int?;
   // Sources the worker can resolve on its own. Anything found here costs no
@@ -165,7 +165,7 @@ void _runJsIsolate(Map spawnMessage) async {
   try {
     qjs = QuickJsRuntime(
       stackSize: spawnMessage[#stackSize],
-      timeout: spawnMessage[#timeout],
+      callTimeout: durationFromTimeoutMs(spawnMessage[#timeout] as int?),
       memoryLimit: spawnMessage[#memoryLimit],
       interruptHandle: interruptHandle,
       hostPromiseRejectionHandler: (reason) {
@@ -313,7 +313,7 @@ void _runJsIsolate(Map spawnMessage) async {
       final encodedFns = msg[#functions];
       if (encodedFns != null) {
         final fns = _decodeData(encodedFns) as Map;
-        final setter = qjs.evaluate('(k,v)=>{globalThis[k]=v;}').rawResult;
+        final setter = qjs.eval('(k,v)=>{globalThis[k]=v;}');
         try {
           fns.forEach((k, v) => (setter as JsInvokable).invoke([k, v]));
         } finally {
@@ -327,13 +327,12 @@ void _runJsIsolate(Map spawnMessage) async {
           if (perRunSources is Map) {
             localSources.addAll(perRunSources.cast<String, String>());
           }
-          final r = qjs.evaluate(
-            msg[#command],
-            name: msg[#name],
-            evalFlags: msg[#flag],
+          final raw = qjs._evalRaw(
+            msg[#command] as String,
+            sourceUrl: msg[#name] as String?,
+            rawEvalFlags: (msg[#flag] as int?) ?? kJsEvalFlagGlobal,
           );
-          if (r.isError) throw _normalizeIsolateError(r.rawResult);
-          data = await awaitResult(r.rawResult);
+          data = await awaitResult(raw);
           break;
         case #evaluateBundleEntry:
           armInterrupts();
@@ -344,14 +343,13 @@ void _runJsIsolate(Map spawnMessage) async {
           if (bundle == null) {
             throw JsError('JsIsolateRuntime has no module bundle');
           }
-          final r = qjs.evaluateBytecode(bundle.modules[bundle.entry]!);
-          if (r.isError) throw _normalizeIsolateError(r.rawResult);
-          data = await awaitResult(r.rawResult);
+          final raw = qjs.evalBytecode(bundle.modules[bundle.entry]!);
+          data = await awaitResult(raw);
           break;
         case #close:
           closed = true;
           data = false;
-          qjs.port.close();
+          qjs._port.close();
           qjs.close();
           port.close();
           data = true;
@@ -446,11 +444,17 @@ class JsIsolateRuntime {
   /// Max stack size for quickjs.
   final int? stackSize;
 
-  /// Interrupt after this many milliseconds of wall-clock JS work in an
-  /// outermost engine call (`null`/`0` = off). This is a per-call timeout; it
-  /// is not cumulative across async chunks. Prefer [executionBudget] for a
-  /// budget across awaits and [wallDeadline] for a whole run deadline.
-  final int? timeout;
+  final int? _timeoutMs;
+
+  /// Per-call wall-clock timeout in an outermost engine call (`null` or
+  /// non-positive = off). Sub-millisecond positive values round up to 1 ms.
+  /// This is not cumulative across async chunks; prefer [executionBudget] for
+  /// a budget across awaits and [wallDeadline] for a whole run deadline.
+  final Duration? callTimeout;
+
+  /// Legacy millisecond per-call timeout getter. Prefer [callTimeout].
+  @Deprecated('Use callTimeout instead. Will be removed in 2.0.0.')
+  int? get timeout => _timeoutMs;
 
   /// Max memory for quickjs.
   final int? memoryLimit;
@@ -498,19 +502,27 @@ class JsIsolateRuntime {
 
   /// QuickJS engine running on a background Dart [Isolate].
   ///
-  /// Register host callbacks with [setHostFunctions] before evaluating;
-  /// those callbacks execute on the spawning isolate.
+  /// Register host callbacks via [hostFunctions] or [setHostFunctions] before
+  /// calling [eval]; those callbacks execute on the spawning isolate.
   JsIsolateRuntime({
     this.moduleHandler,
     this.bundle,
     this.moduleSources,
     this.stackSize,
-    this.timeout,
+    Duration? callTimeout,
+    @Deprecated('Use callTimeout instead. Will be removed in 2.0.0.')
+    int? timeout,
     this.memoryLimit,
     this.wallDeadline,
     this.executionBudget,
     this.hostPromiseRejectionHandler,
-  });
+    Map<String, Function>? hostFunctions,
+  }) : _timeoutMs = resolveCallTimeoutMs(callTimeout, timeout),
+       callTimeout = callTimeout ?? durationFromTimeoutMs(timeout) {
+    if (hostFunctions != null && hostFunctions.isNotEmpty) {
+      setHostFunctions(hostFunctions);
+    }
+  }
 
   /// Register host functions callable from JS as `globalThis[name](...)`.
   ///
@@ -780,12 +792,12 @@ class JsIsolateRuntime {
       {
         #port: port.sendPort,
         #stackSize: stackSize,
-        #timeout: timeout,
+        #timeout: _timeoutMs,
         #memoryLimit: memoryLimit,
         #bundle: bundle?.toBytes(),
         #moduleSources: moduleSources,
         #hasModuleHandler: moduleHandler != null,
-        #interruptHandle: handle.address,
+        #interruptHandle: jsInterruptHandleAddress(handle),
         #wallDeadlineMs: wallDeadline?.inMilliseconds,
         #executionBudgetMs: executionBudget?.inMilliseconds,
       },
@@ -966,19 +978,23 @@ class JsIsolateRuntime {
   /// queueing a message on the worker, so it stays responsive even while JS is
   /// inside a tight synchronous loop or awaiting a Promise. Returns `null`
   /// when no worker has been started or after the handle has been freed.
-  JsResourceUsage? readResourceUsage() {
+  JsResourceUsage? getResourceUsage() {
     final handle = _interruptHandle;
     if (handle == null || handle.isDisposed) return null;
-    return handle.readResourceUsage();
+    return handle.getResourceUsage();
   }
+
+  /// Legacy alias for [getResourceUsage].
+  @Deprecated('Use getResourceUsage() instead. Will be removed in 2.0.0.')
+  JsResourceUsage? readResourceUsage() => getResourceUsage();
 
   /// Query the worker's detailed QuickJS heap usage (`JS_ComputeMemoryUsage`).
   ///
-  /// Handled out-of-band by the worker so it does not wait behind an `evaluate`
+  /// Handled out-of-band by the worker so it does not wait behind an [eval]
   /// suspended on an `await`. Note that if the worker thread is blocked inside
-  /// a tight synchronous JS loop, prefer the non-blocking [readResourceUsage].
+  /// a tight synchronous JS loop, prefer the non-blocking [getResourceUsage].
   /// Returns `null` when no engine is running (or after disposal/termination).
-  Future<JsMemoryUsage?> memoryUsage() async {
+  Future<JsMemoryUsage?> getMemoryUsage() async {
     final sendPortFuture = _sendPort;
     if (sendPortFuture == null || _terminated) return null;
     try {
@@ -991,6 +1007,10 @@ class JsIsolateRuntime {
       return null;
     }
   }
+
+  /// Legacy alias for [getMemoryUsage].
+  @Deprecated('Use getMemoryUsage() instead. Will be removed in 2.0.0.')
+  Future<JsMemoryUsage?> memoryUsage() => getMemoryUsage();
 
   /// Free Runtime and close isolate thread that can be recreated when evaluated again.
   Future<dynamic>? close() {
@@ -1046,6 +1066,13 @@ class JsIsolateRuntime {
     _terminatedFuture = future;
     return future;
   }
+
+  /// Terminal disposal of this isolate runtime (equivalent to [terminate]).
+  ///
+  /// Unlike [close], a disposed runtime cannot be reopened by subsequent
+  /// [eval] calls.
+  Future<void> dispose({Duration grace = const Duration(seconds: 1)}) =>
+      terminate(grace: grace);
 
   Future<void> _terminateInternal(Duration grace) async {
     _terminating = true;
@@ -1135,28 +1162,23 @@ class JsIsolateRuntime {
     return sendPort;
   }
 
-  /// Evaluate js script.
-  ///
-  /// Optional [moduleSources] adds or updates module names for this worker
-  /// before evaluation (they remain available to later imports in the same
-  /// worker lifecycle), avoiding a [moduleHandler] round trip.
-  Future<dynamic> evaluate(
+  Future<dynamic> _evalInternal(
     String command, {
-    String? name,
-    int? evalFlags,
+    String? sourceUrl,
+    int? rawEvalFlags,
     Map<String, String>? moduleSources,
   }) async {
     final sendPort = await _acquireReadySendPort();
     final msg = <dynamic, dynamic>{
       #type: #evaluate,
       #command: command,
-      #name: name,
-      #flag: evalFlags,
+      #name: sourceUrl,
+      #flag: rawEvalFlags,
     };
     if (moduleSources != null && moduleSources.isNotEmpty) {
       msg[#moduleSources] = Map<String, String>.from(moduleSources);
     }
-    // Inject host functions once, on the first evaluate that follows
+    // Inject host functions once, on the first evaluation that follows
     // setHostFunctions. Encoded as cross-isolate function refs.
     if (_hostFunctions.isNotEmpty && !_hostFunctionsBound) {
       msg[#functions] = _encodeData(_hostFunctions);
@@ -1165,14 +1187,44 @@ class JsIsolateRuntime {
     return _sendRequest(sendPort, msg);
   }
 
-  /// Evaluate the entry module of [bundle] in the worker.
+  /// Evaluates [code] in the worker isolate and resolves with the converted
+  /// Dart value (automatically awaiting a returned JS Promise).
+  ///
+  /// Rejects with [JsError] on JavaScript syntax/runtime errors or
+  /// interruptions. Optional [moduleSources] adds or updates module names for
+  /// this worker before evaluation without a [moduleHandler] round trip.
+  Future<dynamic> eval(
+    String code, {
+    String? sourceUrl,
+    JsEvalMode evalMode = JsEvalMode.global,
+    Map<String, String>? moduleSources,
+  }) => _evalInternal(
+    code,
+    sourceUrl: sourceUrl,
+    rawEvalFlags: jsEvalModeToNativeFlag(evalMode),
+    moduleSources: moduleSources,
+  );
+
+  /// Legacy evaluation entrypoint. Prefer [eval].
+  @Deprecated('Use eval() instead. Will be removed in 2.0.0.')
+  Future<dynamic> evaluate(
+    String command, {
+    String? name,
+    int? evalFlags,
+    Map<String, String>? moduleSources,
+  }) => _evalInternal(
+    command,
+    sourceUrl: name,
+    rawEvalFlags: evalFlags,
+    moduleSources: moduleSources,
+  );
+
+  /// Evaluates the entry module of [bundle] in the worker.
   ///
   /// The whole graph is already compiled and registered, so this runs the entry
   /// without parsing anything and without a single module round trip. Throws a
   /// [JsError] when the instance was built without a bundle.
-  Future<dynamic> evaluateBundleEntry({
-    Map<String, String>? moduleSources,
-  }) async {
+  Future<dynamic> evalBundleEntry({Map<String, String>? moduleSources}) async {
     if (bundle == null) {
       throw JsError('JsIsolateRuntime was created without a module bundle');
     }
@@ -1187,4 +1239,9 @@ class JsIsolateRuntime {
     }
     return _sendRequest(sendPort, msg);
   }
+
+  /// Legacy alias for [evalBundleEntry].
+  @Deprecated('Use evalBundleEntry() instead. Will be removed in 2.0.0.')
+  Future<dynamic> evaluateBundleEntry({Map<String, String>? moduleSources}) =>
+      evalBundleEntry(moduleSources: moduleSources);
 }

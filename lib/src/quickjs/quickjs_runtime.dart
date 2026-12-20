@@ -20,15 +20,19 @@ export 'ffi.dart'
         JSEvalFlag,
         JSRef,
         JSTypedArrayType,
+        JsBridgeStats,
         JsInterruptHandle,
         JsInterruptReason,
         JsNativeHeapUsage,
         JsRef,
         JsResourceUsage,
+        JsTypedArrayKind,
         JsTypedArrayTransfer,
         NativeHeapUsage,
         readBridgeStats,
+        readBridgeStatsReport,
         readNativeHeapUsage,
+        resetBridgeStats,
         trimNativeHeap;
 
 part 'isolate.dart';
@@ -66,15 +70,22 @@ class QuickJsRuntime extends JsRuntime {
   bool _needsInitialization = false;
   bool _initializing = false;
 
-  /// When true (default), [evaluate] / [evaluateJson] / [callFunction] drain
-  /// Promise microtasks via [executePendingJobs] after the call.
+  /// When true (default), [eval] / [evalJson] / [evalBytecode] drain Promise
+  /// microtasks via [executePendingJobs] after the call.
   bool autoExecutePendingJobs;
 
   /// Max stack size for quickjs.
   int stackSize;
 
+  final int? _timeoutMs;
+
+  /// Per-call wall-clock timeout for outermost JS execution windows (`null` or
+  /// non-positive = off). Sub-millisecond positive values round up to 1 ms.
+  final Duration? callTimeout;
+
   /// Interrupt after this many ms of wall-clock JS work (`null`/`0` = off).
-  final int? timeout;
+  @Deprecated('Use callTimeout instead. Will be removed in 2.0.0.')
+  int? get timeout => _timeoutMs;
 
   /// Optional shared interrupt handle attached to the native runtime.
   /// Not owned or disposed by this runtime.
@@ -84,8 +95,17 @@ class QuickJsRuntime extends JsRuntime {
   /// back to [kDefaultJsMemoryLimit]).
   final int? memoryLimit;
 
+  ReceivePort _port = ReceivePort();
+
   /// Message Port for event loop. Close it to stop dispatching event loop.
-  ReceivePort port = ReceivePort();
+  @Deprecated(
+    'Use debugEventLoopPort from package:flutter_qjs_next/diagnostics.dart '
+    'in tests. Will be removed in 2.0.0.',
+  )
+  ReceivePort get port => _port;
+
+  @Deprecated('Will be removed in 2.0.0.')
+  set port(ReceivePort value) => _port = value;
 
   /// Handler function to manage js module.
   final _JsModuleHandler? moduleHandler;
@@ -100,13 +120,17 @@ class QuickJsRuntime extends JsRuntime {
   QuickJsRuntime({
     this.moduleHandler,
     int? stackSize,
-    this.timeout,
+    Duration? callTimeout,
+    @Deprecated('Use callTimeout instead. Will be removed in 2.0.0.')
+    int? timeout,
     this.interruptHandle,
     int? memoryLimit = kDefaultJsMemoryLimit,
     this.hostPromiseRejectionHandler,
     this.autoExecutePendingJobs = true,
     this.webApis = const JsWebApis(),
   }) : stackSize = stackSize ?? kDefaultJsStackSize,
+       _timeoutMs = resolveCallTimeoutMs(callTimeout, timeout),
+       callTimeout = callTimeout ?? durationFromTimeoutMs(timeout),
        memoryLimit = normalizeJsMemoryLimitInternal(memoryLimit) {
     _runInit();
   }
@@ -125,12 +149,12 @@ class QuickJsRuntime extends JsRuntime {
     final rt = _rt;
     final interrupt = interruptHandle;
     if (rt != null && interrupt != null && !interrupt.isDisposed) {
-      interrupt.attachToRuntime(rt);
+      jsInterruptHandleAttach(interrupt, rt);
     }
   }
 
   void _captureJsonStringify(Pointer<JSContext> ctx) {
-    final fn = jsEval(ctx, 'JSON.stringify', '<json>', JSEvalFlag.GLOBAL);
+    final fn = jsEval(ctx, 'JSON.stringify', '<json>', kJsEvalFlagGlobal);
     if (jsIsException(fn) != 0) {
       jsFreeValue(ctx, fn);
       // Clear any exception (e.g. OOM on tiny memory limits) so callers see a clean ctx.
@@ -222,8 +246,8 @@ class QuickJsRuntime extends JsRuntime {
           return err;
         }
       },
-      timeout ?? 0,
-      port,
+      _timeoutMs ?? 0,
+      _port,
       memoryLimit: resolvedMemoryLimit,
     );
     final stackSize = this.stackSize;
@@ -256,7 +280,9 @@ class QuickJsRuntime extends JsRuntime {
     } catch (_) {}
     final referenceLeak = _freeContext(rt);
     _rt = null;
+    // ignore: deprecated_member_use_from_same_package
     localContext.clear();
+    // ignore: deprecated_member_use_from_same_package
     dartContext.clear();
     _needsInitialization = true;
     try {
@@ -290,7 +316,7 @@ class QuickJsRuntime extends JsRuntime {
   /// Drop native heap + channels and re-run [init] (bridges, Web APIs).
   /// Used by `JsRuntimePool` when `JsResetMode.hard`.
   @override
-  void reinitialize() {
+  void hardReset() {
     if (_disposed) {
       throw StateError('QuickJsRuntime is disposed');
     }
@@ -300,12 +326,18 @@ class QuickJsRuntime extends JsRuntime {
     try {
       disposeChannelFunctions();
     } catch (_) {}
+    // ignore: deprecated_member_use_from_same_package
     localContext.clear();
+    // ignore: deprecated_member_use_from_same_package
     dartContext.clear();
     _engineInstanceId = _newEngineInstanceId();
     _needsInitialization = false;
     _runInit();
   }
+
+  @override
+  @Deprecated('Use hardReset() instead. Will be removed in 2.0.0.')
+  void reinitialize() => hardReset();
 
   /// Wipe tenant state while keeping the same native runtime and instance id.
   /// Used by `JsRuntimePool` with `JsResetMode.soft`.
@@ -319,7 +351,9 @@ class QuickJsRuntime extends JsRuntime {
       throw StateError('QuickJsRuntime is disposed');
     }
     releaseHostCaches();
+    // ignore: deprecated_member_use_from_same_package
     localContext.clear();
+    // ignore: deprecated_member_use_from_same_package
     dartContext.clear();
     try {
       disposeChannelFunctions();
@@ -335,7 +369,7 @@ class QuickJsRuntime extends JsRuntime {
       executePendingJobs();
     } catch (_) {}
     final referenceLeak = _freeContext(rt);
-    JsInterruptHandle.detachFromRuntime(rt);
+    jsInterruptHandleDetach(rt);
     final ctx = jsNewContext(rt);
     _ctx = ctx;
     _captureJsonStringify(ctx);
@@ -403,7 +437,7 @@ class QuickJsRuntime extends JsRuntime {
     final opaque = rt == null ? null : runtimeOpaques[rt];
     if (opaque != null) opaque.eventLoopActive = true;
     try {
-      await for (final _ in port) {
+      await for (final _ in _port) {
         _executePendingJob();
       }
     } finally {
@@ -446,12 +480,60 @@ class QuickJsRuntime extends JsRuntime {
   }
 
   @override
+  @Deprecated('No-op legacy method; will be removed in 2.0.0.')
   void setInspectable(bool inspectable) {
     // Nothing to do.
   }
 
-  /// Evaluate js script.
+  /// Converts and frees [jsval] without allocating a wrapper or stringifying
+  /// the value; throws [JsError] on conversion errors.
+  dynamic _unwrapEvalValue(Pointer<JSContext> ctx, Pointer<JSValue> jsval) {
+    final dynamic result;
+    try {
+      result = _jsToDart(ctx, jsval);
+    } catch (e) {
+      throw e is JsError ? e : JsError(e);
+    } finally {
+      jsFreeValue(ctx, jsval);
+    }
+    _maybeDrainJobs();
+    return result;
+  }
+
+  dynamic _evalRaw(
+    String code, {
+    String? sourceUrl,
+    required int rawEvalFlags,
+  }) {
+    _ensureEngine();
+    final ctx = _ctx!;
+    final jsval = jsEval(ctx, code, sourceUrl ?? '<eval>', rawEvalFlags);
+    if (jsIsException(jsval) != 0) {
+      jsFreeValue(ctx, jsval);
+      throw _parseJSException(ctx);
+    }
+    return _unwrapEvalValue(ctx, jsval);
+  }
+
+  /// Evaluates [code] and returns the converted Dart value directly.
+  ///
+  /// Throws [JsError] on JavaScript syntax/runtime errors, interruptions, or
+  /// value conversion errors. Avoids the legacy `JsEvalResult` wrapper and
+  /// unconditional `.toString()` conversion.
   @override
+  dynamic eval(
+    String code, {
+    String? sourceUrl,
+    JsEvalMode evalMode = JsEvalMode.global,
+  }) => _evalRaw(
+    code,
+    sourceUrl: sourceUrl,
+    rawEvalFlags: jsEvalModeToNativeFlag(evalMode),
+  );
+
+  /// Evaluate js script (legacy wrapper returning `JsEvalResult`).
+  @override
+  @Deprecated('Use eval() instead. Will be removed in 2.0.0.')
   _LegacyEvalResult evaluate(
     String command, {
     String? name,
@@ -464,7 +546,7 @@ class QuickJsRuntime extends JsRuntime {
       ctx,
       command,
       name ?? sourceUrl ?? '<eval>',
-      evalFlags ?? JSEvalFlag.GLOBAL,
+      evalFlags ?? kJsEvalFlagGlobal,
     );
 
     if (jsIsException(jsval) != 0) {
@@ -482,14 +564,14 @@ class QuickJsRuntime extends JsRuntime {
   /// be JSON-serializable: functions, Promises and cyclic references are not
   /// supported (they decode to `null` / are dropped, as with `JSON.stringify`).
   @override
-  dynamic evaluateJson(String command, {String? sourceUrl}) {
+  dynamic evalJson(String command, {String? sourceUrl}) {
     _ensureEngine();
     final ctx = _ctx!;
     final jsval = jsEval(
       ctx,
       command,
       sourceUrl ?? '<eval>',
-      JSEvalFlag.GLOBAL,
+      kJsEvalFlagGlobal,
     );
     if (jsIsException(jsval) != 0) {
       jsFreeValue(ctx, jsval);
@@ -497,12 +579,7 @@ class QuickJsRuntime extends JsRuntime {
     }
     var fnStringify = _jsonStringifyFn;
     if (fnStringify == null) {
-      final resolved = jsEval(
-        ctx,
-        'JSON.stringify',
-        '<json>',
-        JSEvalFlag.GLOBAL,
-      );
+      final resolved = jsEval(ctx, 'JSON.stringify', '<json>', kJsEvalFlagGlobal);
       if (jsIsException(resolved) != 0) {
         jsFreeValue(ctx, resolved);
         jsFreeValue(ctx, jsval);
@@ -533,21 +610,44 @@ class QuickJsRuntime extends JsRuntime {
   }
 
   @override
-  _LegacyEvalResult evaluateBytecode(Uint8List bytecode) {
-    _ensureEngine();
-    final ctx = _ctx!;
+  @Deprecated('Use evalJson() instead. Will be removed in 2.0.0.')
+  dynamic evaluateJson(String command, {String? sourceUrl}) =>
+      evalJson(command, sourceUrl: sourceUrl);
+
+  Pointer<JSValue> _evalBytecodeNative(Pointer<JSContext> ctx, Uint8List bytecode) {
     final Pointer<Uint8> pointer = calloc<Uint8>(
       bytecode.isEmpty ? 1 : bytecode.length,
     );
-    final Pointer<JSValue> value;
     try {
       if (bytecode.isNotEmpty) {
         pointer.asTypedList(bytecode.length).setAll(0, bytecode);
       }
-      value = evaluateBytecodeFn(ctx, bytecode.length, pointer);
+      return evaluateBytecodeFn(ctx, bytecode.length, pointer);
     } finally {
       calloc.free(pointer);
     }
+  }
+
+  /// Evaluates precompiled QuickJS [bytecode] directly, returning the
+  /// converted Dart value and throwing [JsError] on failure.
+  @override
+  dynamic evalBytecode(Uint8List bytecode) {
+    _ensureEngine();
+    final ctx = _ctx!;
+    final value = _evalBytecodeNative(ctx, bytecode);
+    if (value.address == 0 || jsIsException(value) != 0) {
+      if (value.address != 0) jsFreeValue(ctx, value);
+      throw _parseJSException(ctx);
+    }
+    return _unwrapEvalValue(ctx, value);
+  }
+
+  @override
+  @Deprecated('Use evalBytecode() instead. Will be removed in 2.0.0.')
+  _LegacyEvalResult evaluateBytecode(Uint8List bytecode) {
+    _ensureEngine();
+    final ctx = _ctx!;
+    final value = _evalBytecodeNative(ctx, bytecode);
 
     if (value.address == 0 || jsIsException(value) != 0) {
       if (value.address != 0) jsFreeValue(ctx, value);
@@ -612,7 +712,7 @@ class QuickJsRuntime extends JsRuntime {
           scriptPtr,
           scriptBytes.length,
           fileNamePtr,
-          asModule ? JSEvalFlag.MODULE : JSEvalFlag.GLOBAL,
+          asModule ? kJsEvalFlagModule : kJsEvalFlagGlobal,
           lengthPtr,
         );
       } finally {
@@ -635,11 +735,17 @@ class QuickJsRuntime extends JsRuntime {
   }
 
   @override
+  @Deprecated(
+    'Use evalBytecode() instead; evaluateAsyncBytecode was a synchronous '
+    'Future.value wrapper. Will be removed in 2.0.0.',
+  )
   Future<_LegacyEvalResult> evaluateAsyncBytecode(Uint8List bytecode) {
+    // ignore: deprecated_member_use_from_same_package
     return Future.value(evaluateBytecode(bytecode));
   }
 
   @override
+  @Deprecated('Use JsInvokable.invoke() instead. Will be removed in 2.0.0.')
   _LegacyEvalResult callFunction(
     Pointer<NativeType> fn,
     Pointer<NativeType> obj,
@@ -658,6 +764,7 @@ class QuickJsRuntime extends JsRuntime {
   }
 
   @override
+  @Deprecated('Use eval() and Dart type casts directly. Will be removed in 2.0.0.')
   T? convertValue<T>(_LegacyEvalResult jsValue) {
     final raw = jsValue.rawResult;
     if (raw is T) return raw;
@@ -674,7 +781,7 @@ class QuickJsRuntime extends JsRuntime {
       JsLogger.error('disposeChannelFunctions failed', e);
     }
     try {
-      port.close();
+      _port.close();
     } catch (_) {}
     try {
       close();
@@ -688,7 +795,12 @@ class QuickJsRuntime extends JsRuntime {
   }
 
   @override
+  @Deprecated(
+    'Use eval() instead; evaluateAsync was a synchronous Future.value '
+    'wrapper. Will be removed in 2.0.0.',
+  )
   Future<_LegacyEvalResult> evaluateAsync(String code, {String? sourceUrl}) {
+    // ignore: deprecated_member_use_from_same_package
     return Future.value(evaluate(code, sourceUrl: sourceUrl));
   }
 
@@ -718,6 +830,10 @@ class QuickJsRuntime extends JsRuntime {
   }
 
   @override
+  String get engineInstanceId => _engineInstanceId;
+
+  @override
+  @Deprecated('Use engineInstanceId instead. Will be removed in 2.0.0.')
   String getEngineInstanceId() => _engineInstanceId;
 
   /// Internal helper used by [JsIsolateRuntime] to cancel pending Web API
@@ -730,21 +846,18 @@ class QuickJsRuntime extends JsRuntime {
 
   @override
   void initChannelFunctions() {
-    JsRuntime.channelFunctionsRegistered[getEngineInstanceId()] = {};
-    final setup = evaluate("(key, val) => { this[key] = val; }");
-    if (setup.isError || setup.rawResult is! JsInvokable) {
+    resetRuntimeChannelRegistry(this);
+    final setup = eval("(key, val) => { this[key] = val; }");
+    if (setup is! JsInvokable) {
       throw JsError(
-        'initChannelFunctions: bridge setup evaluate failed: '
-        '${setup.stringResult}',
+        'initChannelFunctions: bridge setup eval returned $setup',
       );
     }
-    final setToGlobalObject = setup.rawResult as JsInvokable;
     try {
-      setToGlobalObject.invoke([
+      setup.invoke([
         'sendMessage',
         (String channelName, dynamic message) {
-          final channelFunctions =
-              JsRuntime.channelFunctionsRegistered[getEngineInstanceId()];
+          final channelFunctions = runtimeChannelRegistry(this);
 
           if (channelFunctions == null ||
               !channelFunctions.containsKey(channelName)) {
@@ -764,26 +877,33 @@ class QuickJsRuntime extends JsRuntime {
         },
       ]);
     } finally {
-      setToGlobalObject.free();
+      setup.free();
     }
   }
 
   @override
+  @Deprecated(
+    'Use dart:convert jsonEncode(eval(...)) directly. Will be removed in 2.0.0.',
+  )
   String jsonStringify(_LegacyEvalResult jsValue) {
     return jsonEncode(jsValue.rawResult);
   }
 
   @override
-  bool setupBridge(String channelName, void Function(dynamic args) fn) {
+  bool onMessage(String channelName, dynamic Function(dynamic args) fn) {
     final channelFunctionCallbacks =
-        JsRuntime.channelFunctionsRegistered[getEngineInstanceId()]!;
+        runtimeChannelRegistry(this) ?? resetRuntimeChannelRegistry(this);
 
-    if (channelFunctionCallbacks.keys.contains(channelName)) return false;
+    if (channelFunctionCallbacks.containsKey(channelName)) return false;
 
     channelFunctionCallbacks[channelName] = fn;
-
     return true;
   }
+
+  @override
+  @Deprecated('Use onMessage() instead. Will be removed in 2.0.0.')
+  bool setupBridge(String channelName, void Function(dynamic args) fn) =>
+      onMessage(channelName, fn);
 }
 
 /// Diagnostic and low-level inspection extensions on [QuickJsRuntime].
@@ -797,5 +917,12 @@ extension QuickJsRuntimeDiagnostics on QuickJsRuntime {
   /// Event-loop [ReceivePort] used by [QuickJsRuntime.dispatch], exposed for
   /// tests verifying zero message backlog when `dispatch()` is not running.
   @visibleForTesting
-  ReceivePort get debugEventLoopPort => port;
+  ReceivePort get debugEventLoopPort => _port;
+
+  /// Evaluates [code] with raw QuickJS `JS_EVAL_*` bitmask flags.
+  dynamic evalRaw(
+    String code, {
+    String? sourceUrl,
+    required int rawEvalFlags,
+  }) => _evalRaw(code, sourceUrl: sourceUrl, rawEvalFlags: rawEvalFlags);
 }

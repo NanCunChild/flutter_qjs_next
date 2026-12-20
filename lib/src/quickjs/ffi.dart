@@ -73,10 +73,15 @@ abstract class JsRef {
 
 abstract class JSRefLeakable {}
 
+@Deprecated('Use JsEvalMode instead. Will be removed in 2.0.0.')
 class JSEvalFlag {
   static const GLOBAL = 0 << 0;
   static const MODULE = 1 << 0;
 }
+
+/// Package-internal eval flag constants avoiding deprecated [JSEvalFlag].
+const int kJsEvalFlagGlobal = 0 << 0;
+const int kJsEvalFlagModule = 1 << 0;
 
 class JSChannelType {
   static const METHON = 0;
@@ -471,17 +476,16 @@ class JsInterruptHandle {
   }
 
   /// Borrow a handle allocated by another isolate. Never dispose this wrapper.
-  factory JsInterruptHandle.fromAddress(int address) {
-    if (address == 0) {
-      throw ArgumentError.value(address, 'address', 'must not be zero');
-    }
-    return JsInterruptHandle._(
-      Pointer<JSInterruptHandleOpaque>.fromAddress(address),
-      false,
-    );
-  }
+  @Deprecated(
+    'Internal cross-isolate constructor; will become package-private in 2.0.0.',
+  )
+  factory JsInterruptHandle.fromAddress(int address) =>
+      jsInterruptHandleFromAddress(address);
 
-  int get address => _ptr?.address ?? 0;
+  @Deprecated(
+    'Internal FFI address; will become package-private in 2.0.0.',
+  )
+  int get address => jsInterruptHandleAddress(this);
   bool get isDisposed => _ptr == null;
 
   Pointer<JSInterruptHandleOpaque> get _requirePtr {
@@ -491,13 +495,20 @@ class JsInterruptHandle {
   }
 
   /// Attach this handle to a native runtime (worker-thread operation).
+  @Deprecated(
+    'Internal FFI attachment; pass JsInterruptHandle to QuickJsRuntime(...) '
+    'instead. Will become package-private in 2.0.0.',
+  )
   void attachToRuntime(Pointer<JSRuntime> rt) {
-    _jsSetInterruptHandle(rt, _requirePtr);
+    jsInterruptHandleAttach(this, rt);
   }
 
   /// Detach any handle from a native runtime (worker-thread operation).
+  @Deprecated(
+    'Internal FFI detachment; will become package-private in 2.0.0.',
+  )
   static void detachFromRuntime(Pointer<JSRuntime> rt) {
-    _jsSetInterruptHandle(rt, nullptr);
+    jsInterruptHandleDetach(rt);
   }
 
   /// Request cooperative interruption from any isolate.
@@ -529,7 +540,7 @@ class JsInterruptHandle {
 
   /// Read a live, non-blocking O(1) memory & CPU snapshot of the attached
   /// runtime from any isolate.
-  JsResourceUsage readResourceUsage() {
+  JsResourceUsage getResourceUsage() {
     final ptr = _requirePtr;
     final out = calloc<Int64>(11);
     try {
@@ -540,6 +551,10 @@ class JsInterruptHandle {
     }
   }
 
+  /// Legacy alias for [getResourceUsage].
+  @Deprecated('Use getResourceUsage() instead. Will be removed in 2.0.0.')
+  JsResourceUsage readResourceUsage() => getResourceUsage();
+
   void dispose() {
     final ptr = _ptr;
     if (ptr == null) return;
@@ -549,6 +564,28 @@ class JsInterruptHandle {
     _ptr = null;
     _jsFreeInterruptHandle(ptr);
   }
+}
+
+/// Package-internal FFI helpers for [JsInterruptHandle].
+int jsInterruptHandleAddress(JsInterruptHandle handle) =>
+    handle._ptr?.address ?? 0;
+
+JsInterruptHandle jsInterruptHandleFromAddress(int address) {
+  if (address == 0) {
+    throw ArgumentError.value(address, 'address', 'must not be zero');
+  }
+  return JsInterruptHandle._(
+    Pointer<JSInterruptHandleOpaque>.fromAddress(address),
+    false,
+  );
+}
+
+void jsInterruptHandleAttach(JsInterruptHandle handle, Pointer<JSRuntime> rt) {
+  _jsSetInterruptHandle(rt, handle._requirePtr);
+}
+
+void jsInterruptHandleDetach(Pointer<JSRuntime> rt) {
+  _jsSetInterruptHandle(rt, nullptr);
 }
 
 final DynamicLibrary _qjsLib = _openQuickJsLibrary();
@@ -1476,17 +1513,101 @@ final int Function() jsBridgeStatsTypedArrayDataCalls = _qjsLib
     )
     .asFunction();
 
-Map<String, int> readBridgeStats() => {
-  'allocCalls': jsBridgeStatsAllocCalls(),
-  'allocBytes': jsBridgeStatsAllocBytes(),
-  'freeCalls': jsBridgeStatsFreeCalls(),
-  'memcpyCalls': jsBridgeStatsMemcpyCalls(),
-  'memcpyBytes': jsBridgeStatsMemcpyBytes(),
-  'copyCalls': jsBridgeStatsCopyCalls(),
-  'copyBytes': jsBridgeStatsCopyBytes(),
-  'ownedTypedArrayCalls': jsBridgeStatsOwnedTypedArrayCalls(),
-  'typedArrayDataCalls': jsBridgeStatsTypedArrayDataCalls(),
-};
+/// Strongly typed snapshot of native bridge allocation and transfer counters.
+class JsBridgeStats {
+  const JsBridgeStats({
+    required this.allocCalls,
+    required this.allocBytes,
+    required this.freeCalls,
+    required this.memcpyCalls,
+    required this.memcpyBytes,
+    required this.copyCalls,
+    required this.copyBytes,
+    required this.ownedTypedArrayCalls,
+    required this.typedArrayDataCalls,
+  });
+
+  final int allocCalls;
+  final int allocBytes;
+  final int freeCalls;
+  final int memcpyCalls;
+  final int memcpyBytes;
+  final int copyCalls;
+  final int copyBytes;
+  final int ownedTypedArrayCalls;
+  final int typedArrayDataCalls;
+
+  Map<String, int> toMap() => <String, int>{
+    'allocCalls': allocCalls,
+    'allocBytes': allocBytes,
+    'freeCalls': freeCalls,
+    'memcpyCalls': memcpyCalls,
+    'memcpyBytes': memcpyBytes,
+    'copyCalls': copyCalls,
+    'copyBytes': copyBytes,
+    'ownedTypedArrayCalls': ownedTypedArrayCalls,
+    'typedArrayDataCalls': typedArrayDataCalls,
+  };
+
+  Map<String, int> toJson() => toMap();
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is JsBridgeStats &&
+          allocCalls == other.allocCalls &&
+          allocBytes == other.allocBytes &&
+          freeCalls == other.freeCalls &&
+          memcpyCalls == other.memcpyCalls &&
+          memcpyBytes == other.memcpyBytes &&
+          copyCalls == other.copyCalls &&
+          copyBytes == other.copyBytes &&
+          ownedTypedArrayCalls == other.ownedTypedArrayCalls &&
+          typedArrayDataCalls == other.typedArrayDataCalls;
+
+  @override
+  int get hashCode => Object.hash(
+    allocCalls,
+    allocBytes,
+    freeCalls,
+    memcpyCalls,
+    memcpyBytes,
+    copyCalls,
+    copyBytes,
+    ownedTypedArrayCalls,
+    typedArrayDataCalls,
+  );
+
+  @override
+  String toString() =>
+      'JsBridgeStats(allocCalls=$allocCalls, allocBytes=$allocBytes, '
+      'freeCalls=$freeCalls, memcpyCalls=$memcpyCalls, '
+      'memcpyBytes=$memcpyBytes, copyCalls=$copyCalls, copyBytes=$copyBytes, '
+      'ownedTypedArrayCalls=$ownedTypedArrayCalls, '
+      'typedArrayDataCalls=$typedArrayDataCalls)';
+}
+
+/// Reads the current native bridge counters as a typed [JsBridgeStats] report.
+JsBridgeStats readBridgeStatsReport() => JsBridgeStats(
+  allocCalls: jsBridgeStatsAllocCalls(),
+  allocBytes: jsBridgeStatsAllocBytes(),
+  freeCalls: jsBridgeStatsFreeCalls(),
+  memcpyCalls: jsBridgeStatsMemcpyCalls(),
+  memcpyBytes: jsBridgeStatsMemcpyBytes(),
+  copyCalls: jsBridgeStatsCopyCalls(),
+  copyBytes: jsBridgeStatsCopyBytes(),
+  ownedTypedArrayCalls: jsBridgeStatsOwnedTypedArrayCalls(),
+  typedArrayDataCalls: jsBridgeStatsTypedArrayDataCalls(),
+);
+
+/// Resets the process-wide native bridge counters to zero.
+void resetBridgeStats() => jsBridgeStatsReset();
+
+@Deprecated(
+  'Use readBridgeStatsReport() from package:flutter_qjs_next/diagnostics.dart '
+  'instead. Will be removed in 2.0.0.',
+)
+Map<String, int> readBridgeStats() => readBridgeStatsReport().toMap();
 
 /// JSValue *jsNewArrayBufferOwned(JSContext *ctx, uint8_t *buf, size_t len)
 final Pointer<JSValue> Function(
@@ -1692,7 +1813,40 @@ jsGetArrayBuffer = _qjsLib
     >('jsGetArrayBuffer')
     .asFunction();
 
+/// TypedArray element kinds aligned strictly with QuickJS `JSTypedArrayEnum`.
+enum JsTypedArrayKind {
+  uint8Clamped(0, 1),
+  int8(1, 1),
+  uint8(2, 1),
+  int16(3, 2),
+  uint16(4, 2),
+  int32(5, 4),
+  uint32(6, 4),
+  bigInt64(7, 8),
+  bigUint64(8, 8),
+  float16(9, 2),
+  float32(10, 4),
+  float64(11, 8);
+
+  const JsTypedArrayKind(this._nativeType, this.bytesPerElement);
+
+  final int _nativeType;
+
+  /// Byte width of a single element of this TypedArray kind.
+  final int bytesPerElement;
+}
+
+/// Package-internal conversion helpers for [JsTypedArrayKind].
+int jsTypedArrayKindNativeValue(JsTypedArrayKind kind) => kind._nativeType;
+
+JsTypedArrayKind? jsTypedArrayKindFromNative(int value) {
+  if (value < 0 || value >= JsTypedArrayKind.values.length) return null;
+  final candidate = JsTypedArrayKind.values[value];
+  return candidate._nativeType == value ? candidate : null;
+}
+
 /// JSTypedArrayEnum values (order matches quickjs.h).
+@Deprecated('Use JsTypedArrayKind instead. Will be removed in 2.0.0.')
 class JSTypedArrayType {
   static const UINT8C = 0;
   static const INT8 = 1;
@@ -1711,18 +1865,40 @@ class JSTypedArrayType {
 /// A native buffer whose ownership can be transferred to a QuickJS TypedArray.
 ///
 /// The buffer is allocated outside the Dart heap. Call [dispose] when it is
-/// no longer needed, unless it has been passed to [QuickJsRuntime2], in which
+/// no longer needed, unless it has been passed to `QuickJsRuntime`, in which
 /// case QuickJS owns it and will release it during garbage collection.
 class JsTypedArrayTransfer {
   final Pointer<Uint8> pointer;
   final int byteLength;
-  final int type;
+  final int _type;
   bool _transferred = false;
 
-  JsTypedArrayTransfer(this.pointer, this.byteLength, this.type)
-    : assert(byteLength >= 0);
+  JsTypedArrayTransfer(this.pointer, this.byteLength, int type)
+    : _type = type,
+      assert(byteLength >= 0);
+
+  /// Allocate a buffer for [elementCount] elements of [kind] for a zero-copy
+  /// Dart-to-native handoff.
+  factory JsTypedArrayTransfer.of(JsTypedArrayKind kind, int elementCount) {
+    if (elementCount < 0) {
+      throw ArgumentError.value(elementCount, 'elementCount');
+    }
+    final maxElements = (1 << 53) ~/ kind.bytesPerElement;
+    if (elementCount > maxElements) {
+      throw ArgumentError.value(
+        elementCount,
+        'elementCount',
+        'byteLength overflow',
+      );
+    }
+    final byteLength = elementCount * kind.bytesPerElement;
+    final pointer = jsAllocBuffer(byteLength);
+    if (pointer.address == 0) throw StateError('Out of memory');
+    return JsTypedArrayTransfer(pointer, byteLength, kind._nativeType);
+  }
 
   /// Allocate a buffer suitable for a zero-copy Dart-to-native handoff.
+  @Deprecated('Use JsTypedArrayTransfer.of() instead. Will be removed in 2.0.0.')
   factory JsTypedArrayTransfer.allocate({
     required int byteLength,
     required int type,
@@ -1732,6 +1908,18 @@ class JsTypedArrayTransfer {
     if (pointer.address == 0) throw StateError('Out of memory');
     return JsTypedArrayTransfer(pointer, byteLength, type);
   }
+
+  /// Strongly typed element kind for this transfer buffer.
+  JsTypedArrayKind get kind {
+    final resolved = jsTypedArrayKindFromNative(_type);
+    if (resolved == null) {
+      throw RangeError.value(_type, 'type', 'Unknown QuickJS TypedArray kind');
+    }
+    return resolved;
+  }
+
+  @Deprecated('Use kind instead. Will be removed in 2.0.0.')
+  int get type => _type;
 
   /// The native-owned bytes. Writes are visible to the eventual JS view.
   Uint8List get bytes => pointer.asTypedList(byteLength);
@@ -1753,6 +1941,10 @@ class JsTypedArrayTransfer {
     return pointer;
   }
 }
+
+/// Package-internal accessor for the native QuickJS TypedArray kind tag.
+int jsTypedArrayTransferNativeType(JsTypedArrayTransfer transfer) =>
+    transfer._type;
 
 /// JSValue *jsNewTypedArray(JSContext *ctx, const uint8_t *buf, size_t len, int32_t type)
 final Pointer<JSValue> Function(

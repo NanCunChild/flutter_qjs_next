@@ -8,13 +8,17 @@ library;
 
 export 'src/quickjs/ffi.dart'
     show
+        JsBridgeStats,
         JsNativeHeapUsage,
         JsRef,
+        JsTypedArrayKind,
         JsTypedArrayTransfer,
         jsAllocBuffer,
         jsFreeBuffer,
         jsMemcpy,
         readBridgeStats,
+        readBridgeStatsReport,
         readNativeHeapUsage,
+        resetBridgeStats,
         trimNativeHeap;
 export 'src/quickjs/quickjs_runtime.dart' show QuickJsRuntimeDiagnostics;
