@@ -268,15 +268,20 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
 
   @override
   dynamic invoke(List<dynamic> args, [dynamic thisVal]) {
+    final ctx = _ctx;
+    if (ctx == null || _val == null) {
+      throw JsError("InternalError: JSValue released");
+    }
     final jsRet = _invoke(args, thisVal);
-    final ctx = _ctx!;
-    bool isException = jsIsException(jsRet) != 0;
+    final isException = jsIsException(jsRet) != 0;
     if (isException) {
       jsFreeValue(ctx, jsRet);
       throw _parseJSException(ctx);
     }
     try {
       return _jsToDart(ctx, jsRet);
+    } catch (e) {
+      throw e is JsError ? e : JsError(e);
     } finally {
       jsFreeValue(ctx, jsRet);
     }
@@ -288,14 +293,20 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
     if (ctx == null || val == null) {
       throw JsError("InternalError: JSValue released");
     }
-    final jsArgs = args.map((e) => _dartToJs(ctx, e)).toList();
-    final jsThis = _dartToJs(ctx, thisVal);
-    final jsRet = jsCall(ctx, val, jsThis, jsArgs);
-    jsFreeValue(ctx, jsThis);
-    for (final jsArg in jsArgs) {
-      jsFreeValue(ctx, jsArg);
+    final jsArgs = <Pointer<JSValue>>[];
+    Pointer<JSValue>? jsThis;
+    try {
+      for (final arg in args) {
+        jsArgs.add(_dartToJs(ctx, arg));
+      }
+      jsThis = _dartToJs(ctx, thisVal);
+      return jsCall(ctx, val, jsThis, jsArgs);
+    } finally {
+      if (jsThis != null) jsFreeValue(ctx, jsThis);
+      for (final jsArg in jsArgs) {
+        jsFreeValue(ctx, jsArg);
+      }
     }
-    return jsRet;
   }
 
   @override

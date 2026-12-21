@@ -262,7 +262,16 @@ class QuickJsRuntime extends JsRuntime {
       runtimeOpaques[rt]?.eventLoopActive = true;
     }
     _rt = rt;
-    final ctx = jsNewContext(rt);
+    final Pointer<JSContext> ctx;
+    try {
+      ctx = jsNewContext(rt);
+    } catch (e) {
+      _rt = null;
+      try {
+        jsFreeRuntime(rt);
+      } catch (_) {}
+      throw e is JsError ? e : JsError(e);
+    }
     _ctx = ctx;
     _captureJsonStringify(ctx);
     if (_needsInitialization) {
@@ -320,6 +329,8 @@ class QuickJsRuntime extends JsRuntime {
 
   /// Drop native heap + channels and re-run initialization (bridges, Web APIs).
   /// Used by `JsRuntimePool` when `JsResetMode.hard`.
+  ///
+  /// Also stops any active [dispatch] loop (via [close]).
   @override
   void hardReset() {
     if (_disposed) {
@@ -426,10 +437,20 @@ class QuickJsRuntime extends JsRuntime {
     }
   }
 
-  /// Dispatches the JavaScript event loop until [stopDispatch], [close], or
-  /// [dispose] is called.
+  /// Dispatches the JavaScript event loop until [stopDispatch], [close],
+  /// [hardReset], or [dispose] is called.
+  ///
+  /// Only one [dispatch] loop may run at a time on a runtime instance; calling
+  /// [dispatch] while another loop is already active throws [StateError]
+  /// without disturbing the running loop. Call [stopDispatch] first to restart
+  /// the loop.
   Future<void> dispatch() async {
     if (_disposed) return;
+    if (_dispatching) {
+      throw StateError(
+        'QuickJsRuntime.dispatch() is already running; call stopDispatch() first.',
+      );
+    }
     final port = _ensurePort();
     _dispatching = true;
     final rt = _rt;
@@ -573,6 +594,19 @@ class QuickJsRuntime extends JsRuntime {
       } else {
         jsonStr = jsToCString(ctx, jsonVal);
       }
+    } catch (e) {
+      if (e is JsError) rethrow;
+      final pending = jsGetException(ctx);
+      final pendingTag = jsValueGetTag(pending);
+      if (pendingTag != JSTag.UNDEFINED && pendingTag != JSTag.NULL) {
+        try {
+          throw _parseJSException(ctx, pending);
+        } finally {
+          jsFreeValue(ctx, pending);
+        }
+      }
+      jsFreeValue(ctx, pending);
+      throw JsError(e);
     } finally {
       jsFreeValue(ctx, jsonVal);
     }
@@ -583,9 +617,10 @@ class QuickJsRuntime extends JsRuntime {
   /// Evaluate js script and decode the result via a single `JSON.stringify`
   /// round-trip instead of recursive per-element FFI marshaling.
   ///
-  /// This is dramatically faster for large arrays/objects, but the result must
-  /// be JSON-serializable: functions, Promises and cyclic references are not
-  /// supported (they decode to `null` / are dropped, as with `JSON.stringify`).
+  /// This is dramatically faster for large nested object trees, but the result
+  /// must be JSON-serializable: functions / `undefined` decode to `null`,
+  /// Promises serialize as empty objects (`{}`), and cyclic references throw
+  /// [JsError] (matching `JSON.stringify`).
   @override
   dynamic evalJson(String code, {String? sourceUrl}) {
     final jsonStr = _evalJsonString(code, sourceUrl: sourceUrl);
@@ -812,6 +847,11 @@ extension QuickJsRuntimeDiagnostics on QuickJsRuntime {
 
   /// Event-loop [ReceivePort] used by [QuickJsRuntime.dispatch], exposed for
   /// tests verifying zero message backlog when `dispatch()` is not running.
+  ///
+  /// Lazily creates a port on first access, returns a fresh port after
+  /// [QuickJsRuntime.stopDispatch] / [QuickJsRuntime.close] /
+  /// [QuickJsRuntime.hardReset], and throws [StateError] after
+  /// [QuickJsRuntime.dispose].
   @visibleForTesting
   ReceivePort get debugEventLoopPort => _ensurePort();
 
