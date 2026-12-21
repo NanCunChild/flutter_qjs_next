@@ -12,6 +12,8 @@ import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 
+import '../eval_mode.dart' show resolveCallTimeoutMs;
+
 extension ListFirstWhere<T> on Iterable<T> {
   T? firstWhereOrNull(bool Function(T) test) {
     try {
@@ -22,6 +24,11 @@ extension ListFirstWhere<T> on Iterable<T> {
   }
 }
 
+/// Reference-counted base class for Dart handles backed by native QuickJS
+/// values (such as [JsInvokable]).
+///
+/// Use [dup] and [free] to retain or release references manually, or
+/// [dupRecursive] / [freeRecursive] to walk nested `List` and `Map` values.
 abstract class JsRef {
   int _refCount = 0;
   int? _runtimeRefId;
@@ -315,8 +322,8 @@ void jsModuleSlotResolveString(
 ///
 /// Unlike [JsMemoryUsage] (which walks the full QuickJS heap on the engine
 /// thread), this snapshot reads O(1) counters updated directly by the runtime's
-/// allocator and execution windows. For [IsolateQjs], calling
-/// `readResourceUsage()` does not queue behind running JS or pending awaits.
+/// allocator and execution windows. For `JsIsolateRuntime`, calling
+/// `getResourceUsage()` does not queue behind running JS or pending awaits.
 class JsResourceUsage {
   /// Current bytes held by QuickJS's runtime allocator (checked against
   /// [mallocLimit]).
@@ -480,20 +487,25 @@ class JsInterruptHandle {
   /// [JsInterruptReason.wallDeadline]).
   void expireDeadline() => _jsInterruptHandleExpireDeadline(_requirePtr);
 
-  /// Set a wall deadline relative to now. `null` or non-positive disables it.
+  /// Set a wall deadline relative to now.
+  ///
+  /// `null` or non-positive disables the deadline. Positive sub-millisecond
+  /// durations round up to 1 ms (matching `callTimeout`).
   void setDeadlineIn(Duration? delay) {
     _jsInterruptHandleSetDeadlineIn(
       _requirePtr,
-      delay == null ? 0 : delay.inMilliseconds,
+      resolveCallTimeoutMs(delay) ?? 0,
     );
   }
 
   /// Reset cumulative JS-execution budget to [budget] (from zero).
-  /// `null` or non-positive disables the budget.
+  ///
+  /// `null` or non-positive disables the budget. Positive sub-millisecond
+  /// durations round up to 1 ms (matching `callTimeout`).
   void resetBudget(Duration? budget) {
     _jsInterruptHandleResetBudget(
       _requirePtr,
-      budget == null ? 0 : budget.inMilliseconds,
+      resolveCallTimeoutMs(budget) ?? 0,
     );
   }
 
@@ -550,7 +562,7 @@ final DynamicLibrary _qjsLib = _openQuickJsLibrary();
 
 /// Exports that only exist in native builds matching this Dart code. Flutter
 /// tests load a prebuilt plugin and never rebuild it, so a stale library would
-/// otherwise only surface as a masked `JSError` deep inside value conversion.
+/// otherwise only surface as a masked `JsError` deep inside value conversion.
 const List<String> _requiredNativeSymbols = [
   'jsBeginCall',
   'jsEndCall',
@@ -715,10 +727,10 @@ class _RuntimeOpaque {
   final Map<int, JsRef> _ref = <int, JsRef>{};
   int _nextRefId = 1;
   bool eventLoopActive = false;
-  final ReceivePort _port;
+  ReceivePort? port;
   final int? memoryLimit;
   int? _dartObjectClassId;
-  _RuntimeOpaque(this._channel, this._port, this.memoryLimit);
+  _RuntimeOpaque(this._channel, this.port, this.memoryLimit);
 
   int? get dartObjectClassId => _dartObjectClassId;
 
@@ -865,7 +877,7 @@ Pointer<JSValue> channelDispacher(
 Pointer<JSRuntime> jsNewRuntime(
   _JSChannel callback,
   int timeout,
-  ReceivePort port, {
+  ReceivePort? port, {
   int? memoryLimit,
 }) {
   final rt = _jsNewRuntime(Pointer.fromFunction(channelDispacher), timeout);
@@ -906,7 +918,7 @@ final int Function() _jsTrimNativeHeap = _qjsLib
 /// Ask the C allocator to return free pages to the OS, and report whether it
 /// released anything. Unsupported allocators return `false`.
 ///
-/// Churning QuickJS engines (`dispose`, [JavascriptRuntime.reinitialize]) frees
+/// Churning QuickJS engines (`dispose`, `JsRuntime.hardReset`) frees
 /// thousands of small blocks whose pages the allocator keeps for reuse, so
 /// process RSS stays high while the live heap is tiny. This is the lever for
 /// giving those pages back; see `doc/wiki/guides/soak-rss-analysis.md`.
@@ -1152,7 +1164,7 @@ final void Function(Pointer<JSRuntime>) _jsFreeRuntime = _qjsLib
 
 /// Release Dart-side references while [ctx] is still valid.
 ///
-/// QuickJS contexts must be released before the runtime, but JSRef cleanup
+/// QuickJS contexts must be released before the runtime, but [JsRef] cleanup
 /// needs the context to free JSValues. Returning the leak report lets callers
 /// finish native teardown before surfacing the diagnostic.
 String? jsReleaseRuntimeRefs(Pointer<JSRuntime> rt, Pointer<JSContext> ctx) {
@@ -1312,7 +1324,7 @@ Pointer<JSValue> jsEval(
   malloc.free(utf8filename);
   final opaque = runtimeOpaques[jsGetRuntime(ctx)];
   if (opaque?.eventLoopActive ?? false) {
-    opaque!._port.sendPort.send(#eval);
+    opaque!.port?.sendPort.send(#eval);
   }
   return val;
 }
@@ -1816,7 +1828,10 @@ class JsTypedArrayTransfer {
     if (elementCount < 0) {
       throw ArgumentError.value(elementCount, 'elementCount');
     }
-    final maxElements = (1 << 53) ~/ kind.bytesPerElement;
+    // Guard against signed 64-bit integer overflow when multiplying
+    // `elementCount * kind.bytesPerElement`.
+    const maxInt64 = 0x7fffffffffffffff;
+    final maxElements = maxInt64 ~/ kind.bytesPerElement;
     if (elementCount > maxElements) {
       throw ArgumentError.value(
         elementCount,
@@ -2144,7 +2159,7 @@ Pointer<JSValue> jsCall(
   // the life of the runtime (same reason [jsEval] checks this flag).
   final opaque = runtimeOpaques[jsGetRuntime(ctx)];
   if (opaque?.eventLoopActive ?? false) {
-    opaque!._port.sendPort.send(#call);
+    opaque!.port?.sendPort.send(#call);
   }
   return jsRet;
 }

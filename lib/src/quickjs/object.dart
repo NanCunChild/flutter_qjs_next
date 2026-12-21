@@ -11,7 +11,11 @@ part of 'quickjs_runtime.dart';
 abstract class JsInvokable extends JsRef {
   dynamic invoke(List args, [dynamic thisVal]);
 
-  /// Releases this function reference (alias of [free]).
+  /// Decrements this reference count by one, releasing the underlying native
+  /// handle once the count drops below zero (alias of [free]).
+  ///
+  /// If [dup] was called to retain an additional reference, call [dispose] or
+  /// [free] once per matching retention.
   void dispose() => free();
 
   static dynamic _wrap(dynamic func) {
@@ -165,18 +169,24 @@ class JsError extends _IsolateEncodable implements Exception {
   );
 
   /// Returns a copy of this error with the given fields replaced.
+  ///
+  /// Set [clearCode], [clearCategory], or [clearInterruptReason] to `true` to
+  /// explicitly reset the corresponding nullable field to `null`.
   JsError copyWith({
     String? message,
     String? stack,
     String? code,
     String? category,
     JsInterruptReason? interruptReason,
+    bool clearCode = false,
+    bool clearCategory = false,
+    bool clearInterruptReason = false,
   }) => JsError._raw(
     message ?? this.message,
     stack ?? this.stack,
-    code ?? this.code,
-    category ?? this.category,
-    interruptReason ?? this.interruptReason,
+    clearCode ? null : (code ?? this.code),
+    clearCategory ? null : (category ?? this.category),
+    clearInterruptReason ? null : (interruptReason ?? this.interruptReason),
   );
 
   @override
@@ -257,8 +267,8 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
   void dispose() => free();
 
   @override
-  dynamic invoke(List<dynamic> arguments, [dynamic thisVal]) {
-    final jsRet = _invoke(arguments, thisVal);
+  dynamic invoke(List<dynamic> args, [dynamic thisVal]) {
+    final jsRet = _invoke(args, thisVal);
     final ctx = _ctx!;
     bool isException = jsIsException(jsRet) != 0;
     if (isException) {
@@ -272,17 +282,17 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
     }
   }
 
-  Pointer<JSValue> _invoke(List<dynamic> arguments, [dynamic thisVal]) {
+  Pointer<JSValue> _invoke(List<dynamic> args, [dynamic thisVal]) {
     final ctx = _ctx;
     final val = _val;
     if (ctx == null || val == null) {
       throw JsError("InternalError: JSValue released");
     }
-    final args = arguments.map((e) => _dartToJs(ctx, e)).toList();
+    final jsArgs = args.map((e) => _dartToJs(ctx, e)).toList();
     final jsThis = _dartToJs(ctx, thisVal);
-    final jsRet = jsCall(ctx, val, jsThis, args);
+    final jsRet = jsCall(ctx, val, jsThis, jsArgs);
     jsFreeValue(ctx, jsThis);
-    for (final jsArg in args) {
+    for (final jsArg in jsArgs) {
       jsFreeValue(ctx, jsArg);
     }
     return jsRet;
@@ -443,8 +453,8 @@ class _IsolateFunction extends JsInvokable implements _IsolateEncodable {
   }
 
   @override
-  Future invoke(List positionalArguments, [thisVal]) async {
-    final List dArgs = _encodeData(positionalArguments);
+  Future invoke(List args, [thisVal]) async {
+    final List dArgs = _encodeData(args);
     final dThisVal = _encodeData(thisVal);
     return _send({#args: dArgs, #thisVal: dThisVal});
   }

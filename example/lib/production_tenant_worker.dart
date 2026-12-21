@@ -103,9 +103,9 @@ class ProductionTenantWorker {
 
   /// Run a script with isolation policy from pool [JsResetMode].
   ///
-  /// [asJson] uses [JsRuntime.evalJson] (throws on error; no functions/Promises
-  /// in the result tree). Otherwise uses [JsRuntime.eval] and wraps [JsError]
-  /// into [StateError].
+  /// [asJson] uses [JsRuntime.evalJson] (no functions/Promises in the result
+  /// tree); otherwise uses [JsRuntime.eval]. Both paths throw [JsError] on JS
+  /// execution failure.
   ///
   /// Re-register host bridges in [setup] when using soft/hard reset.
   Future<Object?> run(
@@ -128,11 +128,7 @@ class ProductionTenantWorker {
       if (asJson) {
         return js.evalJson(source);
       }
-      try {
-        return js.eval(source);
-      } on JsError catch (e) {
-        throw StateError(e.toString());
-      }
+      return js.eval(source);
     });
   }
 
@@ -147,12 +143,7 @@ class ProductionTenantWorker {
     _ensureOpen();
     return _pool.withEngine((js) async {
       setup?.call(js);
-      final dynamic fn;
-      try {
-        fn = js.eval(functionSource);
-      } on JsError catch (e) {
-        throw StateError(e.toString());
-      }
+      final fn = js.eval(functionSource);
       if (fn is! JsInvokable) {
         throw StateError(
           'Expected JsInvokable from functionSource, got ${fn.runtimeType}',
@@ -205,12 +196,7 @@ class ProductionTenantWorker {
       } finally {
         setGlobal.dispose();
       }
-      final dynamic n;
-      try {
-        n = js.eval('globalThis.$globalName.byteLength');
-      } on JsError catch (e) {
-        throw StateError(e.toString());
-      }
+      final n = js.eval('globalThis.$globalName.byteLength');
       if (n is int) return n;
       if (n is num) return n.toInt();
       throw StateError('byteLength not numeric: $n');
@@ -225,12 +211,7 @@ class ProductionTenantWorker {
     _ensureOpen();
     return _pool.withEngine((js) async {
       setup?.call(js);
-      final dynamic v;
-      try {
-        v = js.eval(expression);
-      } on JsError catch (e) {
-        throw StateError(e.toString());
-      }
+      final v = js.eval(expression);
       if (v is Uint8List) return v;
       if (v is TypedData) {
         return Uint8List.view(

@@ -343,7 +343,9 @@ void _runJsIsolate(Map spawnMessage) async {
     SendPort? msgPort = msg[#port];
     try {
       final type = msg[#type];
-      if (type == #evaluate || type == #evaluateBundleEntry) {
+      if (type == #evaluate ||
+          type == #evaluateBundleEntry ||
+          type == #evalJson) {
         if (cancelError != null) throw cancelError!;
         final handleReason = interruptHandle?.reason ?? JsInterruptReason.none;
         if (handleReason != JsInterruptReason.none) {
@@ -392,10 +394,21 @@ void _runJsIsolate(Map spawnMessage) async {
           final raw = qjs.evalBytecode(bundle.modules[bundle.entry]!);
           data = await awaitResult(raw);
           break;
+        case #evalJson:
+          armInterrupts();
+          data = qjs._evalJsonString(
+            msg[#command] as String,
+            sourceUrl: msg[#name] as String?,
+          );
+          break;
+        case #runGC:
+          qjs.runGC();
+          data = null;
+          break;
         case #close:
           closed = true;
           data = false;
-          qjs._port.close();
+          qjs.stopDispatch();
           qjs.close();
           port.close();
           data = true;
@@ -519,7 +532,7 @@ class JsIsolateRuntime {
   final _JsAsyncModuleHandler? moduleHandler;
 
   /// Modules compiled to bytecode ahead of time. They are registered in the
-  /// worker's context before the first [evaluate], so imports of their names
+  /// worker's context before the first [eval], so imports of their names
   /// resolve locally: no [moduleHandler] round trip, no parked worker, and no
   /// per-module parse cost at runtime.
   final JsModuleBundle? bundle;
@@ -597,7 +610,7 @@ class JsIsolateRuntime {
     if (_closing) throw StateError('JsIsolateRuntime is closing');
     if (_hostFunctionsBound) {
       throw StateError(
-        'host functions must be registered before evaluate (inject-once)',
+        'host functions must be registered before eval (inject-once)',
       );
     }
     functions.forEach((k, v) {
@@ -662,7 +675,7 @@ class JsIsolateRuntime {
     if (_deadlineArmed) return;
     _deadlineArmed = true;
     final deadline = wallDeadline;
-    if (deadline == null || deadline.inMilliseconds <= 0) return;
+    if (deadline == null || deadline <= Duration.zero) return;
     _wallTimer = Timer(deadline, () {
       if (_terminated || _sendPort == null) return;
       _deadlineExpired = true;
@@ -877,8 +890,8 @@ class JsIsolateRuntime {
         #moduleSources: moduleSources,
         #hasModuleHandler: moduleHandler != null,
         #interruptHandle: jsInterruptHandleAddress(handle),
-        #wallDeadlineMs: wallDeadline?.inMilliseconds,
-        #executionBudgetMs: executionBudget?.inMilliseconds,
+        #wallDeadlineMs: resolveCallTimeoutMs(wallDeadline),
+        #executionBudgetMs: resolveCallTimeoutMs(executionBudget),
         #webApiModules: resolvedWebModules,
         #webApiUserAgent: webApis.userAgent,
         if (fetchOptions != null) ...{
@@ -1243,6 +1256,15 @@ class JsIsolateRuntime {
     return sendPort;
   }
 
+  void _attachHostFunctions(Map<dynamic, dynamic> msg) {
+    // Inject host functions once, on the first evaluation that follows
+    // setHostFunctions. Encoded as cross-isolate function refs.
+    if (_hostFunctions.isNotEmpty && !_hostFunctionsBound) {
+      msg[#functions] = _encodeData(_hostFunctions);
+      _hostFunctionsBound = true;
+    }
+  }
+
   Future<dynamic> _evalInternal(
     String command, {
     String? sourceUrl,
@@ -1259,12 +1281,7 @@ class JsIsolateRuntime {
     if (moduleSources != null && moduleSources.isNotEmpty) {
       msg[#moduleSources] = Map<String, String>.from(moduleSources);
     }
-    // Inject host functions once, on the first evaluation that follows
-    // setHostFunctions. Encoded as cross-isolate function refs.
-    if (_hostFunctions.isNotEmpty && !_hostFunctionsBound) {
-      msg[#functions] = _encodeData(_hostFunctions);
-      _hostFunctionsBound = true;
-    }
+    _attachHostFunctions(msg);
     return _sendRequest(sendPort, msg);
   }
 
@@ -1286,6 +1303,66 @@ class JsIsolateRuntime {
     moduleSources: moduleSources,
   );
 
+  /// Evaluates [code] in the worker isolate and decodes the result through a
+  /// single `JSON.stringify` transfer instead of recursive per-element FFI
+  /// and cross-isolate marshaling.
+  ///
+  /// The serialized JSON string crosses the isolate boundary once and is
+  /// decoded directly on the caller's isolate. Results must be
+  /// JSON-serializable (functions, Promises, and cyclic references are not
+  /// supported). Rejects with [JsError] on errors or interruptions.
+  Future<dynamic> evalJson(String code, {String? sourceUrl}) async {
+    final sendPort = await _acquireReadySendPort();
+    final msg = <dynamic, dynamic>{
+      #type: #evalJson,
+      #command: code,
+      #name: sourceUrl,
+    };
+    _attachHostFunctions(msg);
+    final raw = await _sendRequest(sendPort, msg);
+    return raw is String ? jsonDecode(raw) : null;
+  }
+
+  /// Evaluates multiple JSON-serializable JavaScript expressions in order in
+  /// the worker isolate and returns their decoded values in a single JSON
+  /// round-trip.
+  Future<List<dynamic>> evalJsonBatch(
+    Iterable<String> expressions, {
+    String? sourceUrl,
+  }) async {
+    if (_terminated || _terminating) {
+      throw StateError('JsIsolateRuntime was terminated');
+    }
+    if (_closing) throw StateError('JsIsolateRuntime is closing');
+    final items = expressions.toList(growable: false);
+    if (items.isEmpty) return const [];
+    final result = await evalJson(
+      buildEvalJsonBatchCode(items),
+      sourceUrl: sourceUrl,
+    );
+    return (result as List<dynamic>?) ?? const [];
+  }
+
+  /// Forces a QuickJS garbage-collection pass inside the worker isolate.
+  ///
+  /// No-op if no worker has been started or the runtime is closing or
+  /// terminated.
+  Future<void> runGC() async {
+    final sendPortFuture = _sendPort;
+    if (sendPortFuture == null || _terminated || _terminating || _closing) {
+      return;
+    }
+    try {
+      final sendPort = await sendPortFuture;
+      if (_terminated || _terminating || _closing || _sendPort == null) {
+        return;
+      }
+      await _sendRequest(sendPort, {#type: #runGC});
+    } catch (_) {
+      if (!_terminated && !_terminating && !_closing) rethrow;
+    }
+  }
+
   /// Evaluates the entry module of [bundle] in the worker.
   ///
   /// The whole graph is already compiled and registered, so this runs the entry
@@ -1300,10 +1377,7 @@ class JsIsolateRuntime {
     if (moduleSources != null && moduleSources.isNotEmpty) {
       msg[#moduleSources] = Map<String, String>.from(moduleSources);
     }
-    if (_hostFunctions.isNotEmpty && !_hostFunctionsBound) {
-      msg[#functions] = _encodeData(_hostFunctions);
-      _hostFunctionsBound = true;
-    }
+    _attachHostFunctions(msg);
     return _sendRequest(sendPort, msg);
   }
 }

@@ -72,7 +72,7 @@ class QuickJsRuntime extends JsRuntime {
   bool autoExecutePendingJobs;
 
   /// Max stack size for quickjs.
-  int stackSize;
+  final int stackSize;
 
   final int? _timeoutMs;
 
@@ -86,9 +86,10 @@ class QuickJsRuntime extends JsRuntime {
 
   /// QuickJS heap limit in bytes (`0` = unlimited; `null` or negative falls
   /// back to [kDefaultJsMemoryLimit]).
-  final int? memoryLimit;
+  final int memoryLimit;
 
-  final ReceivePort _port = ReceivePort();
+  ReceivePort? _port;
+  bool _dispatching = false;
 
   /// Handler function to manage js module.
   final _JsModuleHandler? moduleHandler;
@@ -153,12 +154,27 @@ class QuickJsRuntime extends JsRuntime {
     }
   }
 
+  ReceivePort _ensurePort() {
+    if (_disposed) {
+      throw StateError('QuickJsRuntime is disposed');
+    }
+    final existing = _port;
+    if (existing != null) return existing;
+    final created = ReceivePort();
+    _port = created;
+    final rt = _rt;
+    if (rt != null) {
+      runtimeOpaques[rt]?.port = created;
+    }
+    return created;
+  }
+
   void _ensureEngine() {
     if (_disposed) {
       throw StateError('QuickJsRuntime is disposed');
     }
     if (_rt != null) return;
-    final resolvedMemoryLimit = this.memoryLimit ?? 0;
+    final resolvedMemoryLimit = memoryLimit;
     final rt = jsNewRuntime(
       (ctx, type, ptr) {
         try {
@@ -242,6 +258,9 @@ class QuickJsRuntime extends JsRuntime {
     if (resolvedMemoryLimit > 0) {
       jsSetMemoryLimit(rt, resolvedMemoryLimit);
     }
+    if (_dispatching) {
+      runtimeOpaques[rt]?.eventLoopActive = true;
+    }
     _rt = rt;
     final ctx = jsNewContext(rt);
     _ctx = ctx;
@@ -254,9 +273,12 @@ class QuickJsRuntime extends JsRuntime {
     }
   }
 
-  /// Free Runtime and Context. After [dispose], the engine cannot be reopened.
-  /// After [close] without [dispose], the next [eval] recreates the engine.
+  /// Free Runtime and Context and stop any active [dispatch] loop.
+  ///
+  /// After [dispose], the engine cannot be reopened. After [close] without
+  /// [dispose], the next [eval] recreates the engine cleanly.
   void close() {
+    stopDispatch();
     try {
       _releaseHostCaches();
     } catch (_) {}
@@ -378,17 +400,59 @@ class QuickJsRuntime extends JsRuntime {
     }
   }
 
-  /// Dispatch JavaScript Event loop.
+  /// Stops an active [dispatch] event loop cleanly without disposing the
+  /// runtime.
+  ///
+  /// Closing the underlying event-loop port allows the `Future` returned by
+  /// [dispatch] to complete and lets the isolate exit when idle. Subsequent
+  /// [eval] calls continue working normally, and calling [dispatch] again
+  /// starts a fresh loop.
+  void stopDispatch() {
+    _dispatching = false;
+    final rt = _rt;
+    if (rt != null) {
+      final opaque = runtimeOpaques[rt];
+      if (opaque != null) {
+        opaque.eventLoopActive = false;
+        opaque.port = null;
+      }
+    }
+    final port = _port;
+    _port = null;
+    if (port != null) {
+      try {
+        port.close();
+      } catch (_) {}
+    }
+  }
+
+  /// Dispatches the JavaScript event loop until [stopDispatch], [close], or
+  /// [dispose] is called.
   Future<void> dispatch() async {
+    if (_disposed) return;
+    final port = _ensurePort();
+    _dispatching = true;
     final rt = _rt;
     final opaque = rt == null ? null : runtimeOpaques[rt];
-    if (opaque != null) opaque.eventLoopActive = true;
+    if (opaque != null) {
+      opaque.port = port;
+      opaque.eventLoopActive = true;
+    }
     try {
-      await for (final _ in _port) {
+      await for (final _ in port) {
         _executePendingJob();
       }
     } finally {
-      if (opaque != null) opaque.eventLoopActive = false;
+      if (identical(_port, port)) {
+        _dispatching = false;
+        final currentRt = _rt;
+        final currentOpaque = currentRt == null
+            ? null
+            : runtimeOpaques[currentRt];
+        if (currentOpaque != null && identical(currentOpaque.port, port)) {
+          currentOpaque.eventLoopActive = false;
+        }
+      }
     }
   }
 
@@ -470,22 +534,10 @@ class QuickJsRuntime extends JsRuntime {
     rawEvalFlags: jsEvalModeToNativeFlag(evalMode),
   );
 
-  /// Evaluate js script and decode the result via a single `JSON.stringify`
-  /// round-trip instead of recursive per-element FFI marshaling.
-  ///
-  /// This is dramatically faster for large arrays/objects, but the result must
-  /// be JSON-serializable: functions, Promises and cyclic references are not
-  /// supported (they decode to `null` / are dropped, as with `JSON.stringify`).
-  @override
-  dynamic evalJson(String command, {String? sourceUrl}) {
+  String? _evalJsonString(String code, {String? sourceUrl}) {
     _ensureEngine();
     final ctx = _ctx!;
-    final jsval = jsEval(
-      ctx,
-      command,
-      sourceUrl ?? '<eval>',
-      kJsEvalFlagGlobal,
-    );
+    final jsval = jsEval(ctx, code, sourceUrl ?? '<eval>', kJsEvalFlagGlobal);
     if (jsIsException(jsval) != 0) {
       jsFreeValue(ctx, jsval);
       throw _parseJSException(ctx);
@@ -513,18 +565,31 @@ class QuickJsRuntime extends JsRuntime {
       jsFreeValue(ctx, jsonVal);
       throw _parseJSException(ctx);
     }
-    final String jsonStr;
+    final String? jsonStr;
     try {
       final jsonTag = jsValueGetTag(jsonVal);
       if (jsonTag != JSTag.STRING && jsonTag != JSTag.STRING_ROPE) {
-        return null;
+        jsonStr = null;
+      } else {
+        jsonStr = jsToCString(ctx, jsonVal);
       }
-      jsonStr = jsToCString(ctx, jsonVal);
     } finally {
       jsFreeValue(ctx, jsonVal);
     }
     _maybeDrainJobs();
-    return jsonDecode(jsonStr);
+    return jsonStr;
+  }
+
+  /// Evaluate js script and decode the result via a single `JSON.stringify`
+  /// round-trip instead of recursive per-element FFI marshaling.
+  ///
+  /// This is dramatically faster for large arrays/objects, but the result must
+  /// be JSON-serializable: functions, Promises and cyclic references are not
+  /// supported (they decode to `null` / are dropped, as with `JSON.stringify`).
+  @override
+  dynamic evalJson(String code, {String? sourceUrl}) {
+    final jsonStr = _evalJsonString(code, sourceUrl: sourceUrl);
+    return jsonStr == null ? null : jsonDecode(jsonStr);
   }
 
   Pointer<JSValue> _evalBytecodeNative(
@@ -584,7 +649,7 @@ class QuickJsRuntime extends JsRuntime {
 
   @override
   Uint8List compile(
-    String script,
+    String code,
     String fileName, {
     bool stripSource = false,
     bool asModule = false,
@@ -592,7 +657,7 @@ class QuickJsRuntime extends JsRuntime {
     _ensureEngine();
     final ctx = _ctx!;
     final rt = _rt!;
-    final scriptBytes = utf8.encode(script);
+    final scriptBytes = utf8.encode(code);
     final scriptPtr = malloc<Uint8>(
       scriptBytes.isEmpty ? 1 : scriptBytes.length + 1,
     );
@@ -643,9 +708,7 @@ class QuickJsRuntime extends JsRuntime {
     } catch (e) {
       JsLogger.error('disposeRuntimeChannelRegistry failed', e);
     }
-    try {
-      _port.close();
-    } catch (_) {}
+    stopDispatch();
     try {
       close();
     } on JsError catch (e) {
@@ -750,7 +813,7 @@ extension QuickJsRuntimeDiagnostics on QuickJsRuntime {
   /// Event-loop [ReceivePort] used by [QuickJsRuntime.dispatch], exposed for
   /// tests verifying zero message backlog when `dispatch()` is not running.
   @visibleForTesting
-  ReceivePort get debugEventLoopPort => _port;
+  ReceivePort get debugEventLoopPort => _ensurePort();
 
   /// Evaluates [code] with raw QuickJS `JS_EVAL_*` bitmask flags.
   dynamic evalRaw(

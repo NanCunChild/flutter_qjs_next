@@ -29,7 +29,25 @@ int normalizeJsMemoryLimitInternal(int? value) {
   return value;
 }
 
-/// Base interface for same-thread JavaScript runtimes.
+/// Package-internal helper that builds the JS array expression for
+/// [JsRuntime.evalJsonBatch] and `JsIsolateRuntime.evalJsonBatch`.
+///
+/// Inserts a trailing newline inside each parenthesized expression so a
+/// trailing `//` line comment cannot comment out the closing `)`.
+String buildEvalJsonBatchCode(List<String> expressions) =>
+    '[${expressions.map((expression) => '($expression\n)').join(',')}]';
+
+/// Interface for same-thread JavaScript runtimes implemented by
+/// `QuickJsRuntime`.
+///
+/// This class defines the engine contract (`eval`, `evalBytecode`, `evalJson`,
+/// `evalJsonBatch`, `awaitPromise`, `compile`, `registerModuleBytecode`,
+/// `executePendingJob`, `executePendingJobs`, `runGC`, `getMemoryUsage`,
+/// `getResourceUsage`, `softReset`, `hardReset`, `onMessage`, `dispose`).
+/// Web API installation and `sendMessage` channel setup are internal to
+/// `QuickJsRuntime`; external code should not subclass `JsRuntime` to customize
+/// runtime bootstrap — prefer composition, [onMessage], and [JsWebApis], or
+/// `implements JsRuntime` for test fakes.
 abstract class JsRuntime {
   /// Web platform APIs installed into this runtime and reinstalled after resets.
   JsWebApis get webApis => const JsWebApis();
@@ -67,15 +85,21 @@ abstract class JsRuntime {
   }) {
     final items = expressions.toList(growable: false);
     if (items.isEmpty) return const [];
-    final code = '[${items.map((expression) => '($expression)').join(',')}]';
-    final result = evalJson(code, sourceUrl: sourceUrl);
+    final result = evalJson(
+      buildEvalJsonBatchCode(items),
+      sourceUrl: sourceUrl,
+    );
     return (result as List<dynamic>?) ?? const [];
   }
 
   /// Awaits a JavaScript Promise (marshaled as a Dart [Future]) while pumping
   /// QuickJS pending jobs every 4 ms until completion or [timeout].
   ///
-  /// Non-Future values are returned directly.
+  /// Non-Future values are returned directly. When [timeout] elapses, the 4 ms
+  /// pump timer is cancelled immediately and the returned [Future] completes
+  /// with a [TimeoutException]; the underlying JavaScript Promise is not
+  /// cancelled automatically (pair with `JsInterruptHandle` or
+  /// `JsIsolateRuntime.interrupt()` to abort JS execution).
   Future<dynamic> awaitPromise(Object? value, {Duration? timeout}) async {
     if (value is! Future) return value;
 

@@ -151,7 +151,7 @@ void main() {
   });
 
   test(
-    'flutter_qjs_next.dart exports exact 27 canonical symbols with zero dart:ffi',
+    'flutter_qjs_next.dart exports exact 28 canonical symbols with zero dart:ffi',
     () {
       final mainEntry = File(
         '${root.path}/lib/flutter_qjs_next.dart',
@@ -171,6 +171,7 @@ void main() {
         'JsError',
         'JsErrorCode',
         'JsInvokable',
+        'JsRef',
         'JsInterruptHandle',
         'JsInterruptReason',
         'JsResourceUsage',
@@ -192,6 +193,7 @@ void main() {
         'kDefaultJsStackSize',
       };
       expect(exported, expectedMainSymbols);
+      expect(exported.length, 28);
     },
   );
 
@@ -208,6 +210,7 @@ void main() {
           'JsInvokable',
         ],
         'lib/src/quickjs/ffi.dart': [
+          'JsRef',
           'JsInterruptHandle',
           'JsResourceUsage',
           'JsMemoryUsage',
@@ -241,26 +244,38 @@ void main() {
     },
   );
 
-  test('diagnostics.dart exports exact 13 diagnostics/low-level symbols', () {
-    final diagEntry = File(
-      '${root.path}/lib/diagnostics.dart',
-    ).readAsStringSync();
-    final exported = _extractExportedShowNames(diagEntry);
-    const expectedDiagSymbols = <String>{
-      'JsNativeHeapUsage',
-      'readNativeHeapUsage',
-      'trimNativeHeap',
-      'JsBridgeStats',
-      'readBridgeStatsReport',
-      'resetBridgeStats',
-      'JsTypedArrayTransfer',
-      'JsTypedArrayKind',
-      'JsRef',
-      'QuickJsRuntimeDiagnostics',
-      'jsAllocBuffer',
-      'jsFreeBuffer',
-      'jsMemcpy',
-    };
-    expect(exported, expectedDiagSymbols);
-  });
+  test(
+    'diagnostics.dart exports exact 12 symbols with zero overlap with main entry',
+    () {
+      final mainEntry = File(
+        '${root.path}/lib/flutter_qjs_next.dart',
+      ).readAsStringSync();
+      final diagEntry = File(
+        '${root.path}/lib/diagnostics.dart',
+      ).readAsStringSync();
+      final mainExported = _extractExportedShowNames(mainEntry);
+      final diagExported = _extractExportedShowNames(diagEntry);
+      const expectedDiagSymbols = <String>{
+        'JsNativeHeapUsage',
+        'readNativeHeapUsage',
+        'trimNativeHeap',
+        'JsBridgeStats',
+        'readBridgeStatsReport',
+        'resetBridgeStats',
+        'JsTypedArrayTransfer',
+        'JsTypedArrayKind',
+        'QuickJsRuntimeDiagnostics',
+        'jsAllocBuffer',
+        'jsFreeBuffer',
+        'jsMemcpy',
+      };
+      expect(diagExported, expectedDiagSymbols);
+      expect(diagExported.length, 12);
+      expect(
+        mainExported.intersection(diagExported),
+        isEmpty,
+        reason: 'flutter_qjs_next.dart and diagnostics.dart must be disjoint',
+      );
+    },
+  );
 }

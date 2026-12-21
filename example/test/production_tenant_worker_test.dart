@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:flutter_qjs_example/production_tenant_worker.dart';
@@ -39,13 +40,25 @@ void main() {
     expect(map['b'], [true, null, 'x']);
   });
 
-  test('evaluate error becomes StateError', () async {
+  test('eval and evalJson errors both propagate as JsError', () async {
     final worker = ProductionTenantWorker(maxSize: 1, timeoutMs: 1000);
     addTearDown(worker.dispose);
 
     await expectLater(
       worker.run('throw new Error("boom")'),
-      throwsA(isA<StateError>()),
+      throwsA(
+        isA<JsError>().having((e) => e.message, 'message', contains('boom')),
+      ),
+    );
+    await expectLater(
+      worker.run('throw new Error("boom-json")', asJson: true),
+      throwsA(
+        isA<JsError>().having(
+          (e) => e.message,
+          'message',
+          contains('boom-json'),
+        ),
+      ),
     );
   });
 

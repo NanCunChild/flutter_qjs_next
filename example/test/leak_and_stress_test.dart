@@ -105,7 +105,7 @@ void main() {
       addTearDown(js.dispose);
 
       js.eval('setTimeout(() => { globalThis.old = true }, 20)');
-      (js as QuickJsRuntime).softReset();
+      js.softReset();
       js.eval('globalThis.count = 0');
       js.eval('setTimeout(() => { globalThis.count += 1 }, 60)');
 
@@ -119,7 +119,7 @@ void main() {
       addTearDown(js.dispose);
 
       js.eval('setTimeout(() => { globalThis.old = true }, 20)');
-      (js as QuickJsRuntime).hardReset();
+      js.hardReset();
       js.eval('globalThis.count = 0');
       js.eval('setTimeout(() => { globalThis.count += 1 }, 60)');
 
@@ -193,7 +193,7 @@ void main() {
 
   group('create/dispose stress', () {
     test('close recreates the standard JavaScript environment', () {
-      final js = createJsRuntime() as QuickJsRuntime;
+      final js = createJsRuntime();
       addTearDown(js.dispose);
 
       js.close();
@@ -285,7 +285,7 @@ void main() {
       addTearDown(unlimitedRuntime.dispose);
 
       expect(
-        (factoryRuntime as QuickJsRuntime).memoryLimit,
+        factoryRuntime.memoryLimit,
         kDefaultJsMemoryLimit,
       );
       expect(directRuntime.memoryLimit, kDefaultJsMemoryLimit);

@@ -1,13 +1,18 @@
 import 'src/quickjs/ffi.dart' show JsInterruptHandle;
 import 'src/quickjs/quickjs_runtime.dart' show QuickJsRuntime;
-import 'src/runtime_base.dart' show JsRuntime, kDefaultJsMemoryLimit;
+import 'src/runtime_base.dart' show kDefaultJsMemoryLimit;
 import 'src/web/web_apis.dart' show JsWebApis;
 
 export 'src/eval_mode.dart' show JsEvalMode;
 export 'src/logger.dart' show JsLogHandler, JsLogLevel, JsLogger;
 export 'src/module_bundle.dart' show JsModuleBundle;
 export 'src/quickjs/ffi.dart'
-    show JsInterruptHandle, JsInterruptReason, JsMemoryUsage, JsResourceUsage;
+    show
+        JsInterruptHandle,
+        JsInterruptReason,
+        JsMemoryUsage,
+        JsRef,
+        JsResourceUsage;
 export 'src/quickjs/quickjs_runtime.dart'
     show JsError, JsErrorCode, JsInvokable, JsIsolateRuntime, QuickJsRuntime;
 export 'src/runtime_base.dart'
@@ -23,13 +28,11 @@ export 'src/web/web_apis.dart'
         JsWebApis,
         JsWebModule;
 
-/// Creates a same-thread [JsRuntime] backed by [QuickJsRuntime].
+/// Creates a same-thread [QuickJsRuntime].
 ///
 /// Each runtime owns an isolated QuickJS heap, channel registry, and Web API
-/// host. For high-churn workloads prefer [JsRuntimePool], or construct
-/// [QuickJsRuntime] directly when you need runtime-specific controls such as
-/// `dispatch()` or `close()`.
-JsRuntime createJsRuntime({
+/// host. For high-churn workloads prefer [JsRuntimePool].
+QuickJsRuntime createJsRuntime({
   String Function(String name)? moduleHandler,
   int? stackSize,
   Duration? callTimeout,

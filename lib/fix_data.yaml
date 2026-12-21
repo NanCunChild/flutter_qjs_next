@@ -136,7 +136,7 @@ transforms:
     date: 2026-12-21
     element:
       uris:
-        - 'package:flutter_qjs_next/diagnostics.dart'
+        - 'package:flutter_qjs_next/flutter_qjs_next.dart'
       class: 'JSRef'
     changes:
       - kind: 'rename'

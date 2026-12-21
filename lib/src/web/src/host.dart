@@ -14,7 +14,8 @@ class WebApiHost {
   _FetchHost? _fetch;
   bool _disposed = false;
 
-  /// Module bytecode, compiled once per process and shared by all engines.
+  /// Module bytecode, compiled once per isolate and shared by all engines in
+  /// that isolate.
   static final Map<String, Uint8List> _bytecode = {};
   static final Random _random = Random.secure();
 
