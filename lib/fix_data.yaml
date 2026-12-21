@@ -132,15 +132,32 @@ transforms:
       - kind: 'rename'
         newName: 'JsNativeHeapUsage'
 
+  - title: "Move 'JsRef' to 'flutter_qjs_next.dart'"
+    date: 2026-12-21
+    element:
+      uris:
+        - 'package:flutter_qjs_next/diagnostics.dart'
+      class: 'JsRef'
+    changes:
+      - kind: 'replacedBy'
+        newElement:
+          uris:
+            - 'package:flutter_qjs_next/flutter_qjs_next.dart'
+          class: 'JsRef'
+
   - title: "Rename 'JSRef' to 'JsRef'"
     date: 2026-12-21
     element:
       uris:
         - 'package:flutter_qjs_next/flutter_qjs_next.dart'
+        - 'package:flutter_qjs_next/diagnostics.dart'
       class: 'JSRef'
     changes:
-      - kind: 'rename'
-        newName: 'JsRef'
+      - kind: 'replacedBy'
+        newElement:
+          uris:
+            - 'package:flutter_qjs_next/flutter_qjs_next.dart'
+          class: 'JsRef'
 
   # --- Identical-signature method renames ---
   - title: "Rename 'reinitialize' to 'hardReset'"
@@ -219,3 +236,36 @@ transforms:
     changes:
       - kind: 'rename'
         newName: 'getResourceUsage'
+
+  - title: "Rename 'withEngine' to 'withRuntime' on JsRuntimePool"
+    date: 2026-12-21
+    element:
+      uris:
+        - 'package:flutter_qjs_next/flutter_qjs_next.dart'
+      method: 'withEngine'
+      inClass: 'JsRuntimePool'
+    changes:
+      - kind: 'rename'
+        newName: 'withRuntime'
+
+  - title: "Rename 'idleEngines' to 'idleRuntimes' on JsRuntimePool"
+    date: 2026-12-21
+    element:
+      uris:
+        - 'package:flutter_qjs_next/flutter_qjs_next.dart'
+      getter: 'idleEngines'
+      inClass: 'JsRuntimePool'
+    changes:
+      - kind: 'rename'
+        newName: 'idleRuntimes'
+
+  - title: "Rename 'transferred' to 'isTransferred' on JsTypedArrayTransfer"
+    date: 2026-12-21
+    element:
+      uris:
+        - 'package:flutter_qjs_next/diagnostics.dart'
+      getter: 'transferred'
+      inClass: 'JsTypedArrayTransfer'
+    changes:
+      - kind: 'rename'
+        newName: 'isTransferred'
