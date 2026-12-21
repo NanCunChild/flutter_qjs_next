@@ -101,8 +101,8 @@ Future<dynamic> awaitPromise(
 
 - **`eval`** converts and returns the JS value directly (or a Dart `Future` for a JS Promise) and **throws `JsError`** on JS exceptions. Use `evalMode: JsEvalMode.global` (default) for classic scripts or `evalMode: JsEvalMode.module` for ES modules.
 - **`evalJson`** runs the script, calls the native `JSON.stringify` captured at context creation (immune to script tampering of `globalThis.JSON`), and `jsonDecode`s in Dart.
-  - **Fast** for large JSON-serializable arrays/objects
-  - Result must be JSON-serializable (functions, Promises, cycles dropped / `null` as with `JSON.stringify`)
+  - **Fast** for large JSON-serializable object trees
+  - Result must be synchronous and JSON-serializable (functions / `undefined` decode to `null`, Promises serialize as empty objects `{}`, cyclic references throw `JsError`)
   - Throws `JsError` on JS exception
 - **`evalJsonBatch`** evaluates multiple expressions in one native round trip (safely handling expressions ending with `//` single-line comments) and decodes the resulting JSON list.
 - **`awaitPromise`** returns non-`Future` values immediately, or awaits a `Future` returned by `eval` while pumping QuickJS jobs every 4 ms with a cancellable timer. When `timeout` elapses, the 4 ms timer stops immediately and the returned `Future` fails with `TimeoutException`, without cancelling the underlying JS Promise (pair with `JsInterruptHandle.cancel()` or `JsIsolateRuntime.interrupt()` to abort JS work).
@@ -153,16 +153,16 @@ qjs.lastInterruptReason;                              // JsInterruptReason
 await qjs.dispose(grace: const Duration(seconds: 1)); // terminal teardown (alias of terminate())
 ```
 
-- **`evalJson` / `evalJsonBatch`**: evaluates inside the worker isolate, runs QuickJS's native `JSON.stringify`, transfers a single `String` across the isolate boundary (avoiding recursive Dart object-graph serialization), and calls `jsonDecode` once on the caller's isolate.
+- **`evalJson` / `evalJsonBatch`**: evaluates inside the worker isolate, runs QuickJS's native `JSON.stringify`, transfers a single `String` across the isolate boundary (avoiding recursive Dart object-graph serialization), and calls `jsonDecode` once on the caller's isolate. Unlike `eval`, `evalJson` does not accept `moduleSources` / `evalMode` and does not await Promises (`Promise` serializes to `{}`).
 - **`runGC()`**: runs QuickJS garbage collection inside the worker isolate (no-op if no worker has started or the runtime is closing/terminated).
 - **`webApis:`**: supports `JsWebApis.none()`, `JsWebApis()`, `JsWebApis.standard(...)`, custom `modules:`, and `fetch:` with host-bridged `allowUrl` (invoked asynchronously on the host isolate per request and redirect hop). Each worker isolate compiles selected Web API bytecode once per isolate. Custom `JsFetchOptions.handler` callbacks cannot cross isolates and are rejected synchronously in the constructor with `ArgumentError`.
 - **`interrupt([reason])`** sets the native atomic cancel flag, rejects pending host calls with a structured `CancellationError` carrying your custom reason, and sends an out-of-band cancel signal that aborts unsettled pure-JS Promises and Web API timers.
-- **`close()`** is graceful and idempotent while in progress: it waits for the current `eval` via the worker command queue, resets interrupt state, tears down the worker isolate, and lets a later `eval()` spawn a fresh worker. `close()` after `terminate()` / `dispose()` is a no-op returning `null`.
+- **`close()`** returns `Future<void>`, is graceful and idempotent while in progress: it waits for the current `eval` via the worker command queue, resets interrupt state, tears down the worker isolate cleanly, and lets a later `eval()` spawn a fresh worker (preserving constructor-supplied `bundle`, `moduleSources`, `moduleHandler`, `webApis`, and `hostFunctions`). Calling `close()` when not running or after `terminate()` / `dispose()` is a no-op.
 - **`terminate({grace})`** and **`dispose({grace})`** (identical terminal teardown) immediately cancel the shared native handle, reject pending host calls, wait up to `grace`, fall back to `Isolate.kill(priority: Isolate.immediate)`, and enter a **terminal state** that cannot be reopened by subsequent `eval()` calls.
 - **`getResourceUsage()`** reads the shared native metrics block directly on the host isolate (synchronous, O(1), non-blocking even while JS is stuck in a tight synchronous loop). **`await getMemoryUsage()`** is handled out-of-band on the worker isolate so it responds even while an `eval` is suspended on an `await` (for a blocked tight loop, prefer `getResourceUsage()`).
 - **`eval(..., sourceUrl: ..., evalMode: ..., moduleSources: {...})`** and **`evalBundleEntry(moduleSources: {...})`** install module sources before evaluation, avoiding a `moduleHandler` round trip. Missing modules carry `code: JsErrorCode.moduleNotFound` (`'module_not_found'`) / `category: 'ModuleError'`.
 - **`wallDeadline`** starts at the first `eval`; positive sub-millisecond durations round up to `1 ms` (matching `callTimeout`), and a host timer expires the native deadline and abandons pending host calls and unsettled JS Promises at the deadline even while JS is idle. **`executionBudget`** counts only active JS windows between `jsBeginCall`/`jsEndCall`, excluding host waits and remote `moduleHandler` I/O (also rounding positive sub-millisecond durations up to `1 ms`).
-- Host functions (registered via the `hostFunctions:` constructor parameter or `setHostFunctions(...)`) are scoped to one worker session; late resolutions after termination are ignored, and `JsError` preserves `code` / `category` / `interruptReason` across the JS bridge.
+- Host functions passed to the constructor `hostFunctions:` parameter are preserved across `close()` + reopen; additional calls to `setHostFunctions(...)` merge by key for the current session before the first `eval`. Late resolutions after termination are ignored, and `JsError` preserves `code` / `category` / `interruptReason` across the JS bridge.
 - Process-wide C heap accounting (`readNativeHeapUsage()` / `trimNativeHeap()`) and `readBridgeStatsReport()` live in `package:flutter_qjs_next/diagnostics.dart`.
 - For a side-by-side comparison of `QuickJsRuntime` and `JsIsolateRuntime`, see the [Capability Matrix](../guides/migration-1-x-to-2-0.md#jsruntime--quickjsruntime-vs-jsisolateruntime-capability-matrix).
 
@@ -175,7 +175,7 @@ await qjs.dispose(grace: const Duration(seconds: 1)); // terminal teardown (alia
 | `close()` *(QuickJsRuntime)* | Stop any active `dispatch()` loop and free native runtime/context; next `eval` recreates the engine (unless disposed) |
 | `dispose()` | Idempotent terminal teardown: mark disposed, stop dispatch, free native heap, drop channels; **cannot reopen** |
 | `softReset()` | Replace `JSContext` on the same `JSRuntime`; clear globals / channels / timers; keep native heap + `engineInstanceId` (pool `JsResetMode.soft`) |
-| `hardReset()` | `close()` + clear channels + rotate `engineInstanceId` + reinitialize bridges & Web APIs (pool `JsResetMode.hard`) |
+| `hardReset()` | `close()` (stops any active `dispatch()` loop) + clear channels + rotate `engineInstanceId` + reinitialize bridges & Web APIs (pool `JsResetMode.hard`) |
 
 Always call **`dispose()`** when you own a runtime and are done.
 
@@ -189,7 +189,7 @@ qjs.stopDispatch(); // stops the loop cleanly while keeping qjs usable
 await loop;
 ```
 
-Lazily opens an internal `ReceivePort` and drains QuickJS pending jobs until `stopDispatch()`, `close()`, or `dispose()` closes the port. Never needed for normal sync `eval`, `setTimeout`, `fetch`, or `awaitPromise()` (and when unused, no `ReceivePort` is allocated at all).
+Lazily opens an internal `ReceivePort` and drains QuickJS pending jobs until `stopDispatch()`, `close()`, `hardReset()`, or `dispose()` closes the port. Only one `dispatch()` loop may run at a time (calling `dispatch()` concurrently throws `StateError` without disrupting the active loop). Never needed for normal sync `eval`, `setTimeout`, `fetch`, or `awaitPromise()` (and when unused, no `ReceivePort` is allocated at all).
 
 ## Related
 

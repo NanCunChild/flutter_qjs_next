@@ -22,12 +22,12 @@ import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 | Symbol | Role |
 |---|---|
 | `createJsRuntime(...)` | Create a configured `QuickJsRuntime` |
-| `JsRuntime` | Runtime contract implemented by `QuickJsRuntime` (`eval`, `evalJson`, `evalJsonBatch`, `evalBytecode`, `awaitPromise`, channels, GC, metrics) |
+| `JsRuntime` | Runtime interface (`abstract interface class`) implemented by `QuickJsRuntime` (`eval`, `evalJson`, `evalJsonBatch`, `evalBytecode`, `awaitPromise`, `onMessage`, `hasChannel`, `registeredChannels`, `removeChannel`, GC, metrics) |
 | `QuickJsRuntime` | Concrete in-isolate QuickJS engine (`moduleHandler`, `hostPromiseRejectionHandler`, `autoExecutePendingJobs`, `hasPendingJobs`, `dispatch`, `stopDispatch`, `close`, `takeInterruptReason`, `interruptHandle`) |
 | `JsIsolateRuntime` | QuickJS on a worker isolate (async `eval`, `evalJson`, `evalJsonBatch`, `evalBundleEntry`, `runGC`, `webApis:`, `bundle:`, `moduleSources:`, `hostFunctions:`, `wallDeadline`, `executionBudget`, `interrupt()`, `close()`, `terminate()` / `dispose()`, live `getResourceUsage()`, out-of-band `getMemoryUsage()`) |
 | `JsEvalMode` | Evaluation mode enum (`global`, `module`) |
 | `JsInvokable` | Callable handle to a JS function (`invoke(...)`, ref-counted `dispose()` / `free()`) |
-| `JsRef` | Reference-counted base class for native-backed JS handles (`dup`, `free`, `destroy`, `dupRecursive`, `freeRecursive`) |
+| `JsRef` | Reference-counted base class for native-backed JS handles (`dup`, `free`, `dupRecursive`, `freeRecursive`) |
 | `JsError` / `JsErrorCode` | Immutable JS exception (`implements Exception`; `final` `message`, `stack`, `code`, `category`, `interruptReason`; `JsError.structured`, `copyWith(..., clearCode:, clearCategory:, clearInterruptReason:)`) and stable error-code constants |
 | `JsInterruptHandle` / `JsInterruptReason` | Thread-safe cancel / deadline / execution-budget control block and structured interrupt causes (`none`, `timeout`, `cancelled`, `wallDeadline`, `executionBudget`, `memoryLimit`, `stack`) |
 | `JsRuntimePool` / `JsRuntimePoolConfig` / `JsResetMode` | Bounded multi-engine pool (`none` / `soft` / `hard`) |

@@ -8,7 +8,7 @@ QuickJS schedules Promise reactions and similar work as **jobs**.
 
 `QuickJsRuntime.autoExecutePendingJobs` defaults to **`true`**.
 
-After `eval`, `evalJson`, `evalBytecode`, and `evalRaw`, the runtime calls `executePendingJobs()`.
+After `eval`, `evalJson`, `evalBytecode`, and `evalRaw`, the runtime calls `executePendingJobs()` (note: `JsInvokable.invoke()` does not auto-drain jobs; call `executePendingJobs()` or `awaitPromise()` when invoking async JS functions directly).
 
 Implications:
 
@@ -77,7 +77,7 @@ js.stopDispatch();
 await loop;
 ```
 
-Lazily opens an internal `ReceivePort` and consumes notifications until `stopDispatch()`, `close()`, or `dispose()` closes the port. Use only when native/async paths notify the port and you need continuous job execution. Do not start `dispatch()` if you only use sync `eval`, `setTimeout`, `fetch`, or `awaitPromise` — when unused, no `ReceivePort` is allocated at all.
+Lazily opens an internal `ReceivePort` and consumes notifications until `stopDispatch()`, `close()`, `hardReset()`, or `dispose()` closes the port. Only one `dispatch()` loop may run at a time (concurrent calls throw `StateError` without affecting the active loop). Use only when native/async paths notify the port and you need continuous job execution. Do not start `dispatch()` if you only use sync `eval`, `setTimeout`, `fetch`, or `awaitPromise` — when unused, no `ReceivePort` is allocated at all.
 
 ## Typical async eval pattern
 

@@ -22,7 +22,7 @@ The package now exposes exactly **two** disjoint public Dart entrypoints with ze
 ### Direct upgrade (`1.6.x` / `1.7.0` → `2.0.0`)
 
 1. Replace all legacy `import` statements with `package:flutter_qjs_next/flutter_qjs_next.dart` (plus `package:flutter_qjs_next/diagnostics.dart` if needed).
-2. Run `dart fix --apply` (using the shipped `lib/fix_data.yaml`, Dart automatically fixes all 13 renamed types and 7 identical-signature renamed methods directly on `2.0.0`).
+2. Run `dart fix --apply` (using the shipped `lib/fix_data.yaml`, Dart automatically rewrites renamed types, `JsRef`/`JSRef` moved out of `diagnostics.dart`, and identical-signature renamed members directly on `2.0.0` — note that `const` constructor calls to removed `1.6.x` class names such as `const JsEnginePoolConfig(...)` report `creation_with_non_type` on a direct upgrade and must be renamed manually; two-step `1.6.x → 1.7.0 → 2.0.0` upgrades rewrite them automatically).
 3. Apply the manual semantic migrations below (`eval*`, `callTimeout`, `awaitPromise`, `JsError` immutability, `JsTypedArrayTransfer.of`, `stopDispatch`, etc.) until `flutter analyze` reports **0 issues**.
 
 ---
@@ -57,14 +57,14 @@ Symbols marked **Auto (`dart fix`)** are rewritten automatically by `dart fix --
 | `IsolateQjs` | `JsIsolateRuntime` | `flutter_qjs_next.dart` | Auto (`dart fix`) |
 | `JSError` | `JsError` | `flutter_qjs_next.dart` | Auto (`dart fix`) |
 | `JSInvokable` | `JsInvokable` | `flutter_qjs_next.dart` | Auto (`dart fix`) |
-| `JSRef` | `JsRef` | `flutter_qjs_next.dart` | Auto (`dart fix`; promoted from `diagnostics.dart` in 2.0.0) |
+| `JSRef` | `JsRef` | `flutter_qjs_next.dart` | Auto (`dart fix` via `replacedBy` — also migrates `JsRef`/`JSRef` from `diagnostics.dart`-only files and adds the main import automatically) |
 | `JsEnginePool` | `JsRuntimePool` | `flutter_qjs_next.dart` | Auto (`dart fix`) |
-| `JsEnginePoolConfig` | `JsRuntimePoolConfig` | `flutter_qjs_next.dart` | Auto (`dart fix`) |
+| `JsEnginePoolConfig` | `JsRuntimePoolConfig` | `flutter_qjs_next.dart` | Auto (`dart fix`) — on direct `1.6.x → 2.0.0` upgrade, `const JsEnginePoolConfig(...)` reports `creation_with_non_type` and must be renamed by hand (two-step via `1.7.0` fixes it automatically) |
 | `EngineResetMode` | `JsResetMode` | `flutter_qjs_next.dart` | Auto (`dart fix`) |
 | `FlutterQjsLogger` | `JsLogger` | `flutter_qjs_next.dart` | Auto (`dart fix`) |
 | `FlutterQjsLogLevel` | `JsLogLevel` | `flutter_qjs_next.dart` | Auto (`dart fix`) |
 | `FlutterQjsLogHandler` | `JsLogHandler` | `flutter_qjs_next.dart` | Auto (`dart fix`) |
-| `NativeHeapUsage` | `JsNativeHeapUsage` | `diagnostics.dart` | Auto (`dart fix`) |
+| `NativeHeapUsage` | `JsNativeHeapUsage` | `diagnostics.dart` | Auto (`dart fix`; rename `const NativeHeapUsage(...)` by hand on direct `1.6.x → 2.0.0` upgrade) |
 | `getJavascriptRuntime(...)` | `createJsRuntime(...)` | `flutter_qjs_next.dart` | Manual — now returns `QuickJsRuntime` directly; dropped no-op `forceJavascriptCoreOnAndroid`, `xhr`, `extraArgs`; `timeout` → `callTimeout` |
 | `JSEvalFlag` (`GLOBAL`, `MODULE`) | `JsEvalMode` (`global`, `module`) | `flutter_qjs_next.dart` | Manual — type-safe enum; use `QuickJsRuntimeDiagnostics.evalRaw` in `diagnostics.dart` if raw QuickJS bitmasks are required |
 | `JSTypedArrayType` (`UINT8`, …) | `JsTypedArrayKind` (`uint8`, …) | `diagnostics.dart` | Manual — type-safe enum with `bytesPerElement` |
@@ -99,8 +99,8 @@ Symbols marked **Auto (`dart fix`)** are rewritten automatically by `dart fix --
 | `handlePromise(res, {timeout})` | **Removed** | `awaitPromise(value, {timeout})` (built into `JsRuntime`) |
 | `reinitialize()` | **Renamed** (`dart fix`) | `hardReset()` |
 | `getEngineInstanceId()` | **Removed** | `engineInstanceId` property getter |
-| `setupBridge(name, fn)` | **Removed** | `onMessage(name, fn)` — returns `bool` (`false` if already registered) |
-| `JsRuntime.channelFunctionsRegistered` | **Privatized** | Instance-scoped `hasChannel(name)` and read-only `Set<String> get registeredChannels` |
+| `setupBridge(name, fn)` | **Removed** | `onMessage(name, fn)` — returns `bool` (`false` if already registered); unregister a single channel with `removeChannel(name)` |
+| `JsRuntime.channelFunctionsRegistered` | **Privatized** | Instance-scoped `hasChannel(name)`, `removeChannel(name)`, and read-only `Set<String> get registeredChannels` |
 | `sendMessage({channelName, args, uuid})` | **Removed** | Unsafe string-eval helper; use `onMessage` bridges or `JsInvokable.invoke` |
 | `callFunction(Pointer, Pointer)` | **Removed** | Use `JsInvokable.invoke(...)` (removes `dart:ffi` from `JsRuntime`) |
 | `convertValue<T>(res)` / `jsonStringify(res)` | **Removed** | Cast `eval(...)` directly or use `jsonEncode(eval(...))` |
@@ -109,9 +109,9 @@ Symbols marked **Auto (`dart fix`)** are rewritten automatically by `dart fix --
 | `JsRuntime.debugEnabled` | **Removed** | `JsLogger.level = JsLogLevel.debug` (note broader scope in Section 5) |
 | `QuickJsRuntime(timeout: ms)` / `.timeout` | **Removed** | `QuickJsRuntime(callTimeout: Duration(...))` / `.callTimeout` |
 | `QuickJsRuntime.stackSize` / `.memoryLimit` | **Hardened** | Now `final int` (normalized non-null values) |
-| `QuickJsRuntime.port` | **Privatized** | Use `QuickJsRuntime.stopDispatch()` to stop an active `dispatch()` loop without disposing (`close()` also stops it cleanly); `debugEventLoopPort` on `QuickJsRuntimeDiagnostics` in `diagnostics.dart` is `@visibleForTesting` |
+| `QuickJsRuntime.port` | **Privatized** | Use `QuickJsRuntime.stopDispatch()` to stop an active `dispatch()` loop without disposing (`close()` and `hardReset()` also stop it cleanly); `debugEventLoopPort` on `QuickJsRuntimeDiagnostics` (`diagnostics.dart`, `@visibleForTesting`) lazily creates a port on read, returns a fresh port after `stopDispatch()` / `close()` / `hardReset()`, and throws `StateError` after `dispose()` |
 | `QuickJsRuntime.debugReferenceCount` | **Moved** | Extension getter on `QuickJsRuntimeDiagnostics` in `diagnostics.dart` |
-| `init()`, `createWebNatives()`, `initChannelFunctions()`, `releaseHostCaches()`, `disposeChannelFunctions()` | **Privatized** | See Section 4a below |
+| `init()`, `createWebNatives()`, `initChannelFunctions()`, `releaseHostCaches()`, `disposeChannelFunctions()` | **Privatized** | See Section 4a below (`JsRuntime` is now `abstract interface class JsRuntime`) |
 
 #### 4a. Un-deprecated 1.x Subclassing Hooks Privatized in 2.0.0
 
@@ -137,11 +137,13 @@ In `2.0.0`, `JsRuntime` is the public engine contract implemented by `QuickJsRun
 | `readResourceUsage()` | **Renamed** (`dart fix`) | `getResourceUsage()` (synchronous, O(1), non-blocking) |
 | `memoryUsage()` | **Renamed** (`dart fix`) | `getMemoryUsage()` (async, out-of-band) |
 | `timeout:` / `.timeout` | **Removed** | `callTimeout: Duration(...)` / `.callTimeout` |
-| *(new)* `evalJson(code, {sourceUrl})` | **Added** | Evaluates in worker, transfers a single JSON string across isolates, and decodes once on the caller's isolate |
+| `stackSize` / `memoryLimit` | **Hardened** | Now normalized non-null `final int` (matching `QuickJsRuntime`; constructor params still accept `int?`) |
+| `close()` | **Changed** | Now returns non-nullable `Future<void>` (was `Future<dynamic>?`); idempotent and no-op when not running or after termination |
+| *(new)* `evalJson(code, {sourceUrl})` | **Added** | Evaluates in worker, transfers a single JSON string across isolates, and decodes once on the caller's isolate (sync JSON only — does not accept `moduleSources`/`evalMode` and does not await Promises) |
 | *(new)* `evalJsonBatch(expressions, {sourceUrl})` | **Added** | Evaluates multiple JSON-serializable expressions in one cross-isolate JSON round-trip |
 | *(new)* `runGC()` | **Added** | Triggers a QuickJS GC pass inside the worker isolate (no-op if not started / closing / terminated) |
 | *(new)* `webApis:` constructor parameter | **Added** | Supports all `JsWebApis` presets/modules and `fetch` with host-bridged `allowUrl` (custom `JsFetchOptions.handler` throws `ArgumentError`) |
-| *(new)* `hostFunctions:` constructor parameter | **Added** | Shorthand equivalent to calling `setHostFunctions(...)` right after construction |
+| *(new)* `hostFunctions:` constructor parameter | **Added** | Preserved and rebound automatically across `close()` + reopen (unlike per-session `setHostFunctions(...)`) |
 | *(new)* `dispose({grace})` | **Added** | Terminal alias of `terminate({grace})` — cannot be reopened (unlike `close()`, which allows a subsequent `eval()` to recreate the worker) |
 
 #### `JsRuntime` / `QuickJsRuntime` vs `JsIsolateRuntime` Capability Matrix
@@ -149,7 +151,7 @@ In `2.0.0`, `JsRuntime` is the public engine contract implemented by `QuickJsRun
 | Capability | `QuickJsRuntime` (`JsRuntime`) | `JsIsolateRuntime` |
 |---|---|---|
 | Execution thread | Calling isolate (synchronous) | Dedicated background Dart `Isolate` (async) |
-| `eval` / `evalJson` / `evalJsonBatch` | Synchronous | `Future` (`evalJson*` transfers one JSON string) |
+| `eval` / `evalJson` / `evalJsonBatch` | Synchronous (`evalJson` is sync JSON-only) | `Future` (`eval` accepts `moduleSources`/`evalMode` and awaits Promises; `evalJson*` transfers one JSON string and does not await Promises or accept `moduleSources`) |
 | `evalBytecode` / `compile` / `registerModuleBytecode` | Supported | Use `bundle: JsModuleBundle` + `evalBundleEntry()` |
 | Promises | `awaitPromise(val, {timeout})` or `dispatch()` / `stopDispatch()` | Awaited automatically by `eval` / `evalBundleEntry` |
 | Host bridge | `onMessage(channel, fn)` (`sendMessage` in JS) | `hostFunctions:` / `setHostFunctions(...)` (inject-once) |
@@ -167,10 +169,12 @@ In `2.0.0`, `JsRuntime` is the public engine contract implemented by `QuickJsRun
 | Construction & cloning | Positional constructor only | Positional `JsError(...)`, named `JsError.structured(message: ..., ...)`, and immutable `copyWith(..., clearCode:, clearCategory:, clearInterruptReason:)` |
 | Machine-readable codes | Raw strings | `JsErrorCode` constants (`cancelled`, `moduleNotFound`, `isolateExited`, `isolateSpawnFailed`, `isolateInitFailed`, `isolateError`) |
 
-### `JsRuntimePoolConfig` (formerly `JsEnginePoolConfig`)
+### `JsRuntimePool` & `JsRuntimePoolConfig` (formerly `JsEnginePool*`)
 
 | 1.x Member | 2.0.0 Status | Replacement |
 |---|---|---|
+| `JsRuntimePool.withEngine(...)` | **Renamed** (`dart fix`) | `JsRuntimePool.withRuntime(...)` |
+| `JsRuntimePool.idleEngines` | **Renamed** (`dart fix`) | `JsRuntimePool.idleRuntimes` |
 | `timeout:` / `.timeout` | **Removed** | `callTimeout: Duration(...)` / `.callTimeout` |
 | `resetOnRelease:` / `.resetOnRelease` | **Removed** | `resetMode: JsResetMode.hard` (prefer `JsResetMode.soft` for multi-tenant isolation) |
 
@@ -182,14 +186,16 @@ In `2.0.0`, `JsRuntime` is the public engine contract implemented by `QuickJsRun
 | `setDeadlineIn(delay)` / `resetBudget(budget)` | **Behavioral fix** | Positive sub-millisecond durations now round up to `1 ms` (matching `callTimeout`), instead of truncating to `0` (disabled) |
 | `address`, `fromAddress(int)`, `attachToRuntime(Pointer)`, `detachFromRuntime(Pointer)` | **Privatized** | Internal FFI helpers only; pass `JsInterruptHandle` directly to `QuickJsRuntime(interruptHandle: ...)` or `createJsRuntime(interruptHandle: ...)` |
 
-### `JsModuleBundle`, `JsInvokable`, & `JsTypedArrayTransfer`
+### `JsModuleBundle`, `JsRef`, `JsInvokable`, & `JsTypedArrayTransfer`
 
 | 1.x Member | 2.0.0 Status | Replacement / Notes |
 |---|---|---|
 | `JsModuleBundle.evaluate(runtime)` | **Removed** | `JsModuleBundle.eval(runtime)` (returns value / Promise `Future` directly, throws `JsError`) |
+| `JsRef.runtimeRefId` / `JsRef.destroy()` | **Hardened** | `runtimeRefId` privatized; `destroy()` marked `@protected` (call `dispose()` or `free()` instead) |
 | `JsInvokable.free()` | **Kept** | Prefer `JsInvokable.dispose()` (ref-counted alias of `JsRef.free()`, paired with `dup()`) |
 | `JsTypedArrayTransfer.allocate({byteLength, type})` | **Removed** | `JsTypedArrayTransfer.of(JsTypedArrayKind kind, int elementCount)` (`diagnostics.dart`) — **element count, not bytes!** |
 | `JsTypedArrayTransfer.type` (`int`) | **Removed** | `JsTypedArrayTransfer.kind` (`JsTypedArrayKind`) |
+| `JsTypedArrayTransfer.transferred` | **Renamed** (`dart fix`) | `JsTypedArrayTransfer.isTransferred` |
 | `JsTypedArrayTransfer(ptr, byteLength, int type)` | **Changed** | `JsTypedArrayTransfer(ptr, byteLength, JsTypedArrayKind kind)` |
 
 > [!WARNING]
@@ -222,6 +228,11 @@ Beyond compile-time renames, check these runtime behavioral differences when upg
    - When `timeout` elapses, `awaitPromise` cancels its 4 ms job-pump `Timer` immediately and completes the Dart `Future` with `TimeoutException`, but the underlying JS Promise or host timer is not automatically aborted. Pair with `JsInterruptHandle.cancel()` or `JsIsolateRuntime.interrupt()` to cancel JS work.
 8. **Sub-millisecond deadline / budget rounding**:
    - Positive durations shorter than `1 ms` passed to `callTimeout`, `JsInterruptHandle.setDeadlineIn`, `JsInterruptHandle.resetBudget`, `JsIsolateRuntime.wallDeadline`, or `JsIsolateRuntime.executionBudget` now round **up to `1 ms`** consistently, rather than truncating to `0` (which previously disabled the limit silently).
+9. **`hardReset()` stops an active `dispatch()` loop**:
+   - `hardReset()` delegates to `close()`, which now calls `stopDispatch()` to prevent leaking a `ReceivePort`. `softReset()` keeps the same `JSRuntime` and event-loop port intact. If you run `dispatch()` on a pooled runtime configured with `JsResetMode.hard`, restart `dispatch()` after `release()` or switch to `JsResetMode.soft`. Calling `dispatch()` concurrently while a loop is already active throws `StateError` without disrupting the running loop.
+10. **Dart 3 class modifiers & `evalJson` Promise semantics**:
+    - `JsRuntime` is now `abstract interface class JsRuntime` (use `implements JsRuntime` for test fakes), and immutable data/config/handle classes (`JsError`, `JsInterruptHandle`, `JsMemoryUsage`, `JsResourceUsage`, `JsNativeHeapUsage`, `JsBridgeStats`, `JsRuntimePoolConfig`, `JsModuleBundle`, `JsWebApis`, `JsWebModule`, `JsFetchOptions`, `JsFetchRequest`, `JsFetchResponse`, `JsTypedArrayTransfer`) are `final class`.
+    - `evalJson()` uses native `JSON.stringify` without awaiting Promises, so a JS `Promise` serializes to an empty `Map` (`{}`), not `null`. Use `eval()` (plus `awaitPromise()` on `QuickJsRuntime`) whenever evaluating async code. Note also that `autoExecutePendingJobs` drains microtasks after `eval*`, not after `JsInvokable.invoke()`.
 
 ---
 
@@ -395,9 +406,10 @@ print(stats.allocCalls);
 
 ## 7. Post-Migration Verification Checklist
 
-1. `flutter analyze` reports **0 issues** across your project.
-2. No imports of `flutter_qjs.dart`, `quickjs/ffi.dart`, or other removed 1.x barrels remain.
-3. Every `eval()`, `evalBytecode()`, `evalJson()`, and `awaitPromise()` call handles `JsError` via `try / on JsError` (and places `on JsError` before `on Exception` where distinct handling is needed).
-4. Every migrated `JsTypedArrayTransfer.of(kind, elementCount)` call passes an **element count**, not a byte length.
-5. All owned `JsInvokable` handles call `dispose()`, and all owned runtimes/pools call `dispose()`.
-6. Run your test suite with `flutter test`.
+1. If upgrading directly from `1.6.x` to `2.0.0`, grep for any residual `const JsEnginePoolConfig(` or `const NativeHeapUsage(` calls (`dart fix` cannot rewrite `const` invocations of removed classes).
+2. `flutter analyze` reports **0 issues** across your project.
+3. No imports of `flutter_qjs.dart`, `quickjs/ffi.dart`, or other removed 1.x barrels remain.
+4. Every `eval()`, `evalBytecode()`, `evalJson()`, and `awaitPromise()` call handles `JsError` via `try / on JsError` (and places `on JsError` before `on Exception` where distinct handling is needed).
+5. Every migrated `JsTypedArrayTransfer.of(kind, elementCount)` call passes an **element count**, not a byte length.
+6. All owned `JsInvokable` handles call `dispose()`, and all owned runtimes/pools call `dispose()`.
+7. Run your test suite with `flutter test`.

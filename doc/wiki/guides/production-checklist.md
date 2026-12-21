@@ -65,7 +65,7 @@ final tenantPool = JsRuntimePool(
 | `soft` | Clears globals / channels / timers | New context | Multi-tenant default |
 | `hard` | Full native rebuild | New runtime + context; ~19 % less throughput in the soak, RSS no lower | Only when soft is not enough |
 
-Re-register bridges **inside** each `withEngine` lease when using soft/hard.
+Re-register bridges **inside** each `withRuntime` lease when using soft/hard.
 
 ---
 
@@ -140,7 +140,7 @@ Details: [Security](security.md).
 ## 6. Shutdown
 
 - [ ] `pool.dispose()` at app/feature teardown.  
-- [ ] No use of engines after `release` / after `withEngine` returns.  
+- [ ] No use of engines after `release` / after `withRuntime` returns.  
 - [ ] Single owned runtime: always `dispose()` when done.
 
 ---
@@ -195,7 +195,7 @@ final JsRuntimePool tenantPool = JsRuntimePool(
 );
 
 Future<Object?> runTenantScript(String source, {bool asJson = false}) {
-  return tenantPool.withEngine((js) async {
+  return tenantPool.withRuntime((js) async {
     if (asJson) return js.evalJson(source);
     return js.eval(source); // throws JsError on JS exception
   });

@@ -9,7 +9,7 @@ final registered = js.onMessage('log', (args) {
 ```
 
 - `onMessage` returns `true` when the channel is registered, or `false` if the channel name is **already** registered on this runtime instance.
-- Inspect registrations with **`js.hasChannel('log')`** and **`js.registeredChannels`** (unmodifiable `Set<String>`).
+- Inspect or unregister channels with **`js.hasChannel('log')`**, **`js.registeredChannels`** (unmodifiable `Set<String>`), and **`js.removeChannel('log')`** (returns `true` if removed, allowing clean re-registration without resetting JS state).
 - `dispose()`, `softReset()`, and `hardReset()` clear channel registrations for this runtime.
 
 ## Call from JavaScript

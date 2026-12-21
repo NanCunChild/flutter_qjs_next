@@ -39,7 +39,7 @@ final pool = JsRuntimePool(
   ),
 );
 
-final out = await pool.withEngine((js) async {
+final out = await pool.withRuntime((js) async {
   return js.eval('1 + 1');
 });
 
@@ -61,10 +61,10 @@ pool.dispose();
 | `maxSize` | Cap on live engines |
 | `size` / `idleCount` / `inUseCount` | Live pool counts |
 | `resetCount` / `disposeCount` | Cumulative reset and disposal counters |
-| `idleEngines` | Unmodifiable view of currently idle runtimes (diagnostic inspection only) |
+| `idleRuntimes` | Unmodifiable view of currently idle runtimes (diagnostic inspection only) |
 | `acquire` | Borrow; waits if all busy; optional timeout → `TimeoutException` |
 | `release` | Return (+ optional reset) |
-| `withEngine` | acquire → fn → release |
+| `withRuntime` | acquire → fn → release |
 | `dispose` | Fail waiters; dispose all engines |
 
 ### Custom factory
