@@ -1478,7 +1478,7 @@ final int Function() jsBridgeStatsMemcpyBytes = _qjsLib
 
 final void Function(int) jsBridgeStatsRecordCopy = _qjsLib
     .lookup<NativeFunction<Void Function(IntPtr)>>('jsBridgeStatsRecordCopy')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 final int Function() jsBridgeStatsCopyCalls = _qjsLib
     .lookup<NativeFunction<Uint64 Function()>>('jsBridgeStatsCopyCalls')
@@ -1792,7 +1792,16 @@ jsGetArrayBuffer = _qjsLib
         )
       >
     >('jsGetArrayBuffer')
-    .asFunction();
+    .asFunction(isLeaf: true);
+
+/// Reused isolate-local out-parameters for non-reentrant [jsGetArrayBuffer] and
+/// [jsGetTypedArrayData] probes, eliminating per-object `malloc`/`calloc` calls.
+final Pointer<IntPtr> jsArrayBufferSizeOut = calloc<IntPtr>();
+final Pointer<Uint64> _jsTypedArrayInfoOut = calloc<Uint64>(2);
+final Pointer<IntPtr> jsTypedArrayLengthOut = _jsTypedArrayInfoOut
+    .cast<IntPtr>();
+final Pointer<Int32> jsTypedArrayTypeOut =
+    (_jsTypedArrayInfoOut.cast<Uint8>() + sizeOf<IntPtr>()).cast<Int32>();
 
 /// TypedArray element kinds aligned strictly with QuickJS `JSTypedArrayEnum`.
 enum JsTypedArrayKind {
@@ -1950,7 +1959,7 @@ jsGetTypedArrayData = _qjsLib
         )
       >
     >('jsGetTypedArrayData')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 /// int32_t jsIsFunction(JSContext *ctx, JSValueConst *val)
 final int Function(Pointer<JSContext> ctx, Pointer<JSValue> val) jsIsFunction =
