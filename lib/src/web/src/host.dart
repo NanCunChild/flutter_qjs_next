@@ -1,8 +1,8 @@
 part of '../web_apis.dart';
 
 /// Web API state of one JS context: retained JS function handles, Dart timers
-/// and in-flight host work. Created by [JsRuntime.init] and released
-/// by [JsRuntime.releaseHostCaches] before the context is freed.
+/// and in-flight host work. Created during runtime initialization and released
+/// before the context is freed.
 class WebApiHost {
   WebApiHost._(this._runtime, this.config);
 

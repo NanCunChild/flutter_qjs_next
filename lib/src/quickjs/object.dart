@@ -7,9 +7,6 @@
  */
 part of 'quickjs_runtime.dart';
 
-@Deprecated('Use JsInvokable instead. Will be removed in 2.0.0.')
-typedef JSInvokable = JsInvokable;
-
 /// Callable handle to a JavaScript or Dart function across the QuickJS bridge.
 abstract class JsInvokable extends JsRef {
   dynamic invoke(List args, [dynamic thisVal]);
@@ -103,56 +100,31 @@ abstract final class JsErrorCode {
   static const String isolateError = 'isolate_error';
 }
 
-@Deprecated('Use JsError instead. Will be removed in 2.0.0.')
-typedef JSError = JsError;
-
-/// JS Error wrapper
+/// Immutable JavaScript exception wrapper implementing [Exception].
 class JsError extends _IsolateEncodable implements Exception {
-  late String _message;
-  late String _stack;
-  String? _code;
-  String? _category;
-  JsInterruptReason? _interruptReason;
-
-  String get message => _message;
-
-  @Deprecated('JsError will become immutable in 2.0.0; use copyWith() instead.')
-  set message(String value) => _message = value;
-
-  String get stack => _stack;
-
-  @Deprecated('JsError will become immutable in 2.0.0; use copyWith() instead.')
-  set stack(String value) => _stack = value;
+  final String message;
+  final String stack;
 
   /// Optional stable machine-readable error code (for example
   /// [JsErrorCode.moduleNotFound] or a host-defined value).
-  String? get code => _code;
-
-  @Deprecated('JsError will become immutable in 2.0.0; use copyWith() instead.')
-  set code(String? value) => _code = value;
+  final String? code;
 
   /// Optional error category / name (for example `ModuleError` or
   /// `CancellationError`).
-  String? get category => _category;
-
-  @Deprecated('JsError will become immutable in 2.0.0; use copyWith() instead.')
-  set category(String? value) => _category = value;
+  final String? category;
 
   /// Set when execution stopped because a native interrupt fired.
-  JsInterruptReason? get interruptReason => _interruptReason;
-
-  @Deprecated('JsError will become immutable in 2.0.0; use copyWith() instead.')
-  set interruptReason(JsInterruptReason? value) => _interruptReason = value;
+  final JsInterruptReason? interruptReason;
 
   JsError._raw(
-    this._message,
-    this._stack,
-    this._code,
-    this._category,
-    this._interruptReason,
+    this.message,
+    this.stack,
+    this.code,
+    this.category,
+    this.interruptReason,
   );
 
-  JsError(
+  factory JsError(
     Object? message, [
     Object? stack,
     String? code,
@@ -160,18 +132,21 @@ class JsError extends _IsolateEncodable implements Exception {
     JsInterruptReason? interruptReason,
   ]) {
     if (message is JsError) {
-      _message = message._message;
-      _stack = message._stack;
-      _code = code ?? message._code;
-      _category = category ?? message._category;
-      _interruptReason = interruptReason ?? message._interruptReason;
-    } else {
-      _message = message.toString();
-      _stack = (stack ?? StackTrace.current).toString();
-      _code = code;
-      _category = category;
-      _interruptReason = interruptReason;
+      return JsError._raw(
+        message.message,
+        message.stack,
+        code ?? message.code,
+        category ?? message.category,
+        interruptReason ?? message.interruptReason,
+      );
     }
+    return JsError._raw(
+      message.toString(),
+      (stack ?? StackTrace.current).toString(),
+      code,
+      category,
+      interruptReason,
+    );
   }
 
   /// Creates a structured [JsError] with named fields.
@@ -197,16 +172,16 @@ class JsError extends _IsolateEncodable implements Exception {
     String? category,
     JsInterruptReason? interruptReason,
   }) => JsError._raw(
-    message ?? _message,
-    stack ?? _stack,
-    code ?? _code,
-    category ?? _category,
-    interruptReason ?? _interruptReason,
+    message ?? this.message,
+    stack ?? this.stack,
+    code ?? this.code,
+    category ?? this.category,
+    interruptReason ?? this.interruptReason,
   );
 
   @override
   String toString() {
-    return _stack.isEmpty ? _message : "$_message\n$_stack";
+    return stack.isEmpty ? message : "$message\n$stack";
   }
 
   static JsError? _decode(Map obj) {
@@ -232,11 +207,11 @@ class JsError extends _IsolateEncodable implements Exception {
   @override
   Map _encode() {
     return {
-      #jsError: _message,
-      #jsErrorStack: _stack,
-      #jsErrorCode: _code,
-      #jsErrorCategory: _category,
-      #jsInterruptReason: _interruptReason?.index,
+      #jsError: message,
+      #jsErrorStack: stack,
+      #jsErrorCode: code,
+      #jsErrorCategory: category,
+      #jsInterruptReason: interruptReason?.index,
     };
   }
 }
@@ -355,38 +330,24 @@ class _IsolateHostSession {
   );
 }
 
-// Internal alias so library-internal references to IsolateFunction stay warning-free.
-// ignore: deprecated_member_use_from_same_package
-typedef _IsolateFunction = IsolateFunction;
-
-/// Dart function wrapper for isolate.
-@Deprecated(
-  'Use JsInvokable as the public handle type. '
-  'IsolateFunction will become private in 2.0.0.',
-)
-class IsolateFunction extends JsInvokable implements _IsolateEncodable {
+/// Internal cross-isolate callable wrapper (exposed publicly only as [JsInvokable]).
+class _IsolateFunction extends JsInvokable implements _IsolateEncodable {
   int? _isolateId;
   int? _localId;
   SendPort? _port;
   JsInvokable? _invokable;
   _IsolateHostSession? _session;
-  IsolateFunction._fromId(this._isolateId, this._port);
+  _IsolateFunction._fromId(this._isolateId, this._port);
 
   static int _nextLocalId = 1;
 
-  IsolateFunction._new(this._invokable, {_IsolateHostSession? session})
+  _IsolateFunction._new(this._invokable, {_IsolateHostSession? session})
     : _session = session {
     _localId = _nextLocalId++;
     _handlers[_localId!] = this;
   }
 
-  @Deprecated(
-    'Use JsIsolateRuntime.setHostFunctions() or pass hostFunctions to '
-    'JsIsolateRuntime(). Will be removed in 2.0.0.',
-  )
-  IsolateFunction(Function func) : this._new(_DartFunction(func));
-
-  IsolateFunction._withSession(Function func, _IsolateHostSession session)
+  _IsolateFunction._withSession(Function func, _IsolateHostSession session)
     : this._new(_DartFunction(func), session: session);
 
   static ReceivePort? _invokeHandler;

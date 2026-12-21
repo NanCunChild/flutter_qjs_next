@@ -205,9 +205,12 @@ void _runJsIsolate(Map spawnMessage) async {
   final QuickJsRuntime qjs;
   final JsModuleBundle? bundle;
   try {
+    final timeoutMs = spawnMessage[#timeout] as int?;
     qjs = QuickJsRuntime(
       stackSize: spawnMessage[#stackSize],
-      callTimeout: durationFromTimeoutMs(spawnMessage[#timeout] as int?),
+      callTimeout: timeoutMs != null && timeoutMs > 0
+          ? Duration(milliseconds: timeoutMs)
+          : null,
       memoryLimit: spawnMessage[#memoryLimit],
       interruptHandle: interruptHandle,
       webApis: workerWebApis,
@@ -452,9 +455,6 @@ void _runJsIsolate(Map spawnMessage) async {
 
 typedef _JsAsyncModuleHandler = Future<String> Function(String name);
 
-@Deprecated('Use JsIsolateRuntime instead. Will be removed in 2.0.0.')
-typedef IsolateQjs = JsIsolateRuntime;
-
 /// QuickJS runtime executing on a dedicated background Dart [Isolate].
 class JsIsolateRuntime {
   Future<SendPort>? _sendPort;
@@ -495,15 +495,11 @@ class JsIsolateRuntime {
   /// a budget across awaits and [wallDeadline] for a whole run deadline.
   final Duration? callTimeout;
 
-  /// Legacy millisecond per-call timeout getter. Prefer [callTimeout].
-  @Deprecated('Use callTimeout instead. Will be removed in 2.0.0.')
-  int? get timeout => _timeoutMs;
-
   /// Max memory for quickjs.
   final int? memoryLimit;
 
-  /// Maximum wall-clock duration from the first evaluate until the run is
-  /// abandoned (`null` or non-positive = off). Unlike [timeout], this spans
+  /// Maximum wall-clock duration from the first [eval] until the run is
+  /// abandoned (`null` or non-positive = off). Unlike [callTimeout], this spans
   /// async chunks; a host Timer also abandons pending host calls and unsettled
   /// JS Promises at the deadline while JS is idle.
   final Duration? wallDeadline;
@@ -561,17 +557,14 @@ class JsIsolateRuntime {
     this.bundle,
     this.moduleSources,
     this.stackSize,
-    Duration? callTimeout,
-    @Deprecated('Use callTimeout instead. Will be removed in 2.0.0.')
-    int? timeout,
+    this.callTimeout,
     this.memoryLimit,
     this.wallDeadline,
     this.executionBudget,
     this.hostPromiseRejectionHandler,
     this.webApis = const JsWebApis(),
     Map<String, Function>? hostFunctions,
-  }) : _timeoutMs = resolveCallTimeoutMs(callTimeout, timeout),
-       callTimeout = callTimeout ?? durationFromTimeoutMs(timeout) {
+  }) : _timeoutMs = resolveCallTimeoutMs(callTimeout) {
     final fetchOptions = webApis.fetch;
     if (fetchOptions?.handler != null) {
       throw ArgumentError(
@@ -1080,10 +1073,6 @@ class JsIsolateRuntime {
     return handle.getResourceUsage();
   }
 
-  /// Legacy alias for [getResourceUsage].
-  @Deprecated('Use getResourceUsage() instead. Will be removed in 2.0.0.')
-  JsResourceUsage? readResourceUsage() => getResourceUsage();
-
   /// Query the worker's detailed QuickJS heap usage (`JS_ComputeMemoryUsage`).
   ///
   /// Handled out-of-band by the worker so it does not wait behind an [eval]
@@ -1103,10 +1092,6 @@ class JsIsolateRuntime {
       return null;
     }
   }
-
-  /// Legacy alias for [getMemoryUsage].
-  @Deprecated('Use getMemoryUsage() instead. Will be removed in 2.0.0.')
-  Future<JsMemoryUsage?> memoryUsage() => getMemoryUsage();
 
   /// Free Runtime and close isolate thread that can be recreated when evaluated again.
   Future<dynamic>? close() {
@@ -1301,20 +1286,6 @@ class JsIsolateRuntime {
     moduleSources: moduleSources,
   );
 
-  /// Legacy evaluation entrypoint. Prefer [eval].
-  @Deprecated('Use eval() instead. Will be removed in 2.0.0.')
-  Future<dynamic> evaluate(
-    String command, {
-    String? name,
-    int? evalFlags,
-    Map<String, String>? moduleSources,
-  }) => _evalInternal(
-    command,
-    sourceUrl: name,
-    rawEvalFlags: evalFlags,
-    moduleSources: moduleSources,
-  );
-
   /// Evaluates the entry module of [bundle] in the worker.
   ///
   /// The whole graph is already compiled and registered, so this runs the entry
@@ -1335,9 +1306,4 @@ class JsIsolateRuntime {
     }
     return _sendRequest(sendPort, msg);
   }
-
-  /// Legacy alias for [evalBundleEntry].
-  @Deprecated('Use evalBundleEntry() instead. Will be removed in 2.0.0.')
-  Future<dynamic> evaluateBundleEntry({Map<String, String>? moduleSources}) =>
-      evalBundleEntry(moduleSources: moduleSources);
 }

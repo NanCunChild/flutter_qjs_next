@@ -1,13 +1,9 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'eval_result.dart';
 import 'quickjs/quickjs_runtime.dart';
 import 'runtime_base.dart';
 import 'web/web_apis.dart' show JsWebApis;
-
-// ignore: deprecated_member_use_from_same_package
-typedef _LegacyEvalResult = JsEvalResult;
 
 /// A set of ES modules compiled to QuickJS bytecode ahead of time.
 ///
@@ -152,14 +148,6 @@ class JsModuleBundle {
   dynamic eval(JsRuntime runtime) {
     install(runtime);
     return runtime.evalBytecode(modules[entry]!);
-  }
-
-  /// [install] the bundle and evaluate its entry module.
-  @Deprecated('Use eval() instead. Will be removed in 2.0.0.')
-  _LegacyEvalResult evaluate(JsRuntime runtime) {
-    install(runtime);
-    // ignore: deprecated_member_use_from_same_package
-    return runtime.evaluateBytecode(modules[entry]!);
   }
 
   /// Serialize to a single blob (for an asset, a cache file, or a message to

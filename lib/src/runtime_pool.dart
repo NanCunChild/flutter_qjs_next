@@ -1,19 +1,9 @@
 import 'dart:async';
 import 'dart:collection';
 
-import 'eval_result.dart' show durationFromTimeoutMs, resolveCallTimeoutMs;
 import 'quickjs/quickjs_runtime.dart';
 import 'runtime_base.dart';
 import 'web/web_apis.dart' show JsWebApis;
-
-@Deprecated('Use JsResetMode instead. Will be removed in 2.0.0.')
-typedef EngineResetMode = JsResetMode;
-
-@Deprecated('Use JsRuntimePoolConfig instead. Will be removed in 2.0.0.')
-typedef JsEnginePoolConfig = JsRuntimePoolConfig;
-
-@Deprecated('Use JsRuntimePool instead. Will be removed in 2.0.0.')
-typedef JsEnginePool = JsRuntimePool;
 
 /// How [JsRuntimePool] prepares an engine for the next lease on [JsRuntimePool.release].
 enum JsResetMode {
@@ -30,8 +20,11 @@ enum JsResetMode {
 /// Configuration for engines created by [JsRuntimePool].
 class JsRuntimePoolConfig {
   final int? stackSize;
-  final Duration? _callTimeout;
-  final int? _legacyTimeout;
+
+  /// Per-call wall-clock timeout applied to pooled engines (`null` or
+  /// non-positive = off).
+  final Duration? callTimeout;
+
   final int? memoryLimit;
 
   /// Web platform APIs installed into pooled engines.
@@ -40,44 +33,13 @@ class JsRuntimePoolConfig {
   /// Isolation strategy between leases. Default [JsResetMode.none].
   final JsResetMode resetMode;
 
-  /// Per-call wall-clock timeout applied to pooled engines (`null` or
-  /// non-positive = off).
-  Duration? get callTimeout =>
-      _callTimeout ?? durationFromTimeoutMs(_legacyTimeout);
-
-  /// Legacy millisecond timeout getter. Prefer [callTimeout].
-  @Deprecated('Use callTimeout instead. Will be removed in 2.0.0.')
-  int? get timeout =>
-      _legacyTimeout ?? resolveCallTimeoutMs(_callTimeout, null);
-
-  /// When true, equivalent to [JsResetMode.hard] if [resetMode] is omitted
-  /// (see constructor). Prefer setting [resetMode] explicitly.
-  @Deprecated(
-    'Use resetMode == JsResetMode.hard instead. Will be removed in 2.0.0.',
-  )
-  bool get resetOnRelease => resetMode == JsResetMode.hard;
-
   const JsRuntimePoolConfig({
     this.stackSize,
-    Duration? callTimeout,
-    @Deprecated('Use callTimeout instead. Will be removed in 2.0.0.')
-    int? timeout,
+    this.callTimeout,
     this.memoryLimit = kDefaultJsMemoryLimit,
     this.webApis = const JsWebApis(),
-    JsResetMode resetMode = JsResetMode.none,
-    @Deprecated(
-      'Use resetMode: JsResetMode.hard instead. Will be removed in 2.0.0.',
-    )
-    bool resetOnRelease = false,
-  }) : assert(
-         callTimeout == null || timeout == null,
-         'Specify either callTimeout or timeout, not both.',
-       ),
-       _callTimeout = callTimeout,
-       _legacyTimeout = timeout,
-       resetMode = resetOnRelease && resetMode == JsResetMode.none
-           ? JsResetMode.hard
-           : resetMode;
+    this.resetMode = JsResetMode.none,
+  });
 }
 
 /// Bounded pool of [JsRuntime] instances for multi-engine workloads.
@@ -120,14 +82,9 @@ class JsRuntimePool {
 
   JsRuntime _create() {
     if (_factory != null) return _factory();
-    final resolvedTimeoutMs = resolveCallTimeoutMs(
-      config._callTimeout,
-      config._legacyTimeout,
-    );
     return QuickJsRuntime(
       stackSize: config.stackSize,
-      callTimeout:
-          config._callTimeout ?? durationFromTimeoutMs(resolvedTimeoutMs),
+      callTimeout: config.callTimeout,
       memoryLimit: config.memoryLimit,
       webApis: config.webApis,
     );

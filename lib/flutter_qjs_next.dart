@@ -3,7 +3,7 @@ import 'src/quickjs/quickjs_runtime.dart' show QuickJsRuntime;
 import 'src/runtime_base.dart' show JsRuntime, kDefaultJsMemoryLimit;
 import 'src/web/web_apis.dart' show JsWebApis;
 
-export 'src/eval_result.dart' show JsEvalMode;
+export 'src/eval_mode.dart' show JsEvalMode;
 export 'src/logger.dart' show JsLogHandler, JsLogLevel, JsLogger;
 export 'src/module_bundle.dart' show JsModuleBundle;
 export 'src/quickjs/ffi.dart'

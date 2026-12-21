@@ -16,7 +16,6 @@ export 'src/quickjs/ffi.dart'
         jsAllocBuffer,
         jsFreeBuffer,
         jsMemcpy,
-        readBridgeStats,
         readBridgeStatsReport,
         readNativeHeapUsage,
         resetBridgeStats,

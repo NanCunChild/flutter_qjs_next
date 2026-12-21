@@ -1,22 +1,12 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart';
-
-import 'eval_result.dart';
+import 'eval_mode.dart';
 import 'quickjs/ffi.dart' show JsMemoryUsage, JsResourceUsage;
-import 'web/web_apis.dart';
+import 'web/web_apis.dart' show JsWebApis;
 
 export 'quickjs/ffi.dart' show JsMemoryUsage, JsResourceUsage;
-
-// Package-internal alias so legacy signatures stay 0-warning within lib/.
-// ignore: deprecated_member_use_from_same_package
-typedef _LegacyEvalResult = JsEvalResult;
-
-@Deprecated('Use JsRuntime instead. Will be removed in 2.0.0.')
-typedef JavascriptRuntime = JsRuntime;
 
 /// Default QuickJS heap limit for all runtime construction paths.
 const int kDefaultJsMemoryLimit = 64 * 1024 * 1024;
@@ -39,120 +29,16 @@ int normalizeJsMemoryLimitInternal(int? value) {
   return value;
 }
 
-/// Resolves the public memory-limit contract: zero is unlimited, while null
-/// and negative values fall back to the safe default.
-@Deprecated(
-  'Memory limit normalization is handled internally by QuickJsRuntime. '
-  'Will be removed in 2.0.0.',
-)
-int normalizeJsMemoryLimit(int? value) => normalizeJsMemoryLimitInternal(value);
-
-@Deprecated(
-  'FlutterJsPlatformEmpty is an unused stub and will be removed in 2.0.0.',
-)
-class FlutterJsPlatformEmpty extends JsRuntime {
-  @override
-  _LegacyEvalResult callFunction(
-    Pointer<NativeType> fn,
-    Pointer<NativeType> obj,
-  ) {
-    throw UnimplementedError();
-  }
-
-  @override
-  T? convertValue<T>(_LegacyEvalResult jsValue) {
-    throw UnimplementedError();
-  }
-
-  @override
-  void dispose() {}
-
-  @override
-  _LegacyEvalResult evaluate(String code, {String? sourceUrl}) {
-    throw UnimplementedError();
-  }
-
-  @override
-  Future<_LegacyEvalResult> evaluateAsync(String code, {String? sourceUrl}) {
-    throw UnimplementedError();
-  }
-
-  @override
-  int executePendingJob() {
-    throw UnimplementedError();
-  }
-
-  @override
-  String getEngineInstanceId() {
-    throw UnimplementedError();
-  }
-
-  @override
-  void initChannelFunctions() {
-    throw UnimplementedError();
-  }
-
-  @override
-  String jsonStringify(_LegacyEvalResult jsValue) {
-    throw UnimplementedError();
-  }
-
-  @override
-  dynamic evaluateJson(String code, {String? sourceUrl}) {
-    throw UnimplementedError();
-  }
-
-  @override
-  bool setupBridge(String channelName, void Function(dynamic args) fn) {
-    throw UnimplementedError();
-  }
-
-  @override
-  void setInspectable(bool inspectable) {
-    throw UnimplementedError();
-  }
-}
-
 /// Base interface for same-thread JavaScript runtimes.
 abstract class JsRuntime {
-  @Deprecated(
-    'Use JsLogger.level = JsLogLevel.debug instead. Will be removed in 2.0.0.',
-  )
-  static bool debugEnabled = false;
-
-  @protected
-  JsRuntime init() {
-    initChannelFunctions();
-    _webApiHost = WebApiHost.install(this, webApis, createWebNatives());
-    return this;
-  }
-
-  /// Web platform APIs installed by [init] and reinstalled after resets.
+  /// Web platform APIs installed into this runtime and reinstalled after resets.
   JsWebApis get webApis => const JsWebApis();
 
-  /// Engine-specific native helpers handed to the Web API layer, or `null`.
-  @protected
-  Object? createWebNatives() => null;
-
-  WebApiHost? _webApiHost;
-
-  @Deprecated('Will be removed in 2.0.0.')
-  Map<String, dynamic> localContext = {};
-
-  @Deprecated('Will be removed in 2.0.0.')
-  Map<String, dynamic> dartContext = {};
-
-  void dispose();
+  /// Stable unique identifier for this runtime instance.
+  String get engineInstanceId;
 
   static final Map<String, Map<String, Function(dynamic arg)>>
   _channelFunctionsRegistered = {};
-
-  @Deprecated(
-    'Use instance registeredChannels or hasChannel() instead. '
-    'Will be removed in 2.0.0.',
-  )
-  static Map<String, Map<String, Function(dynamic arg)>>
-  get channelFunctionsRegistered => _channelFunctionsRegistered;
 
   /// Evaluates [code] and returns the converted Dart value directly.
   ///
@@ -162,37 +48,15 @@ abstract class JsRuntime {
     String code, {
     String? sourceUrl,
     JsEvalMode evalMode = JsEvalMode.global,
-  }) {
-    // Fallback for legacy subclasses overriding only [evaluate].
-    // ignore: deprecated_member_use_from_same_package
-    final result = evaluate(code, sourceUrl: sourceUrl);
-    if (result.isError) {
-      final raw = result.rawResult;
-      if (raw is Object) throw raw;
-      throw StateError(result.stringResult);
-    }
-    return result.rawResult;
-  }
+  });
 
   /// Evaluates precompiled QuickJS [bytecode] and returns the converted Dart
   /// value directly, throwing `JsError` on failure.
-  dynamic evalBytecode(Uint8List bytecode) {
-    // ignore: deprecated_member_use_from_same_package
-    final result = evaluateBytecode(bytecode);
-    if (result.isError) {
-      final raw = result.rawResult;
-      if (raw is Object) throw raw;
-      throw StateError(result.stringResult);
-    }
-    return result.rawResult;
-  }
+  dynamic evalBytecode(Uint8List bytecode);
 
   /// Evaluates [code] and decodes the result through a single `JSON.stringify`
   /// round-trip instead of recursive per-element FFI marshaling.
-  dynamic evalJson(String code, {String? sourceUrl}) {
-    // ignore: deprecated_member_use_from_same_package
-    return evaluateJson(code, sourceUrl: sourceUrl);
-  }
+  dynamic evalJson(String code, {String? sourceUrl});
 
   /// Evaluates multiple JavaScript expressions and decodes the results through
   /// one JSON round-trip. Expressions must be JSON-serializable and are
@@ -211,20 +75,9 @@ abstract class JsRuntime {
   /// Awaits a JavaScript Promise (marshaled as a Dart [Future]) while pumping
   /// QuickJS pending jobs every 4 ms until completion or [timeout].
   ///
-  /// Non-Future values are returned directly. For 1.7.x migration convenience,
-  /// passing a legacy `JsEvalResult` unwraps `rawResult` (throwing `rawResult`
-  /// when `isError` is true).
+  /// Non-Future values are returned directly.
   Future<dynamic> awaitPromise(Object? value, {Duration? timeout}) async {
-    Object? target = value;
-    if (target is _LegacyEvalResult) {
-      if (target.isError) {
-        final raw = target.rawResult;
-        if (raw is Object) throw raw;
-        throw StateError(target.stringResult);
-      }
-      target = target.rawResult;
-    }
-    if (target is! Future) return target;
+    if (value is! Future) return value;
 
     var completed = false;
     Timer? pumpTimer;
@@ -245,8 +98,8 @@ abstract class JsRuntime {
     pumpJobs();
     try {
       final Future<dynamic> awaited = timeout != null
-          ? target.timeout(timeout)
-          : target;
+          ? value.timeout(timeout)
+          : value;
       return await awaited;
     } finally {
       stopPumping();
@@ -267,9 +120,7 @@ abstract class JsRuntime {
     String fileName, {
     bool stripSource = false,
     bool asModule = false,
-  }) {
-    throw UnimplementedError();
-  }
+  });
 
   /// Register module [bytecode] in the current context without running it, so
   /// that `import` of its name resolves from the context instead of calling the
@@ -278,57 +129,10 @@ abstract class JsRuntime {
   ///
   /// Registration belongs to one context: after [softReset] / [hardReset]
   /// the modules are gone and have to be registered again.
-  void registerModuleBytecode(Uint8List bytecode, {bool resolve = false}) {
-    throw UnimplementedError();
-  }
+  void registerModuleBytecode(Uint8List bytecode, {bool resolve = false});
 
-  @Deprecated('Use eval() instead. Will be removed in 2.0.0.')
-  _LegacyEvalResult evaluate(String code, {String? sourceUrl});
-
-  @Deprecated('Use evalBytecode() instead. Will be removed in 2.0.0.')
-  _LegacyEvalResult evaluateBytecode(Uint8List bytecode) {
-    throw UnimplementedError();
-  }
-
-  @Deprecated(
-    'Use evalBytecode() instead; evaluateAsyncBytecode was a synchronous '
-    'Future.value wrapper. Will be removed in 2.0.0.',
-  )
-  Future<_LegacyEvalResult> evaluateAsyncBytecode(Uint8List bytecode) {
-    throw UnimplementedError();
-  }
-
-  @Deprecated(
-    'Use eval() instead; evaluateAsync was a synchronous Future.value '
-    'wrapper. Will be removed in 2.0.0.',
-  )
-  Future<_LegacyEvalResult> evaluateAsync(String code, {String? sourceUrl});
-
-  @Deprecated('Use evalJson() instead. Will be removed in 2.0.0.')
-  dynamic evaluateJson(String code, {String? sourceUrl});
-
-  @Deprecated('Use evalJsonBatch() instead. Will be removed in 2.0.0.')
-  List<dynamic> evaluateJsonBatch(
-    Iterable<String> expressions, {
-    String? sourceUrl,
-  }) => evalJsonBatch(expressions, sourceUrl: sourceUrl);
-
-  @Deprecated('Use JsInvokable.invoke() instead. Will be removed in 2.0.0.')
-  _LegacyEvalResult callFunction(Pointer fn, Pointer obj);
-
-  @Deprecated(
-    'Use eval() and Dart type casts directly. Will be removed in 2.0.0.',
-  )
-  T? convertValue<T>(_LegacyEvalResult jsValue);
-
-  @Deprecated(
-    'Use dart:convert jsonEncode(eval(...)) directly. Will be removed in 2.0.0.',
-  )
-  String jsonStringify(_LegacyEvalResult jsValue);
-
-  @protected
-  void initChannelFunctions();
-
+  /// Execute a single pending QuickJS job (microtask / Promise reaction).
+  /// Returns `> 0` if a job ran, `0` if none were pending, or `< 0` on error.
   int executePendingJob();
 
   /// Drain the QuickJS job queue until empty or [maxJobs] jobs run.
@@ -356,13 +160,7 @@ abstract class JsRuntime {
   /// Drop native heap and re-run channel / Web API setup.
   /// Used by `JsRuntimePool` when resetting a leased engine with
   /// `JsResetMode.hard`. Default is no-op.
-  void hardReset() {
-    // ignore: deprecated_member_use_from_same_package
-    reinitialize();
-  }
-
-  @Deprecated('Use hardReset() instead. Will be removed in 2.0.0.')
-  void reinitialize() {}
+  void hardReset() {}
 
   /// Clear tenant state without destroying the native QuickJS engine.
   ///
@@ -373,46 +171,12 @@ abstract class JsRuntime {
   /// `QuickJsRuntime` implements a real wipe.
   void softReset() {}
 
-  /// Free Dart-side JS refs that must not outlive `close`; call before native free.
-  /// Cancels Web API timers and host work installed by [init].
-  @protected
-  void releaseHostCaches() {
-    final host = _webApiHost;
-    _webApiHost = null;
-    host?.dispose();
-  }
-
-  /// Dart → JS message helper. Prefer not to inject untrusted strings into
-  /// JS evaluation; use registered bridges + `sendMessage` from JS instead.
-  @Deprecated('Prefer JS-side sendMessage bridges; string eval is unsafe')
-  void sendMessage({
-    required String channelName,
-    required List<String> args,
-    String? uuid,
-  }) {
-    final safeChannel = jsonEncode(channelName);
-    final safeArgs = jsonEncode(args);
-    if (uuid != null) {
-      final safeUuid = jsonEncode(uuid);
-      // ignore: deprecated_member_use_from_same_package
-      evaluate(
-        "DART_TO_QUICKJS_CHANNEL_sendMessage($safeChannel, $safeArgs, $safeUuid);",
-      );
-    } else {
-      // ignore: deprecated_member_use_from_same_package
-      evaluate("DART_TO_QUICKJS_CHANNEL_sendMessage($safeChannel, $safeArgs);");
-    }
-  }
-
   /// Registers a Dart callback on [channelName] callable from JS via
   /// `sendMessage(channelName, payload)`.
   ///
   /// Returns `true` if registered, or `false` if [channelName] was already
   /// registered on this runtime instance.
-  bool onMessage(String channelName, dynamic Function(dynamic args) fn) {
-    // ignore: deprecated_member_use_from_same_package
-    return setupBridge(channelName, fn);
-  }
+  bool onMessage(String channelName, dynamic Function(dynamic args) fn);
 
   /// Whether [channelName] is currently registered on this runtime instance.
   bool hasChannel(String channelName) =>
@@ -426,29 +190,11 @@ abstract class JsRuntime {
         const Iterable<String>.empty(),
   );
 
-  @Deprecated('Use onMessage() instead. Will be removed in 2.0.0.')
-  bool setupBridge(String channelName, void Function(dynamic args) fn);
-
-  /// Stable unique identifier for this runtime instance.
-  String get engineInstanceId {
-    // ignore: deprecated_member_use_from_same_package
-    return getEngineInstanceId();
-  }
-
-  @Deprecated('Use engineInstanceId instead. Will be removed in 2.0.0.')
-  String getEngineInstanceId();
-
-  @Deprecated('No-op legacy method; will be removed in 2.0.0.')
-  void setInspectable(bool inspectable);
-
-  /// Removes channel registrations for this engine (call from [dispose]).
-  void disposeChannelFunctions() {
-    _channelFunctionsRegistered.remove(engineInstanceId);
-  }
+  /// Permanently release this runtime and all native/host resources.
+  void dispose();
 }
 
-/// Package-internal channel registry helpers avoiding deprecated
-/// [JsRuntime.channelFunctionsRegistered].
+/// Package-internal channel registry helpers.
 Map<String, Function(dynamic arg)> resetRuntimeChannelRegistry(
   JsRuntime runtime,
 ) {
@@ -459,3 +205,7 @@ Map<String, Function(dynamic arg)> resetRuntimeChannelRegistry(
 
 Map<String, Function(dynamic arg)>? runtimeChannelRegistry(JsRuntime runtime) =>
     JsRuntime._channelFunctionsRegistered[runtime.engineInstanceId];
+
+void disposeRuntimeChannelRegistry(JsRuntime runtime) {
+  JsRuntime._channelFunctionsRegistered.remove(runtime.engineInstanceId);
+}

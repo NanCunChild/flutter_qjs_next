@@ -22,9 +22,6 @@ extension ListFirstWhere<T> on Iterable<T> {
   }
 }
 
-@Deprecated('Use JsRef instead. Will be removed in 2.0.0.')
-typedef JSRef = JsRef;
-
 abstract class JsRef {
   int _refCount = 0;
   int? _runtimeRefId;
@@ -73,13 +70,7 @@ abstract class JsRef {
 
 abstract class JSRefLeakable {}
 
-@Deprecated('Use JsEvalMode instead. Will be removed in 2.0.0.')
-class JSEvalFlag {
-  static const GLOBAL = 0 << 0;
-  static const MODULE = 1 << 0;
-}
-
-/// Package-internal eval flag constants avoiding deprecated [JSEvalFlag].
+/// Package-internal eval flag constants.
 const int kJsEvalFlagGlobal = 0 << 0;
 const int kJsEvalFlagModule = 1 << 0;
 
@@ -456,11 +447,10 @@ JsInterruptReason jsTakeRuntimeInterruptReason(Pointer<JSRuntime> rt) =>
     jsInterruptReasonFromNative(_jsRuntimeTakeInterruptReason(rt));
 
 /// Shared interrupt & resource-metrics control block passed between the host
-/// isolate and a worker.
+/// isolate and a QuickJS runtime.
 ///
-/// Create with [JsInterruptHandle.create], pass [address] to the worker (which
-/// uses [JsInterruptHandle.fromAddress] and must not dispose it), and only
-/// call [dispose] on the owning isolate after the worker runtime is gone.
+/// Create with [JsInterruptHandle.create], pass to `QuickJsRuntime(...)` or
+/// `createJsRuntime(...)`, and call [dispose] after the runtime is disposed.
 class JsInterruptHandle {
   Pointer<JSInterruptHandleOpaque>? _ptr;
   final bool _owned;
@@ -475,36 +465,12 @@ class JsInterruptHandle {
     return JsInterruptHandle._(ptr, true);
   }
 
-  /// Borrow a handle allocated by another isolate. Never dispose this wrapper.
-  @Deprecated(
-    'Internal cross-isolate constructor; will become package-private in 2.0.0.',
-  )
-  factory JsInterruptHandle.fromAddress(int address) =>
-      jsInterruptHandleFromAddress(address);
-
-  @Deprecated('Internal FFI address; will become package-private in 2.0.0.')
-  int get address => jsInterruptHandleAddress(this);
   bool get isDisposed => _ptr == null;
 
   Pointer<JSInterruptHandleOpaque> get _requirePtr {
     final ptr = _ptr;
     if (ptr == null) throw StateError('JsInterruptHandle was disposed');
     return ptr;
-  }
-
-  /// Attach this handle to a native runtime (worker-thread operation).
-  @Deprecated(
-    'Internal FFI attachment; pass JsInterruptHandle to QuickJsRuntime(...) '
-    'instead. Will become package-private in 2.0.0.',
-  )
-  void attachToRuntime(Pointer<JSRuntime> rt) {
-    jsInterruptHandleAttach(this, rt);
-  }
-
-  /// Detach any handle from a native runtime (worker-thread operation).
-  @Deprecated('Internal FFI detachment; will become package-private in 2.0.0.')
-  static void detachFromRuntime(Pointer<JSRuntime> rt) {
-    jsInterruptHandleDetach(rt);
   }
 
   /// Request cooperative interruption from any isolate.
@@ -546,10 +512,6 @@ class JsInterruptHandle {
       calloc.free(out);
     }
   }
-
-  /// Legacy alias for [getResourceUsage].
-  @Deprecated('Use getResourceUsage() instead. Will be removed in 2.0.0.')
-  JsResourceUsage readResourceUsage() => getResourceUsage();
 
   void dispose() {
     final ptr = _ptr;
@@ -955,9 +917,6 @@ final void Function(Pointer<Int64>, int) _jsNativeHeapUsage = _qjsLib
       'jsNativeHeapUsage',
     )
     .asFunction();
-
-@Deprecated('Use JsNativeHeapUsage instead. Will be removed in 2.0.0.')
-typedef NativeHeapUsage = JsNativeHeapUsage;
 
 /// C heap accounting: what the allocator holds vs what is actually live.
 ///
@@ -1599,12 +1558,6 @@ JsBridgeStats readBridgeStatsReport() => JsBridgeStats(
 /// Resets the process-wide native bridge counters to zero.
 void resetBridgeStats() => jsBridgeStatsReset();
 
-@Deprecated(
-  'Use readBridgeStatsReport() from package:flutter_qjs_next/diagnostics.dart '
-  'instead. Will be removed in 2.0.0.',
-)
-Map<String, int> readBridgeStats() => readBridgeStatsReport().toMap();
-
 /// JSValue *jsNewArrayBufferOwned(JSContext *ctx, uint8_t *buf, size_t len)
 final Pointer<JSValue> Function(
   Pointer<JSContext> ctx,
@@ -1841,23 +1794,6 @@ JsTypedArrayKind? jsTypedArrayKindFromNative(int value) {
   return candidate._nativeType == value ? candidate : null;
 }
 
-/// JSTypedArrayEnum values (order matches quickjs.h).
-@Deprecated('Use JsTypedArrayKind instead. Will be removed in 2.0.0.')
-class JSTypedArrayType {
-  static const UINT8C = 0;
-  static const INT8 = 1;
-  static const UINT8 = 2;
-  static const INT16 = 3;
-  static const UINT16 = 4;
-  static const INT32 = 5;
-  static const UINT32 = 6;
-  static const BIG_INT64 = 7;
-  static const BIG_UINT64 = 8;
-  static const FLOAT16 = 9;
-  static const FLOAT32 = 10;
-  static const FLOAT64 = 11;
-}
-
 /// A native buffer whose ownership can be transferred to a QuickJS TypedArray.
 ///
 /// The buffer is allocated outside the Dart heap. Call [dispose] when it is
@@ -1866,12 +1802,13 @@ class JSTypedArrayType {
 class JsTypedArrayTransfer {
   final Pointer<Uint8> pointer;
   final int byteLength;
-  final int _type;
+
+  /// Strongly typed element kind for this transfer buffer.
+  final JsTypedArrayKind kind;
   bool _transferred = false;
 
-  JsTypedArrayTransfer(this.pointer, this.byteLength, int type)
-    : _type = type,
-      assert(byteLength >= 0);
+  JsTypedArrayTransfer(this.pointer, this.byteLength, this.kind)
+    : assert(byteLength >= 0);
 
   /// Allocate a buffer for [elementCount] elements of [kind] for a zero-copy
   /// Dart-to-native handoff.
@@ -1890,34 +1827,8 @@ class JsTypedArrayTransfer {
     final byteLength = elementCount * kind.bytesPerElement;
     final pointer = jsAllocBuffer(byteLength);
     if (pointer.address == 0) throw StateError('Out of memory');
-    return JsTypedArrayTransfer(pointer, byteLength, kind._nativeType);
+    return JsTypedArrayTransfer(pointer, byteLength, kind);
   }
-
-  /// Allocate a buffer suitable for a zero-copy Dart-to-native handoff.
-  @Deprecated(
-    'Use JsTypedArrayTransfer.of() instead. Will be removed in 2.0.0.',
-  )
-  factory JsTypedArrayTransfer.allocate({
-    required int byteLength,
-    required int type,
-  }) {
-    if (byteLength < 0) throw ArgumentError.value(byteLength, 'byteLength');
-    final pointer = jsAllocBuffer(byteLength);
-    if (pointer.address == 0) throw StateError('Out of memory');
-    return JsTypedArrayTransfer(pointer, byteLength, type);
-  }
-
-  /// Strongly typed element kind for this transfer buffer.
-  JsTypedArrayKind get kind {
-    final resolved = jsTypedArrayKindFromNative(_type);
-    if (resolved == null) {
-      throw RangeError.value(_type, 'type', 'Unknown QuickJS TypedArray kind');
-    }
-    return resolved;
-  }
-
-  @Deprecated('Use kind instead. Will be removed in 2.0.0.')
-  int get type => _type;
 
   /// The native-owned bytes. Writes are visible to the eventual JS view.
   Uint8List get bytes => pointer.asTypedList(byteLength);
@@ -1942,7 +1853,7 @@ class JsTypedArrayTransfer {
 
 /// Package-internal accessor for the native QuickJS TypedArray kind tag.
 int jsTypedArrayTransferNativeType(JsTypedArrayTransfer transfer) =>
-    transfer._type;
+    transfer.kind._nativeType;
 
 /// JSValue *jsNewTypedArray(JSContext *ctx, const uint8_t *buf, size_t len, int32_t type)
 final Pointer<JSValue> Function(
