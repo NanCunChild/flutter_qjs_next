@@ -20,9 +20,8 @@ flutter pub get
 | `test/event_loop_port_test.dart` | Calls without `dispatch()` leave nothing queued on the event-loop port |
 | `test/web_apis_*_test.dart` | Web API modules, dependency closure, `internal` name checks, Node.js-verified behaviour |
 | `test/isolate_web_apis_test.dart` | `JsIsolateRuntime(webApis: ...)` modules and host-bridged `fetch` `allowUrl` |
-| `test/api_1_7_convergence_test.dart` | 1.7.0 canonical API, `diagnostics.dart`, and `JsError` behavior |
-| `test/legacy_1_6_compat_test.dart` | 1.6.x zero-breaking compatibility shims |
-| `test/main_entry_no_ffi_test.dart` | Verifies `flutter_qjs_next.dart` exposes zero `dart:ffi` symbols/signatures |
+| `test/api_2_0_surface_test.dart` | 2.0.0 canonical API, `diagnostics.dart`, and `JsError` behavior |
+| `test/main_entry_no_ffi_test.dart` | Verifies `lib/` exposes only `flutter_qjs_next.dart` (28 FFI-free symbols) & `diagnostics.dart` (12 disjoint symbols) with zero `@Deprecated` annotations |
 
 ```bash
 flutter test test/typed_array_test.dart
@@ -37,7 +36,7 @@ flutter test test/soak_stress_test.dart
 
 - Default seed count can be reduced with `BENCH_RUNS`.  
 - Results are host-dependent; use for **relative** comparisons.  
-- Optional CI artifacts may live under `benchmark_results/` when generated.
+- Optional CI artifacts and release snapshots live under `benchmark_results/` (including `benchmark_results/2.0.0/` for `2.0.0`).
 - Counter benchmark logs are stored under `benchmark_results/<commit-short-hash>/`.
 
 ## Soak / long-haul stress

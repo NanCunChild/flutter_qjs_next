@@ -6,11 +6,11 @@
 ┌─────────────────────────────────────────────┐
 │  App / example (Flutter)                    │
 ├─────────────────────────────────────────────┤
-│  lib/flutter_qjs_next.dart                  │  main public API (FFI-free, 27 symbols)
-│  lib/diagnostics.dart                       │  diagnostics, telemetry, low-level helpers
-│  lib/flutter_qjs.dart (deprecated)          │  1.6.x / flutter_js compatibility barrel
+│  lib/flutter_qjs_next.dart                  │  main public API (FFI-free, 28 symbols)
+│  lib/diagnostics.dart                       │  diagnostics, telemetry, low-level helpers (12 symbols)
 ├─────────────────────────────────────────────┤
-│  lib/src/runtime_base.dart                  │  JsRuntime + createJsRuntime
+│  lib/src/runtime_base.dart                  │  JsRuntime
+│  lib/src/eval_mode.dart                     │  JsEvalMode + timeout helpers
 │  lib/src/runtime_pool.dart                  │  JsRuntimePool + JsRuntimePoolConfig
 │  lib/src/module_bundle.dart                 │  JsModuleBundle
 │  lib/src/logger.dart                        │  JsLogger
@@ -29,7 +29,7 @@
 
 ## Design goals
 
-1. **Clean, FFI-free public surface** — `flutter_qjs_next.dart` exposes 27 domain symbols with no `dart:ffi` leakage; telemetry and native transfer tools live in `diagnostics.dart`.  
+1. **Clean, FFI-free public surface** — `flutter_qjs_next.dart` exposes 28 domain symbols (including `JsRef`) with no `dart:ffi` leakage; telemetry and native transfer tools live in a disjoint `diagnostics.dart` (12 symbols).  
 2. **Stable FFI ABI** — values cross as heap-allocated `JSValue*` owned by the Dart wrappers.  
 3. **Multi-engine safety** — unique `engineInstanceId`s; channel maps do not collide across isolates/engines.  
 4. **Operational defaults** — 64 MiB heap, `Duration` timeouts (`callTimeout`), pool reset modes, structured `JsError` + `JsLogger`.  
@@ -48,12 +48,12 @@
 | QuickJS job queue | Promise microtasks |
 | `autoExecutePendingJobs` | Drain after sync host entry points |
 | `setTimeout` / `setInterval` | Dart `Timer` + cached invokable |
-| `dispatch()` | Port-driven continuous drain |
+| `dispatch()` / `stopDispatch()` | Lazy port-driven continuous drain (stoppable without disposing) |
 | `awaitPromise()` | Await Future + cancellable 4 ms job pump |
 
 ## Testing surfaces
 
-- Unit/integration: `example/test/*` (including `api_1_7_convergence_test.dart`, `legacy_1_6_compat_test.dart`, `main_entry_no_ffi_test.dart`, `isolate_web_apis_test.dart`)  
+- Unit/integration: `example/test/*` (including `api_2_0_surface_test.dart`, `main_entry_no_ffi_test.dart`, `isolate_web_apis_test.dart`, `js_error_exception_test.dart`)  
 - UI: `example/lib/main.dart`  
 - Soak helpers: `example/lib/soak_stress_runner.dart`  
 

@@ -59,6 +59,82 @@ void main() {
       expect(v, isA<Uint8List>());
       expect((v as Uint8List).length, 0);
     });
+
+    test(
+      'large JS TypedArray and ArrayBuffer (>= 16 KiB) return isolated Dart-owned copies',
+      () {
+        final u8 = runtime.eval('''
+          (() => {
+            const a = new Uint8Array(65536);
+            for (let i = 0; i < a.length; i++) a[i] = i & 255;
+            globalThis.__liveBuf = a;
+            return a;
+          })()
+        ''') as Uint8List;
+        // Mutating JS buffer afterward must not mutate the Dart copy.
+        runtime.eval('globalThis.__liveBuf.fill(0);');
+        expect(u8.length, 65536);
+        expect(u8[0], 0);
+        expect(u8[123], 123);
+        expect(u8[65535], 255);
+
+        final f64 = runtime.eval('''
+          (() => {
+            const a = new Float64Array(4096); // 32 KiB
+            for (let i = 0; i < a.length; i++) a[i] = i * 0.5;
+            return a;
+          })()
+        ''') as Float64List;
+        expect(f64.length, 4096);
+        expect(f64[0], 0.0);
+        expect(f64[4095], 2047.5);
+
+        final ab = runtime.eval('''
+          (() => {
+            const b = new ArrayBuffer(32768);
+            const u = new Uint8Array(b);
+            u[0] = 7; u[32767] = 99;
+            return b;
+          })()
+        ''') as Uint8List;
+        expect(ab.length, 32768);
+        expect(ab[0], 7);
+        expect(ab[32767], 99);
+      },
+    );
+
+    test(
+      'large JS TypedArray and ArrayBuffer cross JsIsolateRuntime boundary intact',
+      () async {
+        final iso = JsIsolateRuntime();
+        try {
+          final u8 = await iso.eval('''
+            (() => {
+              const a = new Uint8Array(65536);
+              for (let i = 0; i < a.length; i++) a[i] = (i * 3) & 255;
+              return a;
+            })()
+          ''') as Uint8List;
+          expect(u8.length, 65536);
+          expect(u8[0], 0);
+          expect(u8[100], (100 * 3) & 255);
+          expect(u8[65535], (65535 * 3) & 255);
+
+          final f64 = await iso.eval('''
+            (() => {
+              const a = new Float64Array(4096);
+              a[0] = 1.25; a[4095] = -9.5;
+              return a;
+            })()
+          ''') as Float64List;
+          expect(f64.length, 4096);
+          expect(f64[0], 1.25);
+          expect(f64[4095], -9.5);
+        } finally {
+          await iso.dispose();
+        }
+      },
+    );
   });
 
   group('Dart → JS TypedArray (via host function)', () {

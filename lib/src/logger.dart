@@ -7,18 +7,9 @@ enum JsLogLevel { debug, info, warning, error }
 typedef JsLogHandler =
     void Function(JsLogLevel level, String message, Object? error);
 
-@Deprecated('Use JsLogLevel instead. Will be removed in 2.0.0.')
-typedef FlutterQjsLogLevel = JsLogLevel;
-
-@Deprecated('Use JsLogHandler instead. Will be removed in 2.0.0.')
-typedef FlutterQjsLogHandler = JsLogHandler;
-
-@Deprecated('Use JsLogger instead. Will be removed in 2.0.0.')
-typedef FlutterQjsLogger = JsLogger;
-
 /// Global logger used by `flutter_qjs_next` for runtime diagnostics and JS
 /// `console.*` forwarding.
-class JsLogger {
+abstract final class JsLogger {
   JsLogger._();
 
   static bool enabled = true;

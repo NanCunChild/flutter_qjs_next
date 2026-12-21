@@ -53,7 +53,7 @@ import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 That main entrypoint gives you the complete, FFI-free public API:
 
 - `createJsRuntime` / `JsRuntime` / `QuickJsRuntime` / `JsIsolateRuntime`
-- `JsEvalMode`, `JsInvokable`, `JsError`, `JsErrorCode`, `JsInterruptHandle`, `JsInterruptReason`
+- `JsEvalMode`, `JsInvokable`, `JsRef`, `JsError`, `JsErrorCode`, `JsInterruptHandle`, `JsInterruptReason`
 - `JsRuntimePool`, `JsRuntimePoolConfig`, `JsResetMode`
 - `JsLogger`, `JsLogLevel`, `JsLogHandler`
 - `JsWebApis` / `JsWebModule` / `JsFetchOptions` / `JsFetchRequest` / `JsFetchResponse` / `JsFetchHandler` (see [Choosing Web APIs](recipes/choosing-web-apis.md))
@@ -65,7 +65,7 @@ For low-level telemetry, native heap tools, zero-copy transfer buffers, or runti
 import 'package:flutter_qjs_next/diagnostics.dart';
 ```
 
-> Upgrading from `1.6.x`? `package:flutter_qjs_next/flutter_qjs.dart` still works as a deprecated compatibility shim through 1.x; run `dart fix --apply` and see [Migration](guides/migration-from-flutter-js.md#migrating-from-16x-to-170).
+> Upgrading from `1.x`? All legacy `flutter_qjs.dart` barrels and deprecated shims were removed in `2.0.0`. See [Migration Guide: 1.x to 2.0.0](guides/migration-1-x-to-2-0.md).
 
 ---
 
@@ -99,7 +99,7 @@ void runOnce() {
 | `callTimeout` | Interrupt after this `Duration` of wall-clock JS work (`null` / `<= Duration.zero` = off) | off |
 | `memoryLimit` | Per-runtime QuickJS heap limit; `0` = unlimited; null/negative use default | **64 MiB** |
 
-Each call to `createJsRuntime()` creates a **separate** QuickJS engine (own heap, channels, `ReceivePort`). Prefer one long-lived runtime or a [pool](api/engine-pool.md) over create-per-call.
+Each call to `createJsRuntime()` creates a **separate** QuickJS engine (own heap and channels; event-loop `ReceivePort` is created lazily only when `dispatch()` is used). Prefer one long-lived runtime or a [pool](api/engine-pool.md) over create-per-call.
 
 The heap limit is not a cap on the Flutter process or its RSS. Dart, Flutter,
 plugin/native allocations and all runtime overhead remain outside it. For

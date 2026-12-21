@@ -40,7 +40,7 @@ void main() {
       entry: 'lib/meta.js',
       sources: {'lib/meta.js': _sources['lib/meta.js']!},
     );
-    final js = createJsRuntime() as QuickJsRuntime;
+    final js = createJsRuntime();
     try {
       bundle.install(js);
       final started = js.eval(

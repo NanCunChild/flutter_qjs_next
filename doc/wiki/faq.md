@@ -4,9 +4,9 @@
 
 No. It uses `dart:ffi` and a native QuickJS library.
 
-### Is this the same as flutter_js?
+### Is this the same as `flutter_js`?
 
-`flutter_qjs_next` 1.7.0 provides a clean, FFI-free public API (`package:flutter_qjs_next/flutter_qjs_next.dart`: `createJsRuntime`, `JsRuntime`, `QuickJsRuntime`, `JsIsolateRuntime`, `eval`, `awaitPromise`). A deprecated `flutter_js` / 1.6.x compatibility shim (`package:flutter_qjs_next/flutter_qjs.dart`) remains available through 1.x and will be removed in 2.0.0. Always uses QuickJS and does not ship XHR. See [Migration](guides/migration-from-flutter-js.md).
+No. `flutter_qjs_next` 2.0.0 provides a dedicated, FFI-free QuickJS API (`package:flutter_qjs_next/flutter_qjs_next.dart`: `createJsRuntime`, `JsRuntime`, `QuickJsRuntime`, `JsIsolateRuntime`, `eval`, `awaitPromise`). It always uses QuickJS, does not ship XHR, and removed the legacy `flutter_js` compatibility shims in 2.0.0. See [Migration from `flutter_js`](guides/migration-from-flutter-js.md) and [Migration Guide: 1.x to 2.0.0](guides/migration-1-x-to-2-0.md).
 
 ### Why is my `fetch` failing?
 

@@ -8,7 +8,7 @@ QuickJS schedules Promise reactions and similar work as **jobs**.
 
 `QuickJsRuntime.autoExecutePendingJobs` defaults to **`true`**.
 
-After `eval`, `evalJson`, `evalBytecode`, and `evalRaw`, the runtime calls `executePendingJobs()`.
+After `eval`, `evalJson`, `evalBytecode`, and `evalRaw`, the runtime calls `executePendingJobs()` (note: `JsInvokable.invoke()` does not auto-drain jobs; call `executePendingJobs()` or `awaitPromise()` when invoking async JS functions directly).
 
 Implications:
 
@@ -19,9 +19,9 @@ Implications:
 Disable for explicit control:
 
 ```dart
-final js = QuickJsRuntime(autoExecutePendingJobs: false);
-// or:
-(js as QuickJsRuntime).autoExecutePendingJobs = false;
+final js = createJsRuntime(autoExecutePendingJobs: false);
+// or toggle on an existing QuickJsRuntime:
+js.autoExecutePendingJobs = false;
 ```
 
 ### Manual drain
@@ -29,7 +29,7 @@ final js = QuickJsRuntime(autoExecutePendingJobs: false);
 ```dart
 js.executePendingJob();           // one
 js.executePendingJobs();          // up to maxJobs (default 10000)
-(js as QuickJsRuntime).hasPendingJobs;
+js.hasPendingJobs;
 ```
 
 ## `awaitPromise`
@@ -44,11 +44,12 @@ final value = await js.awaitPromise(
 );
 ```
 
-- If `valueOrFuture` is already a non-`Future` value, `awaitPromise` returns it directly.  
-- If it is a Dart `Future` (a marshalled JS Promise), `awaitPromise` awaits it while periodically calling `executePendingJob()` every 4 ms, cancelling the timer cleanly as soon as the `Future` settles or times out.  
+- If `value` is already a non-`Future` value, `awaitPromise` returns it directly.  
+- If it is a Dart `Future` (a marshalled JS Promise), `awaitPromise` awaits it while periodically calling `executePendingJobs()` every 4 ms, cancelling the timer cleanly as soon as the `Future` settles or times out.  
 - Rejections propagate as `JsError` (or the rejected Dart value); timeouts throw `TimeoutException`.
+- Note: a `timeout` on `awaitPromise` cancels the 4 ms pump timer immediately and rejects the Dart `Future`, but does **not** abort the underlying JS Promise or scheduled timers. Pair with `JsInterruptHandle.cancel()` or `JsIsolateRuntime.interrupt()` to cancel ongoing JS execution.
 
-> The legacy `HandlePromises` extension (`enableHandlePromises`, `handlePromise`) remains available as a `@Deprecated` shim through 1.x.
+> Upgrading from 1.x? The `HandlePromises` extension (`enableHandlePromises`, `handlePromise`) was removed in `2.0.0` in favor of `JsRuntime.awaitPromise`; see [Migration Guide: 1.x to 2.0.0](../guides/migration-1-x-to-2-0.md).
 
 ## Timers
 
@@ -66,14 +67,17 @@ exceptions go to `reportError` (logged at error level), not silence.
 
 Host wall-clock timers still require the Dart event loop to run (normal in Flutter).
 
-## `dispatch()`
+## `dispatch()` and `stopDispatch()`
 
 ```dart
 // QuickJsRuntime — long-lived pump
-unawaited((js as QuickJsRuntime).dispatch());
+final loop = js.dispatch();
+// ... later, stop the loop without disposing the runtime:
+js.stopDispatch();
+await loop;
 ```
 
-Consumes the runtime `ReceivePort` until closed (`dispose()`). Use only when native/async paths notify the port and you need continuous job execution. Do not start `dispatch()` if you only use sync `eval`, `setTimeout`, `fetch`, or `awaitPromise`.
+Lazily opens an internal `ReceivePort` and consumes notifications until `stopDispatch()`, `close()`, `hardReset()`, or `dispose()` closes the port. Only one `dispatch()` loop may run at a time (concurrent calls throw `StateError` without affecting the active loop). Use only when native/async paths notify the port and you need continuous job execution. Do not start `dispatch()` if you only use sync `eval`, `setTimeout`, `fetch`, or `awaitPromise` — when unused, no `ReceivePort` is allocated at all.
 
 ## Typical async eval pattern
 

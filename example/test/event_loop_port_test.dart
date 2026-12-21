@@ -24,6 +24,7 @@ void main() {
       () async {
     final js = QuickJsRuntime(webApis: const JsWebApis.none());
     addTearDown(js.dispose);
+    js.debugEventLoopPort;
     final fn = js.eval('(x) => x + 1') as JsInvokable;
     addTearDown(fn.dispose);
     for (var i = 0; i < calls; i++) {
@@ -35,6 +36,7 @@ void main() {
   test('evalJson without dispatch leaves nothing', () async {
     final js = QuickJsRuntime(webApis: const JsWebApis.none());
     addTearDown(js.dispose);
+    js.debugEventLoopPort;
     for (var i = 0; i < calls; i++) {
       expect(js.evalJson('[$i]'), [i]);
     }
@@ -44,6 +46,7 @@ void main() {
   test('eval without dispatch leaves nothing', () async {
     final js = QuickJsRuntime(webApis: const JsWebApis.none());
     addTearDown(js.dispose);
+    js.debugEventLoopPort;
     for (var i = 0; i < calls; i++) {
       js.eval('$i');
     }

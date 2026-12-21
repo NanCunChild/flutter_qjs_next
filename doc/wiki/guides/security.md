@@ -82,7 +82,7 @@ final js = createJsRuntime(
 
 ## Eval safety
 
-Avoid building JS source from untrusted strings when a bridge can pass data instead. The legacy Dart-side `sendMessage(channelName:, args:)` helper is **deprecated** for this reason.
+Avoid building JS source from untrusted strings when a bridge can pass data instead. The legacy Dart-side `sendMessage(channelName:, args:)` string-eval helper was removed in `2.0.0` for this reason.
 
 For a hard process-level memory boundary, an in-process runtime or Dart
 isolate is insufficient: use a separately managed helper process with an

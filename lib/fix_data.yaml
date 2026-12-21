@@ -1,167 +1,170 @@
-# Automated `dart fix --apply` migration rules for flutter_qjs_next 1.7.0.
+# Automated `dart fix --apply` migration rules for flutter_qjs_next 2.0.0.
 #
-# Only safe, pure identifier renames on `@Deprecated` symbols with identical
-# signatures are listed here. Behavioral/type migrations (such as switching
-# `evaluate()` -> `eval()`, `timeout:` -> `callTimeout:`, `handlePromise()` ->
-# `awaitPromise()`, and import paths -> `flutter_qjs_next.dart`) must be done
-# manually; see CHANGELOG.md and doc/wiki/guides/migration-from-flutter-js.md.
+# Covers safe, pure identifier renames (classes/typedefs/enums and
+# identical-signature methods) for users upgrading from 1.x to 2.0.0 after
+# switching imports to `package:flutter_qjs_next/flutter_qjs_next.dart` (and
+# `package:flutter_qjs_next/diagnostics.dart` when needed).
+#
+# Behavioral/type migrations (`evaluate()` -> `eval()`, `timeout:` ->
+# `callTimeout:`, `handlePromise()` -> `awaitPromise()`, `readBridgeStats()` ->
+# `readBridgeStatsReport()`, `JsTypedArrayTransfer.allocate()` -> `.of()`)
+# must be updated manually; see doc/wiki/guides/migration-1-x-to-2-0.md.
 version: 1
 transforms:
   # --- Type / class / enum / typedef renames ---
   - title: "Rename 'JavascriptRuntime' to 'JsRuntime'"
-    date: 2026-12-20
+    date: 2026-12-21
     element:
       uris:
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/javascript_runtime.dart'
-      typedef: 'JavascriptRuntime'
+        - 'package:flutter_qjs_next/flutter_qjs_next.dart'
+      class: 'JavascriptRuntime'
     changes:
       - kind: 'rename'
         newName: 'JsRuntime'
 
   - title: "Rename 'QuickJsRuntime2' to 'QuickJsRuntime'"
-    date: 2026-12-20
+    date: 2026-12-21
     element:
       uris:
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/quickjs/quickjs_runtime2.dart'
-      typedef: 'QuickJsRuntime2'
+        - 'package:flutter_qjs_next/flutter_qjs_next.dart'
+      class: 'QuickJsRuntime2'
     changes:
       - kind: 'rename'
         newName: 'QuickJsRuntime'
 
   - title: "Rename 'IsolateQjs' to 'JsIsolateRuntime'"
-    date: 2026-12-20
+    date: 2026-12-21
     element:
       uris:
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/quickjs/quickjs_runtime2.dart'
-      typedef: 'IsolateQjs'
+        - 'package:flutter_qjs_next/flutter_qjs_next.dart'
+      class: 'IsolateQjs'
     changes:
       - kind: 'rename'
         newName: 'JsIsolateRuntime'
 
   - title: "Rename 'JSError' to 'JsError'"
-    date: 2026-12-20
+    date: 2026-12-21
     element:
       uris:
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/quickjs/quickjs_runtime2.dart'
-      typedef: 'JSError'
+        - 'package:flutter_qjs_next/flutter_qjs_next.dart'
+      class: 'JSError'
     changes:
       - kind: 'rename'
         newName: 'JsError'
 
   - title: "Rename 'JSInvokable' to 'JsInvokable'"
-    date: 2026-12-20
+    date: 2026-12-21
     element:
       uris:
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/quickjs/quickjs_runtime2.dart'
-      typedef: 'JSInvokable'
+        - 'package:flutter_qjs_next/flutter_qjs_next.dart'
+      class: 'JSInvokable'
     changes:
       - kind: 'rename'
         newName: 'JsInvokable'
 
   - title: "Rename 'JsEnginePool' to 'JsRuntimePool'"
-    date: 2026-12-20
+    date: 2026-12-21
     element:
       uris:
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/js_engine_pool.dart'
-      typedef: 'JsEnginePool'
+        - 'package:flutter_qjs_next/flutter_qjs_next.dart'
+      class: 'JsEnginePool'
     changes:
       - kind: 'rename'
         newName: 'JsRuntimePool'
 
   - title: "Rename 'JsEnginePoolConfig' to 'JsRuntimePoolConfig'"
-    date: 2026-12-20
+    date: 2026-12-21
     element:
       uris:
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/js_engine_pool.dart'
-      typedef: 'JsEnginePoolConfig'
+        - 'package:flutter_qjs_next/flutter_qjs_next.dart'
+      class: 'JsEnginePoolConfig'
     changes:
       - kind: 'rename'
         newName: 'JsRuntimePoolConfig'
 
   - title: "Rename 'EngineResetMode' to 'JsResetMode'"
-    date: 2026-12-20
+    date: 2026-12-21
     element:
       uris:
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/js_engine_pool.dart'
-      typedef: 'EngineResetMode'
+        - 'package:flutter_qjs_next/flutter_qjs_next.dart'
+      enum: 'EngineResetMode'
     changes:
       - kind: 'rename'
         newName: 'JsResetMode'
 
   - title: "Rename 'FlutterQjsLogger' to 'JsLogger'"
-    date: 2026-12-20
+    date: 2026-12-21
     element:
       uris:
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/flutter_qjs_logger.dart'
-      typedef: 'FlutterQjsLogger'
+        - 'package:flutter_qjs_next/flutter_qjs_next.dart'
+      class: 'FlutterQjsLogger'
     changes:
       - kind: 'rename'
         newName: 'JsLogger'
 
   - title: "Rename 'FlutterQjsLogLevel' to 'JsLogLevel'"
-    date: 2026-12-20
+    date: 2026-12-21
     element:
       uris:
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/flutter_qjs_logger.dart'
-      typedef: 'FlutterQjsLogLevel'
+        - 'package:flutter_qjs_next/flutter_qjs_next.dart'
+      enum: 'FlutterQjsLogLevel'
     changes:
       - kind: 'rename'
         newName: 'JsLogLevel'
 
   - title: "Rename 'FlutterQjsLogHandler' to 'JsLogHandler'"
-    date: 2026-12-20
+    date: 2026-12-21
     element:
       uris:
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/flutter_qjs_logger.dart'
+        - 'package:flutter_qjs_next/flutter_qjs_next.dart'
       typedef: 'FlutterQjsLogHandler'
     changes:
       - kind: 'rename'
         newName: 'JsLogHandler'
 
   - title: "Rename 'NativeHeapUsage' to 'JsNativeHeapUsage'"
-    date: 2026-12-20
+    date: 2026-12-21
     element:
       uris:
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/quickjs/quickjs_runtime2.dart'
-        - 'package:flutter_qjs_next/quickjs/ffi.dart'
-      typedef: 'NativeHeapUsage'
+        - 'package:flutter_qjs_next/diagnostics.dart'
+      class: 'NativeHeapUsage'
     changes:
       - kind: 'rename'
         newName: 'JsNativeHeapUsage'
 
-  - title: "Rename 'JSRef' to 'JsRef'"
-    date: 2026-12-20
+  - title: "Move 'JsRef' to 'flutter_qjs_next.dart'"
+    date: 2026-12-21
     element:
       uris:
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/quickjs/quickjs_runtime2.dart'
-        - 'package:flutter_qjs_next/quickjs/ffi.dart'
-      typedef: 'JSRef'
+        - 'package:flutter_qjs_next/diagnostics.dart'
+      class: 'JsRef'
     changes:
-      - kind: 'rename'
-        newName: 'JsRef'
+      - kind: 'replacedBy'
+        newElement:
+          uris:
+            - 'package:flutter_qjs_next/flutter_qjs_next.dart'
+          class: 'JsRef'
 
-  # --- Identical-signature method renames ---
-  - title: "Rename 'reinitialize' to 'hardReset'"
-    date: 2026-12-20
+  - title: "Rename 'JSRef' to 'JsRef'"
+    date: 2026-12-21
     element:
       uris:
         - 'package:flutter_qjs_next/flutter_qjs_next.dart'
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/javascript_runtime.dart'
-        - 'package:flutter_qjs_next/quickjs/quickjs_runtime2.dart'
+        - 'package:flutter_qjs_next/diagnostics.dart'
+      class: 'JSRef'
+    changes:
+      - kind: 'replacedBy'
+        newElement:
+          uris:
+            - 'package:flutter_qjs_next/flutter_qjs_next.dart'
+          class: 'JsRef'
+
+  # --- Identical-signature method renames ---
+  - title: "Rename 'reinitialize' to 'hardReset'"
+    date: 2026-12-21
+    element:
+      uris:
+        - 'package:flutter_qjs_next/flutter_qjs_next.dart'
       method: 'reinitialize'
       inClass: 'JsRuntime'
     changes:
@@ -169,13 +172,10 @@ transforms:
         newName: 'hardReset'
 
   - title: "Rename 'evaluateJson' to 'evalJson'"
-    date: 2026-12-20
+    date: 2026-12-21
     element:
       uris:
         - 'package:flutter_qjs_next/flutter_qjs_next.dart'
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/javascript_runtime.dart'
-        - 'package:flutter_qjs_next/quickjs/quickjs_runtime2.dart'
       method: 'evaluateJson'
       inClass: 'JsRuntime'
     changes:
@@ -183,13 +183,10 @@ transforms:
         newName: 'evalJson'
 
   - title: "Rename 'evaluateJsonBatch' to 'evalJsonBatch'"
-    date: 2026-12-20
+    date: 2026-12-21
     element:
       uris:
         - 'package:flutter_qjs_next/flutter_qjs_next.dart'
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/javascript_runtime.dart'
-        - 'package:flutter_qjs_next/quickjs/quickjs_runtime2.dart'
       method: 'evaluateJsonBatch'
       inClass: 'JsRuntime'
     changes:
@@ -197,12 +194,10 @@ transforms:
         newName: 'evalJsonBatch'
 
   - title: "Rename 'readResourceUsage' to 'getResourceUsage' on JsIsolateRuntime"
-    date: 2026-12-20
+    date: 2026-12-21
     element:
       uris:
         - 'package:flutter_qjs_next/flutter_qjs_next.dart'
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/quickjs/quickjs_runtime2.dart'
       method: 'readResourceUsage'
       inClass: 'JsIsolateRuntime'
     changes:
@@ -210,12 +205,10 @@ transforms:
         newName: 'getResourceUsage'
 
   - title: "Rename 'memoryUsage' to 'getMemoryUsage' on JsIsolateRuntime"
-    date: 2026-12-20
+    date: 2026-12-21
     element:
       uris:
         - 'package:flutter_qjs_next/flutter_qjs_next.dart'
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/quickjs/quickjs_runtime2.dart'
       method: 'memoryUsage'
       inClass: 'JsIsolateRuntime'
     changes:
@@ -223,12 +216,10 @@ transforms:
         newName: 'getMemoryUsage'
 
   - title: "Rename 'evaluateBundleEntry' to 'evalBundleEntry' on JsIsolateRuntime"
-    date: 2026-12-20
+    date: 2026-12-21
     element:
       uris:
         - 'package:flutter_qjs_next/flutter_qjs_next.dart'
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/quickjs/quickjs_runtime2.dart'
       method: 'evaluateBundleEntry'
       inClass: 'JsIsolateRuntime'
     changes:
@@ -236,15 +227,45 @@ transforms:
         newName: 'evalBundleEntry'
 
   - title: "Rename 'readResourceUsage' to 'getResourceUsage' on JsInterruptHandle"
-    date: 2026-12-20
+    date: 2026-12-21
     element:
       uris:
         - 'package:flutter_qjs_next/flutter_qjs_next.dart'
-        - 'package:flutter_qjs_next/flutter_qjs.dart'
-        - 'package:flutter_qjs_next/quickjs/quickjs_runtime2.dart'
-        - 'package:flutter_qjs_next/quickjs/ffi.dart'
       method: 'readResourceUsage'
       inClass: 'JsInterruptHandle'
     changes:
       - kind: 'rename'
         newName: 'getResourceUsage'
+
+  - title: "Rename 'withEngine' to 'withRuntime' on JsRuntimePool"
+    date: 2026-12-21
+    element:
+      uris:
+        - 'package:flutter_qjs_next/flutter_qjs_next.dart'
+      method: 'withEngine'
+      inClass: 'JsRuntimePool'
+    changes:
+      - kind: 'rename'
+        newName: 'withRuntime'
+
+  - title: "Rename 'idleEngines' to 'idleRuntimes' on JsRuntimePool"
+    date: 2026-12-21
+    element:
+      uris:
+        - 'package:flutter_qjs_next/flutter_qjs_next.dart'
+      getter: 'idleEngines'
+      inClass: 'JsRuntimePool'
+    changes:
+      - kind: 'rename'
+        newName: 'idleRuntimes'
+
+  - title: "Rename 'transferred' to 'isTransferred' on JsTypedArrayTransfer"
+    date: 2026-12-21
+    element:
+      uris:
+        - 'package:flutter_qjs_next/diagnostics.dart'
+      getter: 'transferred'
+      inClass: 'JsTypedArrayTransfer'
+    changes:
+      - kind: 'rename'
+        newName: 'isTransferred'

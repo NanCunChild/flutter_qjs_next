@@ -18,7 +18,6 @@ const _watch = [
   '_DartFunction',
   'JsRuntimePool',
   'JsError',
-  'JsEvalResult',
   '_HttpClient',
   '_HttpClientConnection',
   '_HttpClientRequest',

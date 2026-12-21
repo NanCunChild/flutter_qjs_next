@@ -58,10 +58,10 @@ void main() {
       );
       addTearDown(pool.dispose);
 
-      await pool.withEngine((js) async {
+      await pool.withRuntime((js) async {
         js.eval('globalThis.secret = 99');
       });
-      await pool.withEngine((js) async {
+      await pool.withRuntime((js) async {
         expect(js.eval('typeof globalThis.secret'), 'undefined');
       });
     });
@@ -70,10 +70,10 @@ void main() {
       final pool = JsRuntimePool(maxSize: 1);
       addTearDown(pool.dispose);
 
-      await pool.withEngine((js) async {
+      await pool.withRuntime((js) async {
         js.eval('globalThis.secret = 99');
       });
-      await pool.withEngine((js) async {
+      await pool.withRuntime((js) async {
         expect(js.eval('globalThis.secret'), 99);
       });
     });
@@ -86,12 +86,12 @@ void main() {
       addTearDown(pool.dispose);
 
       String? id1;
-      await pool.withEngine((js) async {
+      await pool.withRuntime((js) async {
         id1 = js.engineInstanceId;
         js.eval('globalThis.secret = 99');
         js.onMessage('tenantA', (_) {});
       });
-      await pool.withEngine((js) async {
+      await pool.withRuntime((js) async {
         expect(js.engineInstanceId, id1);
         expect(js.eval('typeof globalThis.secret'), 'undefined');
         // Prior tenant channel must not remain registered.
@@ -105,7 +105,7 @@ void main() {
       addTearDown(js.dispose);
 
       js.eval('setTimeout(() => { globalThis.old = true }, 20)');
-      (js as QuickJsRuntime).softReset();
+      js.softReset();
       js.eval('globalThis.count = 0');
       js.eval('setTimeout(() => { globalThis.count += 1 }, 60)');
 
@@ -119,7 +119,7 @@ void main() {
       addTearDown(js.dispose);
 
       js.eval('setTimeout(() => { globalThis.old = true }, 20)');
-      (js as QuickJsRuntime).hardReset();
+      js.hardReset();
       js.eval('globalThis.count = 0');
       js.eval('setTimeout(() => { globalThis.count += 1 }, 60)');
 
@@ -128,7 +128,7 @@ void main() {
       expect(js.eval('globalThis.count'), 1);
     });
 
-    test('acquire timeout and withEngine', () async {
+    test('acquire timeout and withRuntime', () async {
       final pool = JsRuntimePool(maxSize: 1);
       addTearDown(pool.dispose);
       final a = await pool.acquire();
@@ -137,7 +137,7 @@ void main() {
         throwsA(isA<TimeoutException>()),
       );
       pool.release(a);
-      final v = await pool.withEngine((js) async {
+      final v = await pool.withRuntime((js) async {
         return js.eval('1+2');
       });
       expect(v, 3);
@@ -159,7 +159,7 @@ void main() {
       addTearDown(pool.dispose);
       final results = await Future.wait(
         List.generate(8, (i) {
-          return pool.withEngine((js) async {
+          return pool.withRuntime((js) async {
             return js.eval('$i * 2');
           });
         }),
@@ -193,7 +193,7 @@ void main() {
 
   group('create/dispose stress', () {
     test('close recreates the standard JavaScript environment', () {
-      final js = createJsRuntime() as QuickJsRuntime;
+      final js = createJsRuntime();
       addTearDown(js.dispose);
 
       js.close();
@@ -285,7 +285,7 @@ void main() {
       addTearDown(unlimitedRuntime.dispose);
 
       expect(
-        (factoryRuntime as QuickJsRuntime).memoryLimit,
+        factoryRuntime.memoryLimit,
         kDefaultJsMemoryLimit,
       );
       expect(directRuntime.memoryLimit, kDefaultJsMemoryLimit);

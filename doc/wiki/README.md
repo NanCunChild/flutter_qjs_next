@@ -7,8 +7,8 @@ Flutter / Dart bindings for [QuickJS](https://github.com/bellard/quickjs) via `d
 | **Engine** | QuickJS **2026-06-04** (embedded) |
 | **Platforms** | Android, iOS, macOS, Linux, Windows |
 | **Not supported** | Web (native FFI only) |
-| **Public entrypoint** | `package:flutter_qjs_next/flutter_qjs_next.dart` (`createJsRuntime`, `QuickJsRuntime`, `JsIsolateRuntime`, `JsRuntimePool`) + optional `diagnostics.dart` |
-| **Legacy shim** | `package:flutter_qjs_next/flutter_qjs.dart` (deprecated 1.6.x / [flutter_js](https://github.com/abner/flutter_js) compatibility layer, removed in 2.0.0) |
+| **Public entrypoints** | `package:flutter_qjs_next/flutter_qjs_next.dart` (28 symbols, FFI-free) + `package:flutter_qjs_next/diagnostics.dart` (12 symbols, disjoint) |
+| **Upgrading from 1.x** | See [Migration Guide: 1.x to 2.0.0](guides/migration-1-x-to-2-0.md) |
 | **Package** | `flutter_qjs_next` |
 
 This tree under `doc/wiki/` is the **source of truth** for the project wiki.  
@@ -45,7 +45,8 @@ On push to `main`/`master` (paths under `doc/wiki/**`), CI runs `scripts/sync-wi
 - [Memory & lifecycle](guides/memory-and-lifecycle.md)
 - [Soak RSS analysis](guides/soak-rss-analysis.md)
 - [ES modules](guides/modules.md)
-- [Migration (1.6.x → 1.7.0 / flutter_js)](guides/migration-from-flutter-js.md)
+- [**Migration Guide: 1.x to 2.0.0**](guides/migration-1-x-to-2-0.md) — removed entrypoints, renamed APIs, breaking changes, before/after recipes
+- [Migration from `flutter_js` / older `flutter_qjs`](guides/migration-from-flutter-js.md)
 - [Platforms](guides/platforms.md)
 
 ### Recipes

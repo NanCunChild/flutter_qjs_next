@@ -94,17 +94,16 @@ create → eval… → (optional close / softReset / hardReset) → dispose
 |------|--------|
 | `close()` | Free native rt/ctx; caches released; may recreate on next eval |
 | `softReset()` | Replace `JSContext`; clear globals / channels / timers; keep native heap + `engineInstanceId` |
-| `hardReset()` | `close()` + clear maps + new `engineInstanceId` + `init()` (pool `JsResetMode.hard`) |
+| `hardReset()` | `close()` + clear channel registry + rotate `engineInstanceId` + reinitialize (pool `JsResetMode.hard`) |
 | `dispose()` | Final: no reopen; port closed; channels removed |
 
 ### `JsIsolateRuntime` lifecycle
 
-`JsIsolateRuntime` creates one worker isolate per lifecycle. `close()` (and `dispose()`) is graceful and
-idempotent (a later `eval()` recreates the worker); `terminate()` cancels
-the shared native handle, rejects pending host calls, waits up to `grace`, and
-falls back to `Isolate.kill(priority: Isolate.immediate)`. Host-function
-handlers (and bridged `allowUrl` callbacks) are scoped to the worker session and
-released on close/terminate even if the worker never sends its final `#free` messages.
+`JsIsolateRuntime` creates one worker isolate per lifecycle:
+
+- **`close()`** is graceful and idempotent: it drains pending commands, resets interrupt state, shuts down the worker isolate, and allows a later `eval()` to spawn a fresh worker.
+- **`terminate({grace})`** and **`dispose({grace})`** (identical terminal teardown) cancel the shared native handle, reject pending host calls, wait up to `grace`, fall back to `Isolate.kill(priority: Isolate.immediate)`, and enter a terminal state that cannot be reopened.
+- Host-function handlers (and bridged `allowUrl` callbacks) are scoped to the worker session and released on close/terminate even if the worker never sends its final `#free` messages.
 
 - `await qjs.getMemoryUsage()` returns the worker's QuickJS `JsMemoryUsage` (null
   when no worker is running); `getMemoryUsage()` on `QuickJsRuntime` is the

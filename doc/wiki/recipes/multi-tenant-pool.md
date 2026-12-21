@@ -17,7 +17,7 @@ final pool = JsRuntimePool(
 );
 
 Future<Object?> runTenant(String code) {
-  return pool.withEngine((js) async {
+  return pool.withRuntime((js) async {
     // Re-register bridges every lease when using soft/hard reset.
     // js.onMessage('log', ...);
 
@@ -43,8 +43,8 @@ Do **not** use `JsResetMode.hard` as a generic “lower memory” switch. See [S
 
 ## Notes
 
-- Do not use a runtime after `release` / after `withEngine` returns.  
-- Re-register channels inside `withEngine` after soft/hard reset.  
+- Do not use a runtime after `release` / after `withRuntime` returns.  
+- Re-register channels inside `withRuntime` after soft/hard reset.  
 - Cap `maxSize`: aggregate QuickJS heap ≈ `maxSize × memoryLimit`, plus Dart/native RSS outside the limit.  
 - Prefer `evalJson` for large JSON-like results; TypedArray for binary.  
 - Cache `JsInvokable` for hot callables; `dispose()` when done.  

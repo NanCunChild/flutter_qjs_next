@@ -21,8 +21,8 @@
 | `TimeoutException` from pool | Increase `maxSize`, shorten work, or longer `acquire` timeout |
 | Cross-tenant pollution | Set `resetMode: JsResetMode.soft` or `JsResetMode.hard` (default is warm reuse); re-register bridges after reset |
 | Channel “already exists” | `onMessage` returns `false` if name taken; inspect with `hasChannel` / `registeredChannels`, reset, or pick a new name |
-| `ArgumentError` passing both `callTimeout` and `timeout` | Use `callTimeout: Duration(...)` only |
 | `ArgumentError` with `JsIsolateRuntime(webApis: ...)` | Custom `JsFetchOptions.handler` callbacks cannot cross isolates; omit `handler` (use `allowUrl`) or run in-isolate with `QuickJsRuntime` |
+| Missing `flutter_qjs.dart` / `getJavascriptRuntime` / `evaluate` after upgrading to 2.0 | Removed in `2.0.0`; switch to `package:flutter_qjs_next/flutter_qjs_next.dart` and see [Migration Guide: 1.x to 2.0.0](guides/migration-1-x-to-2-0.md) |
 
 ## Promises / timers
 

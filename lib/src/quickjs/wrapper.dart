@@ -126,26 +126,50 @@ Pointer<JSValue>? _typedDataToJs(Pointer<JSContext> ctx, TypedData val) {
   );
 }
 
+/// Byte threshold at or above which JS → Dart binary copies allocate a
+/// Dart-GC-managed external buffer (`malloc` + `malloc.nativeFree`) and copy
+/// directly via native [jsMemcpy], avoiding Dart old-space zero-fill and
+/// page-fault overhead while remaining 100% Dart-owned and Isolate-sendable.
+///
+/// Smaller payloads stay on Dart's fast bump-pointer new-space nursery.
+const int _kExternalCopyThreshold = 16 * 1024;
+
+/// Copies [byteLength] native bytes from [data] into a Dart-owned [Uint8List].
+Uint8List _copyNativeBytesToDart(Pointer<Uint8> data, int byteLength) {
+  if (byteLength >= _kExternalCopyThreshold) {
+    final dst = malloc<Uint8>(byteLength);
+    try {
+      jsMemcpy(dst, data, byteLength);
+      return dst.asTypedList(byteLength, finalizer: malloc.nativeFree);
+    } catch (_) {
+      malloc.free(dst);
+      rethrow;
+    }
+  }
+  final copy = Uint8List(byteLength);
+  if (byteLength > 0) {
+    copy.setRange(0, byteLength, data.asTypedList(byteLength));
+  }
+  return copy;
+}
+
 /// Fast path: convert a JS TypedArray to the matching Dart typed list via a
-/// single memcpy. Returns null when [val] is not a typed array.
+/// single bulk copy. Returns null when [val] is not a typed array.
 TypedData? _jsTypedArrayToDart(Pointer<JSContext> ctx, Pointer<JSValue> val) {
-  // Keep both native output values in one allocation. This matters for small
-  // arrays, where the two allocator calls otherwise rival the copy itself.
-  final info = calloc<Uint64>(2);
-  final plength = info.cast<IntPtr>();
-  final ptype = (info.cast<Uint8>() + sizeOf<IntPtr>()).cast<Int32>();
-  final data = jsGetTypedArrayData(ctx, val, plength, ptype);
+  final data = jsGetTypedArrayData(
+    ctx,
+    val,
+    jsTypedArrayLengthOut,
+    jsTypedArrayTypeOut,
+  );
   if (data.address == 0) {
-    calloc.free(info);
     return null;
   }
-  final byteLength = plength.value;
-  final type = ptype.value;
-  calloc.free(info);
-  final bytes = data.asTypedList(byteLength);
+  final byteLength = jsTypedArrayLengthOut.value;
+  final type = jsTypedArrayTypeOut.value;
   // Copy into a Dart-owned buffer (data is owned by the JS engine).
   jsBridgeStatsRecordCopy(byteLength);
-  final copy = Uint8List.fromList(bytes);
+  final copy = _copyNativeBytesToDart(data, byteLength);
   final bd = copy.buffer;
   switch (jsTypedArrayKindFromNative(type)) {
     case JsTypedArrayKind.int8:
@@ -348,7 +372,7 @@ Pointer<JSValue> _dartToJs(
   final dartObject = jsNewObjectClass(
     ctx,
     dartObjectClassId,
-    dartObjectRef.runtimeRefId!,
+    jsRefRuntimeId(dartObjectRef)!,
   );
   if (valWrap is JsInvokable) {
     final ret = jsNewCFunction(ctx, dartObject);
@@ -403,12 +427,9 @@ dynamic _jsToDart(
         );
         if (dartObject != null) return dartObject._obj;
       }
-      final psize = malloc<IntPtr>();
-      final buf = jsGetArrayBuffer(ctx, psize, val);
-      final size = psize.value;
-      malloc.free(psize);
+      final buf = jsGetArrayBuffer(ctx, jsArrayBufferSizeOut, val);
       if (buf.address != 0) {
-        return Uint8List.fromList(buf.asTypedList(size));
+        return _copyNativeBytesToDart(buf, jsArrayBufferSizeOut.value);
       }
       final typedArray = _jsTypedArrayToDart(ctx, val);
       if (typedArray != null) return typedArray;

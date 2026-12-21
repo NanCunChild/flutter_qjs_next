@@ -11,6 +11,9 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart' show protected;
+
+import '../eval_mode.dart' show resolveCallTimeoutMs;
 
 extension ListFirstWhere<T> on Iterable<T> {
   T? firstWhereOrNull(bool Function(T) test) {
@@ -22,14 +25,15 @@ extension ListFirstWhere<T> on Iterable<T> {
   }
 }
 
-@Deprecated('Use JsRef instead. Will be removed in 2.0.0.')
-typedef JSRef = JsRef;
-
+/// Reference-counted base class for Dart handles backed by native QuickJS
+/// values (such as [JsInvokable]).
+///
+/// Use [dup] and [free] to retain or release references manually, or
+/// [dupRecursive] / [freeRecursive] to walk nested `List` and `Map` values.
 abstract class JsRef {
   int _refCount = 0;
   int? _runtimeRefId;
 
-  int? get runtimeRefId => _runtimeRefId;
   void dup() {
     _refCount++;
   }
@@ -39,6 +43,10 @@ abstract class JsRef {
     if (_refCount < 0) destroy();
   }
 
+  /// Releases the underlying native resource once the reference count drops
+  /// below zero. Subclass hook — external callers should use `dispose()` or
+  /// [free] instead of calling this directly.
+  @protected
   void destroy();
 
   static void freeRecursive(dynamic obj) {
@@ -71,15 +79,12 @@ abstract class JsRef {
   }
 }
 
+/// Package-internal accessor for [JsRef]'s runtime table id.
+int? jsRefRuntimeId(JsRef ref) => ref._runtimeRefId;
+
 abstract class JSRefLeakable {}
 
-@Deprecated('Use JsEvalMode instead. Will be removed in 2.0.0.')
-class JSEvalFlag {
-  static const GLOBAL = 0 << 0;
-  static const MODULE = 1 << 0;
-}
-
-/// Package-internal eval flag constants avoiding deprecated [JSEvalFlag].
+/// Package-internal eval flag constants.
 const int kJsEvalFlagGlobal = 0 << 0;
 const int kJsEvalFlagModule = 1 << 0;
 
@@ -324,9 +329,9 @@ void jsModuleSlotResolveString(
 ///
 /// Unlike [JsMemoryUsage] (which walks the full QuickJS heap on the engine
 /// thread), this snapshot reads O(1) counters updated directly by the runtime's
-/// allocator and execution windows. For [IsolateQjs], calling
-/// `readResourceUsage()` does not queue behind running JS or pending awaits.
-class JsResourceUsage {
+/// allocator and execution windows. For `JsIsolateRuntime`, calling
+/// `getResourceUsage()` does not queue behind running JS or pending awaits.
+final class JsResourceUsage {
   /// Current bytes held by QuickJS's runtime allocator (checked against
   /// [mallocLimit]).
   final int mallocBytes;
@@ -456,12 +461,11 @@ JsInterruptReason jsTakeRuntimeInterruptReason(Pointer<JSRuntime> rt) =>
     jsInterruptReasonFromNative(_jsRuntimeTakeInterruptReason(rt));
 
 /// Shared interrupt & resource-metrics control block passed between the host
-/// isolate and a worker.
+/// isolate and a QuickJS runtime.
 ///
-/// Create with [JsInterruptHandle.create], pass [address] to the worker (which
-/// uses [JsInterruptHandle.fromAddress] and must not dispose it), and only
-/// call [dispose] on the owning isolate after the worker runtime is gone.
-class JsInterruptHandle {
+/// Create with [JsInterruptHandle.create], pass to `QuickJsRuntime(...)` or
+/// `createJsRuntime(...)`, and call [dispose] after the runtime is disposed.
+final class JsInterruptHandle {
   Pointer<JSInterruptHandleOpaque>? _ptr;
   final bool _owned;
 
@@ -475,36 +479,12 @@ class JsInterruptHandle {
     return JsInterruptHandle._(ptr, true);
   }
 
-  /// Borrow a handle allocated by another isolate. Never dispose this wrapper.
-  @Deprecated(
-    'Internal cross-isolate constructor; will become package-private in 2.0.0.',
-  )
-  factory JsInterruptHandle.fromAddress(int address) =>
-      jsInterruptHandleFromAddress(address);
-
-  @Deprecated('Internal FFI address; will become package-private in 2.0.0.')
-  int get address => jsInterruptHandleAddress(this);
   bool get isDisposed => _ptr == null;
 
   Pointer<JSInterruptHandleOpaque> get _requirePtr {
     final ptr = _ptr;
     if (ptr == null) throw StateError('JsInterruptHandle was disposed');
     return ptr;
-  }
-
-  /// Attach this handle to a native runtime (worker-thread operation).
-  @Deprecated(
-    'Internal FFI attachment; pass JsInterruptHandle to QuickJsRuntime(...) '
-    'instead. Will become package-private in 2.0.0.',
-  )
-  void attachToRuntime(Pointer<JSRuntime> rt) {
-    jsInterruptHandleAttach(this, rt);
-  }
-
-  /// Detach any handle from a native runtime (worker-thread operation).
-  @Deprecated('Internal FFI detachment; will become package-private in 2.0.0.')
-  static void detachFromRuntime(Pointer<JSRuntime> rt) {
-    jsInterruptHandleDetach(rt);
   }
 
   /// Request cooperative interruption from any isolate.
@@ -514,20 +494,25 @@ class JsInterruptHandle {
   /// [JsInterruptReason.wallDeadline]).
   void expireDeadline() => _jsInterruptHandleExpireDeadline(_requirePtr);
 
-  /// Set a wall deadline relative to now. `null` or non-positive disables it.
+  /// Set a wall deadline relative to now.
+  ///
+  /// `null` or non-positive disables the deadline. Positive sub-millisecond
+  /// durations round up to 1 ms (matching `callTimeout`).
   void setDeadlineIn(Duration? delay) {
     _jsInterruptHandleSetDeadlineIn(
       _requirePtr,
-      delay == null ? 0 : delay.inMilliseconds,
+      resolveCallTimeoutMs(delay) ?? 0,
     );
   }
 
   /// Reset cumulative JS-execution budget to [budget] (from zero).
-  /// `null` or non-positive disables the budget.
+  ///
+  /// `null` or non-positive disables the budget. Positive sub-millisecond
+  /// durations round up to 1 ms (matching `callTimeout`).
   void resetBudget(Duration? budget) {
     _jsInterruptHandleResetBudget(
       _requirePtr,
-      budget == null ? 0 : budget.inMilliseconds,
+      resolveCallTimeoutMs(budget) ?? 0,
     );
   }
 
@@ -546,10 +531,6 @@ class JsInterruptHandle {
       calloc.free(out);
     }
   }
-
-  /// Legacy alias for [getResourceUsage].
-  @Deprecated('Use getResourceUsage() instead. Will be removed in 2.0.0.')
-  JsResourceUsage readResourceUsage() => getResourceUsage();
 
   void dispose() {
     final ptr = _ptr;
@@ -588,7 +569,7 @@ final DynamicLibrary _qjsLib = _openQuickJsLibrary();
 
 /// Exports that only exist in native builds matching this Dart code. Flutter
 /// tests load a prebuilt plugin and never rebuild it, so a stale library would
-/// otherwise only surface as a masked `JSError` deep inside value conversion.
+/// otherwise only surface as a masked `JsError` deep inside value conversion.
 const List<String> _requiredNativeSymbols = [
   'jsBeginCall',
   'jsEndCall',
@@ -753,10 +734,10 @@ class _RuntimeOpaque {
   final Map<int, JsRef> _ref = <int, JsRef>{};
   int _nextRefId = 1;
   bool eventLoopActive = false;
-  final ReceivePort _port;
+  ReceivePort? port;
   final int? memoryLimit;
   int? _dartObjectClassId;
-  _RuntimeOpaque(this._channel, this._port, this.memoryLimit);
+  _RuntimeOpaque(this._channel, this.port, this.memoryLimit);
 
   int? get dartObjectClassId => _dartObjectClassId;
 
@@ -903,7 +884,7 @@ Pointer<JSValue> channelDispacher(
 Pointer<JSRuntime> jsNewRuntime(
   _JSChannel callback,
   int timeout,
-  ReceivePort port, {
+  ReceivePort? port, {
   int? memoryLimit,
 }) {
   final rt = _jsNewRuntime(Pointer.fromFunction(channelDispacher), timeout);
@@ -944,7 +925,7 @@ final int Function() _jsTrimNativeHeap = _qjsLib
 /// Ask the C allocator to return free pages to the OS, and report whether it
 /// released anything. Unsupported allocators return `false`.
 ///
-/// Churning QuickJS engines (`dispose`, [JavascriptRuntime.reinitialize]) frees
+/// Churning QuickJS engines (`dispose`, `JsRuntime.hardReset`) frees
 /// thousands of small blocks whose pages the allocator keeps for reuse, so
 /// process RSS stays high while the live heap is tiny. This is the lever for
 /// giving those pages back; see `doc/wiki/guides/soak-rss-analysis.md`.
@@ -956,15 +937,12 @@ final void Function(Pointer<Int64>, int) _jsNativeHeapUsage = _qjsLib
     )
     .asFunction();
 
-@Deprecated('Use JsNativeHeapUsage instead. Will be removed in 2.0.0.')
-typedef NativeHeapUsage = JsNativeHeapUsage;
-
 /// C heap accounting: what the allocator holds vs what is actually live.
 ///
 /// A growing [arenaBytes] with a flat [inUseBytes] is allocator residency or
 /// fragmentation, not a leak. All fields are 0 where the platform allocator has
 /// no equivalent (currently: everything but glibc ≥ 2.33).
-class JsNativeHeapUsage {
+final class JsNativeHeapUsage {
   const JsNativeHeapUsage({
     required this.arenaBytes,
     required this.inUseBytes,
@@ -1024,8 +1002,8 @@ _jsComputeMemoryUsage = _qjsLib
     >('jsComputeMemoryUsage')
     .asFunction();
 
-/// Snapshot of QuickJS [JSMemoryUsage] fields used for monitoring.
-class JsMemoryUsage {
+/// Snapshot of QuickJS `JSMemoryUsage` fields used for monitoring.
+final class JsMemoryUsage {
   final int mallocSize;
   final int mallocLimit;
   final int memoryUsedSize;
@@ -1193,7 +1171,7 @@ final void Function(Pointer<JSRuntime>) _jsFreeRuntime = _qjsLib
 
 /// Release Dart-side references while [ctx] is still valid.
 ///
-/// QuickJS contexts must be released before the runtime, but JSRef cleanup
+/// QuickJS contexts must be released before the runtime, but [JsRef] cleanup
 /// needs the context to free JSValues. Returning the leak report lets callers
 /// finish native teardown before surfacing the diagnostic.
 String? jsReleaseRuntimeRefs(Pointer<JSRuntime> rt, Pointer<JSContext> ctx) {
@@ -1353,7 +1331,7 @@ Pointer<JSValue> jsEval(
   malloc.free(utf8filename);
   final opaque = runtimeOpaques[jsGetRuntime(ctx)];
   if (opaque?.eventLoopActive ?? false) {
-    opaque!._port.sendPort.send(#eval);
+    opaque!.port?.sendPort.send(#eval);
   }
   return val;
 }
@@ -1443,22 +1421,35 @@ jsNewArrayBufferCopy = _qjsLib
     >('jsNewArrayBufferCopy')
     .asFunction();
 
-/// uint8_t *jsAllocBuffer(size_t len)
-final Pointer<Uint8> Function(int len) jsAllocBuffer = _qjsLib
+final Pointer<Uint8> Function(int len) _jsAllocBuffer = _qjsLib
     .lookup<NativeFunction<Pointer<Uint8> Function(IntPtr)>>('jsAllocBuffer')
     .asFunction();
 
-/// void jsFreeBuffer(uint8_t *buf)
-final void Function(Pointer<Uint8> buf) jsFreeBuffer = _qjsLib
+final void Function(Pointer<Uint8> buf) _jsFreeBuffer = _qjsLib
     .lookup<NativeFunction<Void Function(Pointer<Uint8>)>>('jsFreeBuffer')
     .asFunction();
 
-/// void jsMemcpy(uint8_t *dst, const uint8_t *src, size_t len)
-final void Function(Pointer<Uint8>, Pointer<Uint8>, int) jsMemcpy = _qjsLib
+final void Function(Pointer<Uint8>, Pointer<Uint8>, int) _jsMemcpy = _qjsLib
     .lookup<
       NativeFunction<Void Function(Pointer<Uint8>, Pointer<Uint8>, IntPtr)>
     >('jsMemcpy')
     .asFunction();
+
+/// Allocates [byteLength] bytes on the native C heap tracked by bridge stats.
+///
+/// Release with [jsFreeBuffer] unless ownership is transferred to QuickJS.
+Pointer<Uint8> jsAllocBuffer(int byteLength) => _jsAllocBuffer(byteLength);
+
+/// Frees a native [buffer] previously allocated by [jsAllocBuffer].
+void jsFreeBuffer(Pointer<Uint8> buffer) => _jsFreeBuffer(buffer);
+
+/// Copies [byteLength] bytes from [source] to [destination] on the native heap
+/// (recorded in `readBridgeStatsReport()`).
+void jsMemcpy(
+  Pointer<Uint8> destination,
+  Pointer<Uint8> source,
+  int byteLength,
+) => _jsMemcpy(destination, source, byteLength);
 
 /// Native bridge operation counters used by diagnostic tests and profiling.
 final void Function() jsBridgeStatsReset = _qjsLib
@@ -1487,7 +1478,7 @@ final int Function() jsBridgeStatsMemcpyBytes = _qjsLib
 
 final void Function(int) jsBridgeStatsRecordCopy = _qjsLib
     .lookup<NativeFunction<Void Function(IntPtr)>>('jsBridgeStatsRecordCopy')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 final int Function() jsBridgeStatsCopyCalls = _qjsLib
     .lookup<NativeFunction<Uint64 Function()>>('jsBridgeStatsCopyCalls')
@@ -1510,7 +1501,7 @@ final int Function() jsBridgeStatsTypedArrayDataCalls = _qjsLib
     .asFunction();
 
 /// Strongly typed snapshot of native bridge allocation and transfer counters.
-class JsBridgeStats {
+final class JsBridgeStats {
   const JsBridgeStats({
     required this.allocCalls,
     required this.allocBytes,
@@ -1598,12 +1589,6 @@ JsBridgeStats readBridgeStatsReport() => JsBridgeStats(
 
 /// Resets the process-wide native bridge counters to zero.
 void resetBridgeStats() => jsBridgeStatsReset();
-
-@Deprecated(
-  'Use readBridgeStatsReport() from package:flutter_qjs_next/diagnostics.dart '
-  'instead. Will be removed in 2.0.0.',
-)
-Map<String, int> readBridgeStats() => readBridgeStatsReport().toMap();
 
 /// JSValue *jsNewArrayBufferOwned(JSContext *ctx, uint8_t *buf, size_t len)
 final Pointer<JSValue> Function(
@@ -1807,7 +1792,16 @@ jsGetArrayBuffer = _qjsLib
         )
       >
     >('jsGetArrayBuffer')
-    .asFunction();
+    .asFunction(isLeaf: true);
+
+/// Reused isolate-local out-parameters for non-reentrant [jsGetArrayBuffer] and
+/// [jsGetTypedArrayData] probes, eliminating per-object `malloc`/`calloc` calls.
+final Pointer<IntPtr> jsArrayBufferSizeOut = calloc<IntPtr>();
+final Pointer<Uint64> _jsTypedArrayInfoOut = calloc<Uint64>(2);
+final Pointer<IntPtr> jsTypedArrayLengthOut = _jsTypedArrayInfoOut
+    .cast<IntPtr>();
+final Pointer<Int32> jsTypedArrayTypeOut =
+    (_jsTypedArrayInfoOut.cast<Uint8>() + sizeOf<IntPtr>()).cast<Int32>();
 
 /// TypedArray element kinds aligned strictly with QuickJS `JSTypedArrayEnum`.
 enum JsTypedArrayKind {
@@ -1841,37 +1835,21 @@ JsTypedArrayKind? jsTypedArrayKindFromNative(int value) {
   return candidate._nativeType == value ? candidate : null;
 }
 
-/// JSTypedArrayEnum values (order matches quickjs.h).
-@Deprecated('Use JsTypedArrayKind instead. Will be removed in 2.0.0.')
-class JSTypedArrayType {
-  static const UINT8C = 0;
-  static const INT8 = 1;
-  static const UINT8 = 2;
-  static const INT16 = 3;
-  static const UINT16 = 4;
-  static const INT32 = 5;
-  static const UINT32 = 6;
-  static const BIG_INT64 = 7;
-  static const BIG_UINT64 = 8;
-  static const FLOAT16 = 9;
-  static const FLOAT32 = 10;
-  static const FLOAT64 = 11;
-}
-
 /// A native buffer whose ownership can be transferred to a QuickJS TypedArray.
 ///
 /// The buffer is allocated outside the Dart heap. Call [dispose] when it is
 /// no longer needed, unless it has been passed to `QuickJsRuntime`, in which
 /// case QuickJS owns it and will release it during garbage collection.
-class JsTypedArrayTransfer {
+final class JsTypedArrayTransfer {
   final Pointer<Uint8> pointer;
   final int byteLength;
-  final int _type;
+
+  /// Strongly typed element kind for this transfer buffer.
+  final JsTypedArrayKind kind;
   bool _transferred = false;
 
-  JsTypedArrayTransfer(this.pointer, this.byteLength, int type)
-    : _type = type,
-      assert(byteLength >= 0);
+  JsTypedArrayTransfer(this.pointer, this.byteLength, this.kind)
+    : assert(byteLength >= 0);
 
   /// Allocate a buffer for [elementCount] elements of [kind] for a zero-copy
   /// Dart-to-native handoff.
@@ -1879,7 +1857,10 @@ class JsTypedArrayTransfer {
     if (elementCount < 0) {
       throw ArgumentError.value(elementCount, 'elementCount');
     }
-    final maxElements = (1 << 53) ~/ kind.bytesPerElement;
+    // Guard against signed 64-bit integer overflow when multiplying
+    // `elementCount * kind.bytesPerElement`.
+    const maxInt64 = 0x7fffffffffffffff;
+    final maxElements = maxInt64 ~/ kind.bytesPerElement;
     if (elementCount > maxElements) {
       throw ArgumentError.value(
         elementCount,
@@ -1890,39 +1871,15 @@ class JsTypedArrayTransfer {
     final byteLength = elementCount * kind.bytesPerElement;
     final pointer = jsAllocBuffer(byteLength);
     if (pointer.address == 0) throw StateError('Out of memory');
-    return JsTypedArrayTransfer(pointer, byteLength, kind._nativeType);
+    return JsTypedArrayTransfer(pointer, byteLength, kind);
   }
-
-  /// Allocate a buffer suitable for a zero-copy Dart-to-native handoff.
-  @Deprecated(
-    'Use JsTypedArrayTransfer.of() instead. Will be removed in 2.0.0.',
-  )
-  factory JsTypedArrayTransfer.allocate({
-    required int byteLength,
-    required int type,
-  }) {
-    if (byteLength < 0) throw ArgumentError.value(byteLength, 'byteLength');
-    final pointer = jsAllocBuffer(byteLength);
-    if (pointer.address == 0) throw StateError('Out of memory');
-    return JsTypedArrayTransfer(pointer, byteLength, type);
-  }
-
-  /// Strongly typed element kind for this transfer buffer.
-  JsTypedArrayKind get kind {
-    final resolved = jsTypedArrayKindFromNative(_type);
-    if (resolved == null) {
-      throw RangeError.value(_type, 'type', 'Unknown QuickJS TypedArray kind');
-    }
-    return resolved;
-  }
-
-  @Deprecated('Use kind instead. Will be removed in 2.0.0.')
-  int get type => _type;
 
   /// The native-owned bytes. Writes are visible to the eventual JS view.
   Uint8List get bytes => pointer.asTypedList(byteLength);
 
-  bool get transferred => _transferred;
+  /// Whether ownership of this native buffer has been transferred to QuickJS
+  /// or released via [dispose].
+  bool get isTransferred => _transferred;
 
   /// Release the buffer if ownership has not been transferred.
   void dispose() {
@@ -1942,7 +1899,7 @@ class JsTypedArrayTransfer {
 
 /// Package-internal accessor for the native QuickJS TypedArray kind tag.
 int jsTypedArrayTransferNativeType(JsTypedArrayTransfer transfer) =>
-    transfer._type;
+    transfer.kind._nativeType;
 
 /// JSValue *jsNewTypedArray(JSContext *ctx, const uint8_t *buf, size_t len, int32_t type)
 final Pointer<JSValue> Function(
@@ -2002,7 +1959,7 @@ jsGetTypedArrayData = _qjsLib
         )
       >
     >('jsGetTypedArrayData')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 /// int32_t jsIsFunction(JSContext *ctx, JSValueConst *val)
 final int Function(Pointer<JSContext> ctx, Pointer<JSValue> val) jsIsFunction =
@@ -2233,7 +2190,7 @@ Pointer<JSValue> jsCall(
   // the life of the runtime (same reason [jsEval] checks this flag).
   final opaque = runtimeOpaques[jsGetRuntime(ctx)];
   if (opaque?.eventLoopActive ?? false) {
-    opaque!._port.sendPort.send(#call);
+    opaque!.port?.sendPort.send(#call);
   }
   return jsRet;
 }

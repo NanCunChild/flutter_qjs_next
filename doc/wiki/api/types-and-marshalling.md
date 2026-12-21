@@ -1,19 +1,19 @@
-# Types & marshalling
+# Types & Marshalling
 
 Conversion lives in `lib/src/quickjs/wrapper.dart` (`_dartToJs` / `_jsToDart`).
 
-## Primitives & collections
+## Primitives & Collections
 
 | JS | Dart (typical) |
-|----|----------------|
+|---|---|
 | `null` / `undefined` | `null` |
-| boolean / number / string | `bool` / `int`/`double` / `String` |
+| boolean / number / string | `bool` / `int` / `double` / `String` |
 | `BigInt` | `BigInt` |
-| Array | `List` |
-| plain Object | `Map` (enumerable string keys only) |
-| Error | `JsError` (implements `Exception`) |
-| Promise | `Future` (thenable path) |
-| Function | `JsInvokable` |
+| `Array` | `List` |
+| plain `Object` | `Map` (enumerable string keys only) |
+| `Error` | `JsError` (immutable, `implements Exception`) |
+| `Promise` | `Future` (thenable path) |
+| `Function` | `JsInvokable` |
 
 Exact numeric typing follows QuickJS tags and conversion helpers.
 
@@ -28,11 +28,12 @@ try {
 }
 ```
 
-- Cache invokables for hot paths (benchmarks do this).  
-- Always **`dispose()`** when finished (replaces legacy `free()`); do not dispose package-owned handles.  
-- Host Dart functions can be passed into JS and become callable from JS (wrapped).
+- Cache invokables for hot paths (benchmarks do this).
+- Always call **`dispose()`** when finished; do not dispose package-owned handles. `dispose()` delegates to `JsRef.free()` (reference-counted), so if you called `dup()` to retain an additional reference, pair each retention with a matching `dispose()` / `free()`.
+- `JsRef` (with `dup()`, `free()`, `JsRef.dupRecursive()`, and `JsRef.freeRecursive()`) is exported directly from `package:flutter_qjs_next/flutter_qjs_next.dart`.
+- Host Dart functions can be passed into JS and become callable from JS.
 
-## TypedArray / ArrayBuffer (fast paths)
+## TypedArray / ArrayBuffer (Fast Paths)
 
 ### Dart → JS
 
@@ -42,7 +43,7 @@ try {
 
 `ByteBuffer` → JS `ArrayBuffer`.
 
-For native-buffer handoff without an intermediate Dart copy, see `JsTypedArrayTransfer.of(JsTypedArrayKind.uint8, count)` in `package:flutter_qjs_next/diagnostics.dart`.
+For native-buffer handoff without an intermediate Dart copy, use `JsTypedArrayTransfer.of(JsTypedArrayKind.uint8, count)` from `package:flutter_qjs_next/diagnostics.dart`.
 
 ### JS → Dart
 
@@ -50,20 +51,20 @@ TypedArrays convert to the matching Dart typed lists; `ArrayBuffer` surfaces as 
 
 Detection uses QuickJS's internal O(1) `qjs_get_typed_array_type` (immune to tampered `.constructor` getters and works for TypedArray subclasses).
 
-## Performance implications
+## Performance Implications
 
 | Path | Notes |
-|------|-------|
+|---|---|
 | Full `eval` + deep `jsToDart` | Correct for graphs with functions / nested objects; cost grows with size |
 | `evalJson` / `evalJsonBatch` | Native `JSON.stringify` + `jsonDecode`; best for pure data |
 | TypedArray bulk | Orders-of-magnitude faster than per-element (see README bench table) |
 
-Recipe: [TypedArrays](../recipes/typed-arrays.md), [evalJson](../recipes/evaluate-json.md).  
+Recipe: [TypedArrays](../recipes/typed-arrays.md), [evalJson](../recipes/evaluate-json.md).
 Guide: [Performance](../guides/performance.md).
 
 ## Errors (`JsError` & `JsErrorCode`)
 
-`JsError` implements `Exception`, so standard `try { ... } on JsError catch (e)` and `on Exception` handlers both catch JS exceptions from `eval`, `evalJson`, `evalBytecode`, `compile`, `JsInvokable.invoke`, and `JsIsolateRuntime.eval`.
+`JsError` is an **immutable** class (`final` fields) that `implements Exception`, so both `on JsError` and `on Exception` catch JS exceptions from `eval`, `evalJson`, `evalJsonBatch`, `evalBytecode`, `compile`, `JsInvokable.invoke`, and `JsIsolateRuntime.eval`.
 
 ```dart
 try {
@@ -71,9 +72,16 @@ try {
 } on JsError catch (e) {
   print('${e.category} (${e.code}): ${e.message}');
   print(e.stack);
-  print(e.interruptReason); // JsInterruptReason.none / timeout / cancelled / ...
+  print(e.interruptReason); // JsInterruptReason.none / timeout / cancelled / wallDeadline / executionBudget
 }
 ```
 
-- Construct structured errors from Dart host functions with `JsError.structured(message: ..., code: ..., category: ..., interruptReason: ...)` or transform existing ones immutably with `e.copyWith(...)`.
-- Standard error-code constants live on `JsErrorCode`: `JsErrorCode.timeout`, `JsErrorCode.cancelled`, `JsErrorCode.wallDeadline`, `JsErrorCode.executionBudget`, `JsErrorCode.moduleNotFound`, `JsErrorCode.jsException`, `JsErrorCode.hostError`.
+- Construct structured errors from Dart host functions with `JsError.structured(message: ..., stack: ..., code: ..., category: ..., interruptReason: ...)` or derive modified copies with `e.copyWith(..., clearCode: true, clearCategory: true, clearInterruptReason: true)` when clearing nullable fields explicitly.
+- Standard machine-readable error codes on `JsErrorCode`:
+  - `JsErrorCode.cancelled` (`'cancelled'`)
+  - `JsErrorCode.moduleNotFound` (`'module_not_found'`)
+  - `JsErrorCode.isolateExited` (`'isolate_exited'`)
+  - `JsErrorCode.isolateSpawnFailed` (`'isolate_spawn_failed'`)
+  - `JsErrorCode.isolateInitFailed` (`'isolate_init_failed'`)
+  - `JsErrorCode.isolateError` (`'isolate_error'`)
+- Interruption causes are represented separately by the `JsInterruptReason` enum (`none`, `timeout`, `cancelled`, `wallDeadline`, `executionBudget`) on `e.interruptReason`.

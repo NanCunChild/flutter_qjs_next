@@ -94,7 +94,7 @@ void main() {
         expect(sw.elapsedMilliseconds, lessThan(1500));
         expect(qjs.pendingHostCallCount, 0);
         await evalExpectation;
-        expect(await qjs.close(), isNull);
+        await qjs.close();
         await qjs.terminate();
         await expectLater(qjs.eval('1'), throwsA(isA<StateError>()));
       },
@@ -113,8 +113,8 @@ void main() {
       final close2 = qjs.close();
       expect(identical(close1, close2), isTrue);
       expect(await eval.timeout(const Duration(seconds: 2)), 7);
-      expect(await close1, isNotNull);
-      expect(qjs.close(), isNull);
+      await close1;
+      await qjs.close();
     });
 
     test('memory usage and per-eval module sources', () async {
@@ -155,10 +155,64 @@ void main() {
     test('close allows a later eval to recreate the worker', () async {
       final qjs = JsIsolateRuntime();
       expect(await qjs.eval('1 + 1'), 2);
-      expect(await qjs.close(), isTrue);
+      await qjs.close();
       expect(await qjs.eval('2 + 2'), 4);
       await qjs.close();
     });
+
+    test(
+      'constructor hostFunctions survive close() + reopen cleanly',
+      () async {
+        final qjs = JsIsolateRuntime(
+          hostFunctions: {'mul': (int a, int b) => a * b},
+        );
+        try {
+          expect(await qjs.eval('mul(6, 7)'), 42);
+          await qjs.close();
+          // Reopened worker must rebind constructor-supplied hostFunctions.
+          expect(await qjs.eval('mul(3, 14)'), 42);
+          // Additional per-session hostFunctions can also be registered after close.
+          await qjs.close();
+          qjs.setHostFunctions({'add': (int a, int b) => a + b});
+          expect(
+            await qjs.eval(
+                '(async () => (await mul(2, 10)) + (await add(1, 21)))()'),
+            42,
+          );
+        } finally {
+          await qjs.dispose();
+        }
+      },
+    );
+
+    test(
+      'returning JS JsInvokable from JsIsolateRuntime exits worker promptly on close()',
+      () async {
+        final qjs = JsIsolateRuntime();
+        final fn = await qjs.eval('(x) => x + 1') as JsInvokable;
+        expect(await fn.invoke([41]), 42);
+        fn.dispose();
+
+        // Worker must close its static invoke handler port and exit promptly
+        // without hitting the 2-second _waitForExit timeout.
+        final sw = Stopwatch()..start();
+        await qjs.close();
+        sw.stop();
+        expect(sw.elapsedMilliseconds, lessThan(1200));
+
+        // Even if close() happens before fn.dispose(), worker cleans up refs
+        // cleanly without throwing reference leak, and late fn.dispose() is safe.
+        final fn2 = await qjs.eval('(x) => x * 2') as JsInvokable;
+        expect(await fn2.invoke([21]), 42);
+        final sw2 = Stopwatch()..start();
+        await qjs.close();
+        sw2.stop();
+        expect(sw2.elapsedMilliseconds, lessThan(1200));
+        fn2.dispose();
+
+        await qjs.dispose();
+      },
+    );
 
     test('terminate unblocks a pending moduleHandler resolution', () async {
       final qjs = JsIsolateRuntime();

@@ -8,7 +8,7 @@ Mental model for **flutter_qjs_next**. Read this after [Getting Started](getting
 
 - A native `JSRuntime` + `JSContext` (QuickJS heap)
 - Dart channel maps keyed by a **unique engine instance id** (`engineInstanceId`)
-- A `ReceivePort` used for the JS job / event loop side
+- An optional `ReceivePort` allocated lazily only when `dispatch()` is called for continuous event-loop pumping
 
 Engines do **not** share `globalThis`. Create many only when you need isolation; otherwise reuse one runtime or use [`JsRuntimePool`](api/engine-pool.md).
 
@@ -26,8 +26,8 @@ so parallel isolates do not collide in the channel registry.
 Your Flutter / Dart app
         │
         ▼
-lib/flutter_qjs_next.dart  (JsRuntime, QuickJsRuntime, JsIsolateRuntime, JsRuntimePool, JsWebApis)
-lib/diagnostics.dart       (JsTypedArrayTransfer, JsBridgeStats, JsRef, native heap, debug probes)
+lib/flutter_qjs_next.dart  (JsRuntime, QuickJsRuntime, JsIsolateRuntime, JsRuntimePool, JsWebApis, JsRef)
+lib/diagnostics.dart       (JsTypedArrayTransfer, JsBridgeStats, native heap, debug probes)
 lib/src/                   (internal implementation + dart:ffi marshalling)
         │  dart:ffi
         ▼
@@ -39,9 +39,9 @@ cxx/quickjs/  embedded QuickJS 2026-06-04
 
 You almost always stay on `package:flutter_qjs_next/flutter_qjs_next.dart`, which exposes zero `dart:ffi` types. Freeing raw `JSValue*` yourself is undefined; use package wrappers (`JsInvokable.dispose()`, `runtime.dispose()`, etc.).
 
-## Built-ins on `init()`
+## Built-ins installed on construction
 
-When a runtime is constructed, `JsRuntime.init()` installs:
+When a `QuickJsRuntime` (or `createJsRuntime`) is constructed, it initializes:
 
 | Feature | Role |
 |---------|------|
@@ -114,9 +114,9 @@ Treat channel names and payloads as **untrusted** if scripts are untrusted. Pref
 
 Ship multi-tenant / high-churn code with the [Production checklist](guides/production-checklist.md).
 
-## Compatibility layer (1.6.x / `flutter_js`)
+## Upgrading from 1.x or `flutter_js`
 
-The legacy `package:flutter_qjs_next/flutter_qjs.dart` barrel and `getJavascriptRuntime(...)` / `evaluate(...)` / `JsEvalResult` remain supported as `@Deprecated` shims throughout 1.7.x and will be removed in 2.0.0. See [Migration](guides/migration-from-flutter-js.md).
+In `2.0.0`, all deprecated 1.x barrels (`flutter_qjs.dart`, `javascript_runtime.dart`, `quickjs/quickjs_runtime2.dart`, `quickjs/ffi.dart`, etc.) and `flutter_js` shims (`getJavascriptRuntime`, `evaluate`, `JsEvalResult`, `handlePromise`) have been removed. See [Migration Guide: 1.x to 2.0.0](guides/migration-1-x-to-2-0.md) and [Migration from `flutter_js`](guides/migration-from-flutter-js.md).
 
 ## Next
 
