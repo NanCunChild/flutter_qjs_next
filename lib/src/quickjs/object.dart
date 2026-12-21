@@ -418,11 +418,44 @@ class _IsolateFunction extends JsInvokable implements _IsolateEncodable {
     return _decodeData(result);
   }
 
+  static void _closeInvokeHandlerIfIdle() {
+    if (_handlers.isEmpty) {
+      _invokeHandler?.close();
+      _invokeHandler = null;
+    }
+  }
+
+  /// Releases every locally registered cross-isolate handler on this isolate
+  /// and closes the shared static invoke [ReceivePort] so worker isolates can
+  /// exit promptly.
+  static void _disposeAllLocal() {
+    final snapshot = List<_IsolateFunction>.of(_handlers.values);
+    _handlers.clear();
+    for (final handler in snapshot) {
+      try {
+        handler._invokable?.free();
+      } catch (_) {}
+      handler._invokable = null;
+    }
+    _invokeHandler?.close();
+    _invokeHandler = null;
+  }
+
   void _destroy() {
     final id = _localId;
     if (id != null) _handlers.remove(id);
     _invokable?.free();
     _invokable = null;
+    _closeInvokeHandlerIfIdle();
+  }
+
+  void _sendControl(Symbol cmd) {
+    final port = _port;
+    if (port == null) {
+      _handle(cmd);
+      return;
+    }
+    port.send({#handler: _isolateId, #msg: cmd});
   }
 
   Future<dynamic> _handle(dynamic msg) async {
@@ -489,16 +522,16 @@ class _IsolateFunction extends JsInvokable implements _IsolateEncodable {
 
   @override
   void dup() {
-    _send(#dup);
+    _sendControl(#dup);
   }
 
   @override
   void free() {
-    _send(#free);
+    _sendControl(#free);
   }
 
   @override
   void destroy() {
-    _send(#destroy);
+    _sendControl(#destroy);
   }
 }

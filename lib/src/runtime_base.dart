@@ -111,15 +111,36 @@ abstract class JsRuntime {
       pumpTimer = null;
     }
 
-    void pumpJobs() {
-      if (completed) return;
-      executePendingJobs();
-      if (!completed) {
-        pumpTimer = Timer(const Duration(milliseconds: 4), pumpJobs);
-      }
+    void schedulePump() {
+      if (completed || pumpTimer != null) return;
+      pumpTimer = Timer(const Duration(milliseconds: 4), () {
+        pumpTimer = null;
+        if (completed) return;
+        executePendingJobs();
+        if (!completed) {
+          schedulePump();
+        }
+      });
     }
 
-    pumpJobs();
+    // Drain any immediately pending microtasks synchronously first.
+    executePendingJobs();
+
+    // Mark completed as soon as `value` settles so already-resolved Promises
+    // skip allocating a 4 ms pump Timer altogether.
+    unawaited(
+      value.then<void>(
+        (_) => stopPumping(),
+        onError: (_) => stopPumping(),
+      ),
+    );
+    scheduleMicrotask(() {
+      if (!completed) {
+        executePendingJobs();
+        if (!completed) schedulePump();
+      }
+    });
+
     try {
       final Future<dynamic> awaited = timeout != null
           ? value.timeout(timeout)
