@@ -1002,7 +1002,7 @@ _jsComputeMemoryUsage = _qjsLib
     >('jsComputeMemoryUsage')
     .asFunction();
 
-/// Snapshot of QuickJS [JSMemoryUsage] fields used for monitoring.
+/// Snapshot of QuickJS `JSMemoryUsage` fields used for monitoring.
 final class JsMemoryUsage {
   final int mallocSize;
   final int mallocLimit;
