@@ -40,17 +40,18 @@ String buildEvalJsonBatchCode(List<String> expressions) =>
 /// Interface for same-thread JavaScript runtimes implemented by
 /// `QuickJsRuntime`.
 ///
-/// This class defines the engine contract (`eval`, `evalBytecode`, `evalJson`,
-/// `evalJsonBatch`, `awaitPromise`, `compile`, `registerModuleBytecode`,
-/// `executePendingJob`, `executePendingJobs`, `runGC`, `getMemoryUsage`,
-/// `getResourceUsage`, `softReset`, `hardReset`, `onMessage`, `dispose`).
-/// Web API installation and `sendMessage` channel setup are internal to
-/// `QuickJsRuntime`; external code should not subclass `JsRuntime` to customize
-/// runtime bootstrap — prefer composition, [onMessage], and [JsWebApis], or
-/// `implements JsRuntime` for test fakes.
-abstract class JsRuntime {
+/// This interface defines the engine contract (`eval`, `evalBytecode`,
+/// `evalJson`, `evalJsonBatch`, `awaitPromise`, `compile`,
+/// `registerModuleBytecode`, `executePendingJob`, `executePendingJobs`,
+/// `runGC`, `getMemoryUsage`, `getResourceUsage`, `softReset`, `hardReset`,
+/// `onMessage`, `hasChannel`, `registeredChannels`, `removeChannel`,
+/// `dispose`). Web API installation and `sendMessage` channel setup are
+/// internal to `QuickJsRuntime`; external code cannot extend `JsRuntime` —
+/// prefer composition, [onMessage], and [JsWebApis], or `implements JsRuntime`
+/// for test fakes.
+abstract interface class JsRuntime {
   /// Web platform APIs installed into this runtime and reinstalled after resets.
-  JsWebApis get webApis => const JsWebApis();
+  JsWebApis get webApis;
 
   /// Stable unique identifier for this runtime instance.
   String get engineInstanceId;
@@ -82,15 +83,7 @@ abstract class JsRuntime {
   List<dynamic> evalJsonBatch(
     Iterable<String> expressions, {
     String? sourceUrl,
-  }) {
-    final items = expressions.toList(growable: false);
-    if (items.isEmpty) return const [];
-    final result = evalJson(
-      buildEvalJsonBatchCode(items),
-      sourceUrl: sourceUrl,
-    );
-    return (result as List<dynamic>?) ?? const [];
-  }
+  });
 
   /// Awaits a JavaScript Promise (marshaled as a Dart [Future]) while pumping
   /// QuickJS pending jobs every 4 ms until completion or [timeout].
@@ -100,56 +93,7 @@ abstract class JsRuntime {
   /// with a [TimeoutException]; the underlying JavaScript Promise is not
   /// cancelled automatically (pair with `JsInterruptHandle` or
   /// `JsIsolateRuntime.interrupt()` to abort JS execution).
-  Future<dynamic> awaitPromise(Object? value, {Duration? timeout}) async {
-    if (value is! Future) return value;
-
-    var completed = false;
-    Timer? pumpTimer;
-    void stopPumping() {
-      completed = true;
-      pumpTimer?.cancel();
-      pumpTimer = null;
-    }
-
-    void schedulePump() {
-      if (completed || pumpTimer != null) return;
-      pumpTimer = Timer(const Duration(milliseconds: 4), () {
-        pumpTimer = null;
-        if (completed) return;
-        executePendingJobs();
-        if (!completed) {
-          schedulePump();
-        }
-      });
-    }
-
-    // Drain any immediately pending microtasks synchronously first.
-    executePendingJobs();
-
-    // Mark completed as soon as `value` settles so already-resolved Promises
-    // skip allocating a 4 ms pump Timer altogether.
-    unawaited(
-      value.then<void>(
-        (_) => stopPumping(),
-        onError: (_) => stopPumping(),
-      ),
-    );
-    scheduleMicrotask(() {
-      if (!completed) {
-        executePendingJobs();
-        if (!completed) schedulePump();
-      }
-    });
-
-    try {
-      final Future<dynamic> awaited = timeout != null
-          ? value.timeout(timeout)
-          : value;
-      return await awaited;
-    } finally {
-      stopPumping();
-    }
-  }
+  Future<dynamic> awaitPromise(Object? value, {Duration? timeout});
 
   /// Compile [code] to bytecode. [stripSource] drops function source text:
   /// a smaller heap, but `Function.prototype.toString` no longer shows it.
@@ -182,6 +126,126 @@ abstract class JsRuntime {
 
   /// Drain the QuickJS job queue until empty or [maxJobs] jobs run.
   /// Returns the number of jobs executed, or stops early on error (`-1` job).
+  int executePendingJobs({int maxJobs = 10000});
+
+  /// Force a QuickJS GC pass. No-op if the engine is not ready / disposed.
+  void runGC();
+
+  /// QuickJS heap usage snapshot, or `null` if unavailable.
+  JsMemoryUsage? getMemoryUsage();
+
+  /// Live, O(1) per-container memory and CPU resource snapshot, or `null` if
+  /// unavailable.
+  JsResourceUsage? getResourceUsage();
+
+  /// Drop native heap and re-run channel / Web API setup.
+  /// Used by `JsRuntimePool` when resetting a leased engine with
+  /// `JsResetMode.hard`.
+  void hardReset();
+
+  /// Clear tenant state without destroying the native QuickJS engine.
+  ///
+  /// Cancels pending timers and host work, wipes user globals (including global
+  /// `var` / `let` / `const` bindings) and host maps, drops custom channels,
+  /// then reinstalls the Web APIs. Prefer this over [hardReset] when isolation
+  /// is needed but process RSS under churn matters.
+  void softReset();
+
+  /// Registers a Dart callback on [channelName] callable from JS via
+  /// `sendMessage(channelName, payload)`.
+  ///
+  /// Returns `true` if registered, or `false` if [channelName] was already
+  /// registered on this runtime instance.
+  bool onMessage(String channelName, dynamic Function(dynamic args) fn);
+
+  /// Whether [channelName] is currently registered on this runtime instance.
+  bool hasChannel(String channelName);
+
+  /// Unmodifiable snapshot of channel names registered on this runtime
+  /// instance.
+  Set<String> get registeredChannels;
+
+  /// Unregisters [channelName] from this runtime instance without resetting
+  /// JavaScript state.
+  ///
+  /// Returns `true` if a handler was registered and removed, or `false` if
+  /// [channelName] was not registered.
+  bool removeChannel(String channelName);
+
+  /// Permanently release this runtime and all native/host resources.
+  void dispose();
+}
+
+/// Package-internal default implementations shared by concrete [JsRuntime]
+/// implementations such as `QuickJsRuntime`.
+mixin JsRuntimeDefaults implements JsRuntime {
+  @override
+  JsWebApis get webApis => const JsWebApis();
+
+  @override
+  List<dynamic> evalJsonBatch(
+    Iterable<String> expressions, {
+    String? sourceUrl,
+  }) {
+    final items = expressions.toList(growable: false);
+    if (items.isEmpty) return const [];
+    final result = evalJson(
+      buildEvalJsonBatchCode(items),
+      sourceUrl: sourceUrl,
+    );
+    return (result as List<dynamic>?) ?? const [];
+  }
+
+  @override
+  Future<dynamic> awaitPromise(Object? value, {Duration? timeout}) async {
+    if (value is! Future) return value;
+
+    var completed = false;
+    Timer? pumpTimer;
+    void stopPumping() {
+      completed = true;
+      pumpTimer?.cancel();
+      pumpTimer = null;
+    }
+
+    void schedulePump() {
+      if (completed || pumpTimer != null) return;
+      pumpTimer = Timer(const Duration(milliseconds: 4), () {
+        pumpTimer = null;
+        if (completed) return;
+        executePendingJobs();
+        if (!completed) {
+          schedulePump();
+        }
+      });
+    }
+
+    // Drain any immediately pending microtasks synchronously first.
+    executePendingJobs();
+
+    // Mark completed as soon as `value` settles so already-resolved Promises
+    // skip allocating a 4 ms pump Timer altogether.
+    unawaited(
+      value.then<void>((_) => stopPumping(), onError: (_) => stopPumping()),
+    );
+    scheduleMicrotask(() {
+      if (!completed) {
+        executePendingJobs();
+        if (!completed) schedulePump();
+      }
+    });
+
+    try {
+      final Future<dynamic> awaited = timeout != null
+          ? value.timeout(timeout)
+          : value;
+      return await awaited;
+    } finally {
+      stopPumping();
+    }
+  }
+
+  @override
   int executePendingJobs({int maxJobs = 10000}) {
     var n = 0;
     while (n < maxJobs) {
@@ -192,51 +256,40 @@ abstract class JsRuntime {
     return n;
   }
 
-  /// Force a QuickJS GC pass. No-op if the engine is not ready / disposed.
+  @override
   void runGC() {}
 
-  /// QuickJS heap usage snapshot, or `null` if unavailable.
+  @override
   JsMemoryUsage? getMemoryUsage() => null;
 
-  /// Live, O(1) per-container memory and CPU resource snapshot, or `null` if
-  /// unavailable.
+  @override
   JsResourceUsage? getResourceUsage() => null;
 
-  /// Drop native heap and re-run channel / Web API setup.
-  /// Used by `JsRuntimePool` when resetting a leased engine with
-  /// `JsResetMode.hard`. Default is no-op.
+  @override
   void hardReset() {}
 
-  /// Clear tenant state without destroying the native QuickJS engine.
-  ///
-  /// Cancels pending timers and host work, wipes user globals (including global
-  /// `var` / `let` / `const` bindings) and host maps, drops custom channels,
-  /// then reinstalls the Web APIs. Prefer this over [hardReset] when isolation
-  /// is needed but process RSS under churn matters. Default is no-op;
-  /// `QuickJsRuntime` implements a real wipe.
+  @override
   void softReset() {}
 
-  /// Registers a Dart callback on [channelName] callable from JS via
-  /// `sendMessage(channelName, payload)`.
-  ///
-  /// Returns `true` if registered, or `false` if [channelName] was already
-  /// registered on this runtime instance.
-  bool onMessage(String channelName, dynamic Function(dynamic args) fn);
-
-  /// Whether [channelName] is currently registered on this runtime instance.
+  @override
   bool hasChannel(String channelName) =>
-      _channelFunctionsRegistered[engineInstanceId]?.containsKey(channelName) ??
+      JsRuntime._channelFunctionsRegistered[engineInstanceId]?.containsKey(
+        channelName,
+      ) ??
       false;
 
-  /// Unmodifiable snapshot of channel names registered on this runtime
-  /// instance.
+  @override
   Set<String> get registeredChannels => Set<String>.unmodifiable(
-    _channelFunctionsRegistered[engineInstanceId]?.keys ??
+    JsRuntime._channelFunctionsRegistered[engineInstanceId]?.keys ??
         const Iterable<String>.empty(),
   );
 
-  /// Permanently release this runtime and all native/host resources.
-  void dispose();
+  @override
+  bool removeChannel(String channelName) =>
+      JsRuntime._channelFunctionsRegistered[engineInstanceId]?.remove(
+        channelName,
+      ) !=
+      null;
 }
 
 /// Package-internal channel registry helpers.

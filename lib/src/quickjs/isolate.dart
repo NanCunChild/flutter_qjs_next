@@ -504,7 +504,7 @@ class JsIsolateRuntime {
   JsInterruptHandle? _interruptHandle;
   _IsolateHostSession _hostSession = _IsolateHostSession();
   final Map<ReceivePort, Completer<dynamic>> _pendingRequests = {};
-  Future<dynamic>? _closeFuture;
+  Future<void>? _closeFuture;
   Future<void>? _terminatedFuture;
   Timer? _wallTimer;
   bool _deadlineArmed = false;
@@ -519,8 +519,8 @@ class JsIsolateRuntime {
   String? _cancelReason;
   JsInterruptReason _lastInterruptReason = JsInterruptReason.none;
 
-  /// Max stack size for quickjs.
-  final int? stackSize;
+  /// Max C-stack size for QuickJS in bytes (defaults to [kDefaultJsStackSize]).
+  final int stackSize;
 
   final int? _timeoutMs;
 
@@ -530,8 +530,9 @@ class JsIsolateRuntime {
   /// a budget across awaits and [wallDeadline] for a whole run deadline.
   final Duration? callTimeout;
 
-  /// Max memory for quickjs.
-  final int? memoryLimit;
+  /// QuickJS heap limit in bytes (`0` = unlimited; `null` or negative falls
+  /// back to [kDefaultJsMemoryLimit]).
+  final int memoryLimit;
 
   /// Maximum wall-clock duration from the first [eval] until the run is
   /// abandoned (`null` or non-positive = off). Unlike [callTimeout], this spans
@@ -597,15 +598,17 @@ class JsIsolateRuntime {
     this.moduleHandler,
     this.bundle,
     this.moduleSources,
-    this.stackSize,
+    int? stackSize,
     this.callTimeout,
-    this.memoryLimit,
+    int? memoryLimit = kDefaultJsMemoryLimit,
     this.wallDeadline,
     this.executionBudget,
     this.hostPromiseRejectionHandler,
     this.webApis = const JsWebApis(),
     Map<String, Function>? hostFunctions,
-  }) : _timeoutMs = resolveCallTimeoutMs(callTimeout),
+  }) : stackSize = stackSize ?? kDefaultJsStackSize,
+       _timeoutMs = resolveCallTimeoutMs(callTimeout),
+       memoryLimit = normalizeJsMemoryLimitInternal(memoryLimit),
        _initialHostFunctions = hostFunctions == null || hostFunctions.isEmpty
            ? const {}
            : Map<String, Function>.unmodifiable(hostFunctions) {
@@ -1140,23 +1143,31 @@ class JsIsolateRuntime {
     }
   }
 
-  /// Free Runtime and close isolate thread that can be recreated when evaluated again.
-  Future<dynamic>? close() {
-    if (_terminated) return null;
-    if (_closeFuture != null) return _closeFuture;
+  /// Gracefully frees the worker runtime and closes its isolate thread so it
+  /// can be recreated cleanly when evaluated again.
+  ///
+  /// Unlike [terminate] / [dispose], a closed runtime can be reopened by a
+  /// subsequent [eval] / [evalJson] / [evalBundleEntry] call (preserving
+  /// constructor-supplied `bundle`, `moduleSources`, `moduleHandler`,
+  /// `webApis`, and `hostFunctions`). Idempotent and a no-op when no worker is
+  /// running or after termination.
+  Future<void> close() {
+    if (_terminated) return Future<void>.value();
+    final existing = _closeFuture;
+    if (existing != null) return existing;
     if (_sendPort == null) {
       _cleanupHostState();
       _interrupted = false;
       _pendingInterrupt = false;
       _cancelReason = null;
       _lastInterruptReason = JsInterruptReason.none;
-      return null;
+      return Future<void>.value();
     }
     _closing = true;
     final future = () async {
       try {
         final sendPort = await _sendPort!;
-        final result = await _sendRequest(sendPort, {#type: #close});
+        await _sendRequest(sendPort, {#type: #close});
         final exited = await _waitForExit(const Duration(seconds: 2));
         if (!_terminated && !_terminating) {
           _teardown(
@@ -1165,7 +1176,6 @@ class JsIsolateRuntime {
             resetInterruptState: true,
           );
         }
-        return result;
       } catch (e) {
         if (!_terminated && !_terminating) {
           final exited = await _waitForExit(const Duration(seconds: 2));

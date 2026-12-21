@@ -5,7 +5,7 @@ part of '../web_apis.dart';
 /// A [JsFetchHandler] must perform exactly this request and **must not follow
 /// redirects**: redirect policy, the URL allow-list and the redirect limit are
 /// applied by the runtime between hops so that every hop is checked.
-class JsFetchRequest {
+final class JsFetchRequest {
   const JsFetchRequest({
     required this.url,
     required this.method,
@@ -26,7 +26,7 @@ class JsFetchRequest {
 }
 
 /// Result of a [JsFetchHandler] call.
-class JsFetchResponse {
+final class JsFetchResponse {
   const JsFetchResponse({
     required this.status,
     required this.body,
@@ -50,7 +50,7 @@ typedef JsFetchHandler =
 /// Network access for JS `fetch`. Passing this to [JsWebApis] enables the
 /// global `fetch` and installs the modules it requires. This object, not the
 /// module set, is the network policy: see [allowUrl].
-class JsFetchOptions {
+final class JsFetchOptions {
   const JsFetchOptions({
     this.allowUrl,
     this.handler,

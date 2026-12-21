@@ -9,7 +9,7 @@ typedef JsLogHandler =
 
 /// Global logger used by `flutter_qjs_next` for runtime diagnostics and JS
 /// `console.*` forwarding.
-class JsLogger {
+abstract final class JsLogger {
   JsLogger._();
 
   static bool enabled = true;

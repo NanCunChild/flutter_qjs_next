@@ -105,7 +105,7 @@ abstract final class JsErrorCode {
 }
 
 /// Immutable JavaScript exception wrapper implementing [Exception].
-class JsError extends _IsolateEncodable implements Exception {
+final class JsError extends _IsolateEncodable implements Exception {
   final String message;
   final String stack;
 

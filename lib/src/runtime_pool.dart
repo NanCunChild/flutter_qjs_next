@@ -17,8 +17,8 @@ enum JsResetMode {
   hard,
 }
 
-/// Configuration for engines created by [JsRuntimePool].
-class JsRuntimePoolConfig {
+/// Configuration for runtimes created by [JsRuntimePool].
+final class JsRuntimePoolConfig {
   final int? stackSize;
 
   /// Per-call wall-clock timeout applied to pooled engines (`null` or
@@ -44,8 +44,8 @@ class JsRuntimePoolConfig {
 
 /// Bounded pool of [JsRuntime] instances for multi-engine workloads.
 ///
-/// Engines are created lazily up to [maxSize]. Call [acquire] / [release], or
-/// use [withEngine]. Always [dispose] the pool when finished.
+/// Runtimes are created lazily up to [maxSize]. Call [acquire] / [release], or
+/// use [withRuntime]. Always [dispose] the pool when finished.
 ///
 /// Default [JsRuntimePoolConfig.resetMode] is [JsResetMode.none] (warm reuse).
 /// Use [JsResetMode.soft] or [JsResetMode.hard] when tenants must not share
@@ -76,9 +76,10 @@ class JsRuntimePool {
   int get resetCount => _resetCount;
   int get disposeCount => _disposeCount;
 
-  /// Engines that can be inspected without taking part in pool scheduling.
-  /// Diagnostic callers must only read engine state, never evaluate on them.
-  List<JsRuntime> get idleEngines => List.unmodifiable(_idle);
+  /// Idle runtimes that can be inspected without taking part in pool
+  /// scheduling. Diagnostic callers must only read runtime state, never
+  /// evaluate on them.
+  List<JsRuntime> get idleRuntimes => List.unmodifiable(_idle);
 
   JsRuntime _create() {
     if (_factory != null) return _factory();
@@ -155,10 +156,10 @@ class JsRuntimePool {
       return;
     }
     if (!_all.contains(engine)) {
-      throw ArgumentError('Engine not owned by this pool');
+      throw ArgumentError('Runtime not owned by this pool');
     }
     if (!_leased.remove(engine)) {
-      throw StateError('Engine is not currently leased');
+      throw StateError('Runtime is not currently leased');
     }
     _prepareForReuse(engine);
     if (!_all.contains(engine)) {
@@ -186,16 +187,16 @@ class JsRuntimePool {
     _idle.addLast(engine);
   }
 
-  /// Run [fn] with a borrowed engine, always releasing afterward.
-  Future<T> withEngine<T>(
+  /// Run [fn] with a borrowed runtime, always releasing afterward.
+  Future<T> withRuntime<T>(
     FutureOr<T> Function(JsRuntime runtime) fn, {
     Duration? acquireTimeout,
   }) async {
-    final eng = await acquire(timeout: acquireTimeout);
+    final runtime = await acquire(timeout: acquireTimeout);
     try {
-      return await fn(eng);
+      return await fn(runtime);
     } finally {
-      release(eng);
+      release(runtime);
     }
   }
 

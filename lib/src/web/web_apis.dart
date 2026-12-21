@@ -48,7 +48,7 @@ part 'src/sha.dart';
 /// when they are installed anyway they come first, and the module enables the
 /// features that need them (for example `TextEncoderStream` in [streams] needs
 /// [encoding]).
-class JsWebModule {
+final class JsWebModule {
   const JsWebModule._(
     this.name,
     this.requires,
@@ -164,7 +164,7 @@ class JsWebModule {
 /// const JsWebApis(modules: {JsWebModule.url});   // core + url
 /// JsWebApis.standard(fetch: JsFetchOptions());   // everything, with network
 /// ```
-class JsWebApis {
+final class JsWebApis {
   /// Installs [modules] and everything they require.
   ///
   /// Defaults to [JsWebModule.core] alone. A non-null [fetch] additionally

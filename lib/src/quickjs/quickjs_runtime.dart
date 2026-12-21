@@ -54,7 +54,7 @@ String _newEngineInstanceId() =>
     '${DateTime.now().microsecondsSinceEpoch}';
 
 /// QuickJS runtime for same-thread Dart/Flutter execution.
-class QuickJsRuntime extends JsRuntime {
+class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   Pointer<JSRuntime>? _rt;
   Pointer<JSContext>? _ctx;
   Pointer<JSValue>? _jsonStringifyFn;

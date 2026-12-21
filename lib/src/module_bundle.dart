@@ -20,7 +20,7 @@ import 'web/web_apis.dart' show JsWebApis;
 /// Bytecode is tied to the QuickJS build shipped with this package. Compile in
 /// the same process (or the same app version) that evaluates it; see
 /// `doc/wiki/api/bytecode.md`.
-class JsModuleBundle {
+final class JsModuleBundle {
   const JsModuleBundle({required this.entry, required this.modules});
 
   /// Module name of the entry point; must be a key of [modules].

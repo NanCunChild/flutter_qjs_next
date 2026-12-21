@@ -348,7 +348,7 @@ Pointer<JSValue> _dartToJs(
   final dartObject = jsNewObjectClass(
     ctx,
     dartObjectClassId,
-    dartObjectRef.runtimeRefId!,
+    jsRefRuntimeId(dartObjectRef)!,
   );
   if (valWrap is JsInvokable) {
     final ret = jsNewCFunction(ctx, dartObject);
