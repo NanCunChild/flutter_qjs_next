@@ -1,12 +1,13 @@
-# API overview
+# API Overview
 
-## Three-tier package entrypoints
+## Package Entrypoints
+
+`flutter_qjs_next` 2.0.0 exposes exactly two public Dart entrypoints:
 
 | Entrypoint | Audience | Contents |
-|------------|----------|----------|
-| `package:flutter_qjs_next/flutter_qjs_next.dart` | **Primary (recommended)** | Complete FFI-free public API (27 symbols) |
-| `package:flutter_qjs_next/diagnostics.dart` | Diagnostics / telemetry / perf tooling | Native heap stats, bridge counters, `JsTypedArrayTransfer`, `JsRef`, `QuickJsRuntimeDiagnostics` (14 symbols) |
-| `package:flutter_qjs_next/flutter_qjs.dart` *(deprecated)* | 1.6.x / `flutter_js` compatibility | Re-exports both of the above plus deprecated aliases (`getJavascriptRuntime`, `JavascriptRuntime`, `QuickJsRuntime2`, `IsolateQjs`, `JsEvalResult`, …); removed in `2.0.0` |
+|---|---|---|
+| `package:flutter_qjs_next/flutter_qjs_next.dart` | **Primary (recommended)** | Complete, FFI-free public runtime API (27 symbols) |
+| `package:flutter_qjs_next/diagnostics.dart` | Diagnostics / telemetry / perf tooling | Native heap stats, bridge counters, zero-copy TypedArray transfers, `JsRef`, `QuickJsRuntimeDiagnostics` (13 symbols) |
 
 ```dart
 import 'package:flutter_qjs_next/flutter_qjs_next.dart';
@@ -14,17 +15,19 @@ import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 // import 'package:flutter_qjs_next/diagnostics.dart';
 ```
 
-## Main entrypoint (`flutter_qjs_next.dart`)
+> Upgrading from `1.x`? All legacy barrels (`flutter_qjs.dart`, `javascript_runtime.dart`, `quickjs/quickjs_runtime2.dart`, `quickjs/ffi.dart`, etc.) were removed in `2.0.0`. See [Migration Guide: 1.x to 2.0.0](../guides/migration-1-x-to-2-0.md).
+
+## Main Entrypoint (`flutter_qjs_next.dart` — 27 symbols)
 
 | Symbol | Role |
-|--------|------|
+|---|---|
 | `createJsRuntime(...)` | Create a configured `JsRuntime` (`QuickJsRuntime`) |
-| `JsRuntime` | Abstract runtime interface (`eval`, `evalJson`, `evalBytecode`, `awaitPromise`, channels, GC, metrics) |
-| `QuickJsRuntime` | Concrete in-isolate QuickJS engine (supports `moduleHandler`, `hostPromiseRejectionHandler`, `autoExecutePendingJobs`, `hasPendingJobs`, `dispatch`, `interruptHandle`) |
-| `JsIsolateRuntime` | QuickJS on a worker isolate (async `eval`, `evalBundleEntry`, `webApis:`, `bundle:`, `moduleSources:`, `wallDeadline`, `executionBudget`, `interrupt()`, `terminate()`, live `getResourceUsage()`, out-of-band `getMemoryUsage()`) |
-| `JsEvalMode` | Evaluation mode enum (`global`, `module`, `strict`) |
-| `JsInvokable` | Callable handle to a JS function (`invoke(...)`, `dispose()`) |
-| `JsError` / `JsErrorCode` | Structured JS exception (`implements Exception`; `message`, `stack`, `code`, `category`, `interruptReason`, `copyWith`) and stable error-code constants |
+| `JsRuntime` | Abstract runtime interface (`eval`, `evalJson`, `evalJsonBatch`, `evalBytecode`, `awaitPromise`, channels, GC, metrics) |
+| `QuickJsRuntime` | Concrete in-isolate QuickJS engine (`moduleHandler`, `hostPromiseRejectionHandler`, `autoExecutePendingJobs`, `hasPendingJobs`, `dispatch`, `close`, `takeInterruptReason`, `interruptHandle`) |
+| `JsIsolateRuntime` | QuickJS on a worker isolate (async `eval`, `evalBundleEntry`, `webApis:`, `bundle:`, `moduleSources:`, `hostFunctions:`, `wallDeadline`, `executionBudget`, `interrupt()`, `close()`, `terminate()` / `dispose()`, live `getResourceUsage()`, out-of-band `getMemoryUsage()`) |
+| `JsEvalMode` | Evaluation mode enum (`global`, `module`) |
+| `JsInvokable` | Callable handle to a JS function (`invoke(...)`, `dispose()` / `free()`) |
+| `JsError` / `JsErrorCode` | Immutable JS exception (`implements Exception`; `final` `message`, `stack`, `code`, `category`, `interruptReason`; `JsError.structured`, `copyWith`) and stable error-code constants |
 | `JsInterruptHandle` / `JsInterruptReason` | Thread-safe cancel / deadline / execution-budget control block and structured interrupt causes (`none`, `timeout`, `cancelled`, `wallDeadline`, `executionBudget`) |
 | `JsRuntimePool` / `JsRuntimePoolConfig` / `JsResetMode` | Bounded multi-engine pool (`none` / `soft` / `hard`) |
 | `JsModuleBundle` | ES module graph compiled once to bytecode and evaluated without a module loader ([Bytecode](bytecode.md#module-bundles)) |
@@ -33,20 +36,20 @@ import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 | `JsLogger` / `JsLogLevel` / `JsLogHandler` | Logging for native/bridge diagnostics and JS `console` |
 | `kDefaultJsMemoryLimit` / `kDefaultJsStackSize` | Default per-runtime QuickJS heap cap (**64 MiB**) and platform default C-stack limit (256 KiB on Windows, 1 MiB elsewhere) |
 
-## Diagnostics entrypoint (`diagnostics.dart`)
+## Diagnostics Entrypoint (`diagnostics.dart` — 13 symbols)
 
 | Symbol | Role |
-|--------|------|
+|---|---|
 | `JsTypedArrayTransfer` / `JsTypedArrayKind` | Owned native TypedArray transfer buffer (`JsTypedArrayTransfer.of(kind, elementCount)`) |
-| `JsBridgeStats` / `readBridgeStatsReport()` / `resetBridgeStats()` | Structured native bridge allocation / copy counters (plus deprecated `readBridgeStats()`) |
+| `JsBridgeStats` / `readBridgeStatsReport()` / `resetBridgeStats()` | Strongly typed native bridge allocation / copy counters (`toMap()` / `toJson()`) |
 | `JsNativeHeapUsage` / `readNativeHeapUsage()` / `trimNativeHeap()` | Process-wide C heap accounting and OS page release ([Memory & lifecycle](../guides/memory-and-lifecycle.md#native-c-heap)) |
-| `JsRef` | Low-level native reference handle base type |
+| `JsRef` | Low-level native reference handle base type (`dup`, `free`, `destroy`, `freeRecursive`, `dupRecursive`) |
 | `QuickJsRuntimeDiagnostics` | Extension on `QuickJsRuntime`: `debugReferenceCount`, `debugEventLoopPort`, `evalRaw` |
 | `jsAllocBuffer` / `jsFreeBuffer` / `jsMemcpy` | Low-level native buffer primitives |
 
-## QuickJS-only features
+## QuickJS-Specific Features
 
-Use `QuickJsRuntime` directly (or cast from `JsRuntime`) when you need in-isolate QuickJS specifics:
+Use `QuickJsRuntime` directly (or cast from `JsRuntime`) when you need in-isolate QuickJS controls such as `hasPendingJobs`, `autoExecutePendingJobs`, `dispatch()`, `close()`, or `takeInterruptReason()`:
 
 ```dart
 final qjs = QuickJsRuntime(
@@ -61,11 +64,11 @@ qjs.hasPendingJobs;
 
 ## Subpages
 
-1. [Runtime](runtime.md)  
-2. [Bridge](bridge.md)  
-3. [Types & marshalling](types-and-marshalling.md)  
-4. [Promises & event loop](promises-and-event-loop.md)  
-5. [Bytecode](bytecode.md)  
-6. [Engine pool](engine-pool.md)  
-7. [Logging](logging.md)  
-8. [Web APIs](web-apis.md)  
+1. [Runtime](runtime.md)
+2. [Bridge](bridge.md)
+3. [Types & marshalling](types-and-marshalling.md)
+4. [Promises & event loop](promises-and-event-loop.md)
+5. [Bytecode](bytecode.md)
+6. [Engine pool](engine-pool.md)
+7. [Logging](logging.md)
+8. [Web APIs](web-apis.md)

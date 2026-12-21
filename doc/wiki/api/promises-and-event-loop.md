@@ -48,7 +48,7 @@ final value = await js.awaitPromise(
 - If it is a Dart `Future` (a marshalled JS Promise), `awaitPromise` awaits it while periodically calling `executePendingJob()` every 4 ms, cancelling the timer cleanly as soon as the `Future` settles or times out.  
 - Rejections propagate as `JsError` (or the rejected Dart value); timeouts throw `TimeoutException`.
 
-> The legacy `HandlePromises` extension (`enableHandlePromises`, `handlePromise`) remains available as a `@Deprecated` shim through 1.x.
+> Upgrading from 1.x? The `HandlePromises` extension (`enableHandlePromises`, `handlePromise`) was removed in `2.0.0` in favor of `JsRuntime.awaitPromise`; see [Migration Guide: 1.x to 2.0.0](../guides/migration-1-x-to-2-0.md).
 
 ## Timers
 

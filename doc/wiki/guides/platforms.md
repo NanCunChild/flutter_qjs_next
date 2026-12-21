@@ -39,7 +39,7 @@ Build flags (`cxx/quickjs.cmake`, `windows/CMakeLists.txt`): the QuickJS C libra
 
 A QuickJS upgrade overwrites these files. Re-apply the marked changes and check that `flutter build windows --debug` still runs a script, not only that it links — a Windows build that compiles can still fail on the first line of JavaScript, which is how this went unnoticed before (see `doc/review/2026-09-22-code-review.md`, S3).
 
-Windows threads get a 1 MiB stack, against 8 MiB on Linux and Apple, so [`kDefaultJsStackSize`](../../../lib/javascript_runtime.dart) is 256 KiB there: QuickJS has to reach *its* limit while real stack is left, or a deeply nested value takes the process down instead of raising `InternalError: stack overflow`. Converting a value to Dart recurses once per level in `_jsToDart`, and that recursion has no such guard — around 20 000 levels exhausts the stack of a Windows test isolate.
+Windows threads get a 1 MiB stack, against 8 MiB on Linux and Apple, so [`kDefaultJsStackSize`](../../../lib/src/runtime_base.dart) is 256 KiB there: QuickJS has to reach *its* limit while real stack is left, or a deeply nested value takes the process down instead of raising `InternalError: stack overflow`. Converting a value to Dart recurses once per level in `_jsToDart`, and that recursion has no such guard — around 20 000 levels exhausts the stack of a Windows test isolate.
 
 ## Apple (iOS / macOS) source layout
 

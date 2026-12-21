@@ -20,7 +20,7 @@ Default sink: `dart:developer` `log` with name `flutter_qjs_next`.
 
 Messages below `level` are dropped. Set `enabled = false` to silence all.
 
-> Legacy aliases `FlutterQjsLogger`, `FlutterQjsLogLevel`, and `FlutterQjsLogHandler` remain available as `@Deprecated` shims through 1.x.
+> Upgrading from 1.x? `FlutterQjsLogger`, `FlutterQjsLogLevel`, and `FlutterQjsLogHandler` were renamed to `JsLogger`, `JsLogLevel`, and `JsLogHandler` in `2.0.0` (see [Migration Guide: 1.x to 2.0.0](../guides/migration-1-x-to-2-0.md)).
 
 ## JS `console`
 

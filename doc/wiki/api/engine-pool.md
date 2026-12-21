@@ -60,7 +60,8 @@ pool.dispose();
 |--------|---------|
 | `maxSize` | Cap on live engines |
 | `size` / `idleCount` / `inUseCount` | Live pool counts |
-| `createdCount` / `resetCount` / `disposeCount` | Cumulative lifecycle counters |
+| `resetCount` / `disposeCount` | Cumulative reset and disposal counters |
+| `idleEngines` | Unmodifiable view of currently idle runtimes (diagnostic inspection only) |
 | `acquire` | Borrow; waits if all busy; optional timeout → `TimeoutException` |
 | `release` | Return (+ optional reset) |
 | `withEngine` | acquire → fn → release |

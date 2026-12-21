@@ -65,7 +65,7 @@ For low-level telemetry, native heap tools, zero-copy transfer buffers, or runti
 import 'package:flutter_qjs_next/diagnostics.dart';
 ```
 
-> Upgrading from `1.6.x`? `package:flutter_qjs_next/flutter_qjs.dart` still works as a deprecated compatibility shim through 1.x; run `dart fix --apply` and see [Migration](guides/migration-from-flutter-js.md#migrating-from-16x-to-170).
+> Upgrading from `1.x`? All legacy `flutter_qjs.dart` barrels and deprecated shims were removed in `2.0.0`. See [Migration Guide: 1.x to 2.0.0](guides/migration-1-x-to-2-0.md).
 
 ---
 

@@ -7,10 +7,10 @@
 │  App / example (Flutter)                    │
 ├─────────────────────────────────────────────┤
 │  lib/flutter_qjs_next.dart                  │  main public API (FFI-free, 27 symbols)
-│  lib/diagnostics.dart                       │  diagnostics, telemetry, low-level helpers
-│  lib/flutter_qjs.dart (deprecated)          │  1.6.x / flutter_js compatibility barrel
+│  lib/diagnostics.dart                       │  diagnostics, telemetry, low-level helpers (13 symbols)
 ├─────────────────────────────────────────────┤
-│  lib/src/runtime_base.dart                  │  JsRuntime + createJsRuntime
+│  lib/src/runtime_base.dart                  │  JsRuntime
+│  lib/src/eval_mode.dart                     │  JsEvalMode + timeout helpers
 │  lib/src/runtime_pool.dart                  │  JsRuntimePool + JsRuntimePoolConfig
 │  lib/src/module_bundle.dart                 │  JsModuleBundle
 │  lib/src/logger.dart                        │  JsLogger
@@ -53,7 +53,7 @@
 
 ## Testing surfaces
 
-- Unit/integration: `example/test/*` (including `api_1_7_convergence_test.dart`, `legacy_1_6_compat_test.dart`, `main_entry_no_ffi_test.dart`, `isolate_web_apis_test.dart`)  
+- Unit/integration: `example/test/*` (including `api_2_0_surface_test.dart`, `main_entry_no_ffi_test.dart`, `isolate_web_apis_test.dart`, `js_error_exception_test.dart`)  
 - UI: `example/lib/main.dart`  
 - Soak helpers: `example/lib/soak_stress_runner.dart`  
 

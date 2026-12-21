@@ -4,7 +4,8 @@ Flutter / Dart bindings for [QuickJS](https://github.com/bellard/quickjs) via `d
 
 - Embedded QuickJS **2026-06-04**
 - Platforms: **Android, iOS, macOS, Linux, Windows** (no Web — native FFI only)
-- Unified 1.7.0 public API (`package:flutter_qjs_next/flutter_qjs_next.dart`) with a zero-breaking 1.6.x / [flutter_js](https://github.com/abner/flutter_js) compatibility layer (`package:flutter_qjs_next/flutter_qjs.dart`, deprecated for 2.0.0) and `dart fix --apply` support
+- Clean, FFI-free **2.0.0** public API (`package:flutter_qjs_next/flutter_qjs_next.dart`) plus optional diagnostics entrypoint (`package:flutter_qjs_next/diagnostics.dart`)
+- Upgrading from 1.x? See [Migration Guide: 1.x to 2.0.0](doc/wiki/guides/migration-1-x-to-2-0.md) (with `dart fix --apply` support)
 
 ## Install
 
@@ -176,11 +177,11 @@ JsLogger.level = JsLogLevel.debug;
 JsLogger.handler = (level, message, error) { /* ... */ };
 ```
 
-### Upgrading from 1.6.x
+### Upgrading from 1.x
 
-`1.7.0` is **100% source-compatible** with `1.6.x`: `package:flutter_qjs_next/flutter_qjs.dart` and legacy names (`getJavascriptRuntime`, `JavascriptRuntime`, `QuickJsRuntime2`, `IsolateQjs`, `JsEnginePool`, `evaluate`, `handlePromise`, …) remain available as `@Deprecated` shims through the 1.x line and will be removed in `2.0.0`.
+`2.0.0` removes all deprecated 1.x compatibility barrels (`flutter_qjs.dart`, `quickjs/quickjs_runtime2.dart`, `quickjs/ffi.dart`, etc.) and legacy wrappers (`getJavascriptRuntime`, `JsEvalResult`, `evaluate*`, `handlePromise`, `timeout:` ms, `FlutterQjsLogger`, …).
 
-Run `dart fix --apply` to migrate identifier renames automatically, then follow the checklist in [Migration guide](doc/wiki/guides/migration-from-flutter-js.md#migrating-from-16x-to-170).
+Recommended upgrade path: update to `1.7.0` first, run `dart fix --apply`, resolve any remaining `deprecated_member_use` warnings, then upgrade to `2.0.0` — or migrate directly using the complete symbol and behavioral changelog in **[Migration Guide: 1.x to 2.0.0](doc/wiki/guides/migration-1-x-to-2-0.md)**.
 
 ## Documentation
 
@@ -190,7 +191,7 @@ Full package wiki: **[doc/wiki/](doc/wiki/README.md)**
 |--|--|
 | Start here | [Getting started](doc/wiki/getting-started.md) · [Concepts](doc/wiki/concepts.md) |
 | API | [API reference](doc/wiki/api/overview.md) · [Runtime](doc/wiki/api/runtime.md) · [Bridge](doc/wiki/api/bridge.md) |
-| Guides | [**Production checklist**](doc/wiki/guides/production-checklist.md) · [Security](doc/wiki/guides/security.md) · [Performance](doc/wiki/guides/performance.md) · [Migration](doc/wiki/guides/migration-from-flutter-js.md) |
+| Guides | [**Migration 1.x → 2.0**](doc/wiki/guides/migration-1-x-to-2-0.md) · [**Production checklist**](doc/wiki/guides/production-checklist.md) · [Security](doc/wiki/guides/security.md) · [Performance](doc/wiki/guides/performance.md) |
 | Recipes | [Hello eval](doc/wiki/recipes/hello-evaluate.md) · [Async bridge](doc/wiki/recipes/async-bridge.md) · [Pool](doc/wiki/recipes/multi-tenant-pool.md) |
 | Ops | [FAQ](doc/wiki/faq.md) · [Troubleshooting](doc/wiki/troubleshooting.md) · [Testing](doc/wiki/testing-and-benchmarks.md) |
 

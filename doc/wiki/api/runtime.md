@@ -17,7 +17,7 @@ JsRuntime createJsRuntime({
 
 Creates and initializes a `QuickJsRuntime`.
 
-## `QuickJsRuntime` constructor
+## `QuickJsRuntime` Constructor
 
 ```dart
 QuickJsRuntime({
@@ -32,15 +32,15 @@ QuickJsRuntime({
 });
 ```
 
-Calls `init()` (channels and the [Web APIs](web-apis.md)).
+Installs the `sendMessage` channel bridge and the configured [Web APIs](web-apis.md) during construction.
 
-### Memory-limit semantics
+### Memory-Limit Semantics
 
 `memoryLimit` is a **per-runtime QuickJS heap limit**, not a limit for the
-whole Flutter process. The contract is:
+whole Flutter process:
 
 | Value | Meaning |
-|-------|---------|
+|---|---|
 | positive integer | QuickJS heap limit in bytes |
 | `0` | Unlimited QuickJS heap (not recommended for untrusted code) |
 | `null` or negative | Falls back to `kDefaultJsMemoryLimit` (64 MiB) |
@@ -51,30 +51,27 @@ payload larger than the runtime limit is rejected, but this is not a complete
 process-memory quota. Use `getMemoryUsage()` / `getResourceUsage()` for QuickJS
 metrics and bound pool size when multiple runtimes are live.
 
-### `callTimeout` semantics
+### `callTimeout` Semantics
 
 `callTimeout` is a wall-clock `Duration` checked by QuickJS's interrupt handler
 for each outermost engine call (`jsEval`, `jsCall`, `jsExecutePendingJob`, and
 top-level result conversion). Positive sub-millisecond durations round up to
-`1 ms`; `null` or `<= Duration.zero` disables the timeout. Each Promise job /
+`1 ms`; `null` or `<= Duration.zero` disables the timeout. Each Promise job or
 host re-entry gets a fresh window, so it is **per-call**, not cumulative across
 async chunks. QuickJS parser/tokenizer (including string/template literals),
 JSON parse/stringify, BigInt (`pow` / `toString`), interpreter, JS-bytecode call
-entry, and regexp paths poll interrupts; use
+entry, and regexp paths poll interrupts. Use
 `JsIsolateRuntime(executionBudget: ...)` or `wallDeadline:` for whole-run limits
 across awaits.
 
-> Passing both `callTimeout` and the deprecated `timeout` (ms) throws
-> `ArgumentError`.
-
 ### `interruptHandle`
 
-`QuickJsRuntime` also accepts an optional `JsInterruptHandle` (created with
-`JsInterruptHandle.create()`, owned by the caller; the runtime only borrows it
-and attaches it after internal initialization completes). The handle supports
-thread-safe `cancel()`, `expireDeadline()`, relative `setDeadlineIn(...)`,
-`resetBudget(...)`, read-only `reason`, and O(1) non-blocking
-`getResourceUsage()`. `JsInterruptReason` is available in
+`QuickJsRuntime` and `createJsRuntime` accept an optional `JsInterruptHandle`
+(created with `JsInterruptHandle.create()`, owned by the caller; the runtime
+only borrows it and attaches it after internal initialization completes). The
+handle supports thread-safe `cancel()`, `expireDeadline()`, relative
+`setDeadlineIn(...)`, `resetBudget(...)`, read-only `reason`, and O(1)
+non-blocking `getResourceUsage()`. `JsInterruptReason` is available in
 `JsError.interruptReason` (alongside optional `code` and `category`) when a
 runtime interrupts execution.
 
@@ -90,33 +87,32 @@ dynamic eval(
 dynamic evalBytecode(Uint8List bytecode);
 
 dynamic evalJson(String code, {String? sourceUrl});
-List<dynamic> evalJsonBatch(List<String> codes);
+List<dynamic> evalJsonBatch(Iterable<String> expressions, {String? sourceUrl});
 
 Future<dynamic> awaitPromise(
-  dynamic valueOrFuture, {
+  Object? value, {
   Duration? timeout,
 });
 ```
 
-- **`eval`** converts and returns the JS value directly (or a Dart `Future` for a JS Promise) and **throws `JsError`** on JS exceptions. Use `evalMode: JsEvalMode.module` for ES modules or `JsEvalMode.strict` for strict mode.
+- **`eval`** converts and returns the JS value directly (or a Dart `Future` for a JS Promise) and **throws `JsError`** on JS exceptions. Use `evalMode: JsEvalMode.global` (default) for classic scripts or `evalMode: JsEvalMode.module` for ES modules.
 - **`evalJson`** runs the script, calls the native `JSON.stringify` captured at context creation (immune to script tampering of `globalThis.JSON`), and `jsonDecode`s in Dart.
   - **Fast** for large JSON-serializable arrays/objects
   - Result must be JSON-serializable (functions, Promises, cycles dropped / `null` as with `JSON.stringify`)
   - Throws `JsError` on JS exception
 - **`evalJsonBatch`** evaluates multiple expressions in one native round trip and decodes the resulting JSON list.
-- **`awaitPromise`** passes non-`Future` values through immediately, or awaits a `Future` returned by `eval` while pumping QuickJS jobs every 4 ms with a cancellable timer.
+- **`awaitPromise`** returns non-`Future` values immediately, or awaits a `Future` returned by `eval` while pumping QuickJS jobs every 4 ms with a cancellable timer.
 
-> Legacy 1.6.x wrappers (`evaluate`, `evaluateAsync`, `evaluateBytecode`,
-> `evaluateJson`, `evaluateJsonBatch`, `JsEvalResult`, `handlePromise`) remain
-> available as `@Deprecated` shims through 1.x and will be removed in 2.0.0.
+> Looking for `evaluate()`, `JsEvalResult`, or `handlePromise()` from 1.x? Those were removed in `2.0.0`; see [Migration Guide: 1.x to 2.0.0](../guides/migration-1-x-to-2-0.md).
 
-## Jobs / GC / metrics
+## Jobs / GC / Metrics
 
 ```dart
 int executePendingJob();                 // one job; ≤0 if none / error
 int executePendingJobs({int maxJobs = 10000});
 bool hasPendingJobs;                     // QuickJsRuntime
 bool autoExecutePendingJobs;             // QuickJsRuntime, default true
+JsInterruptReason takeInterruptReason(); // QuickJsRuntime
 
 void runGC();
 JsMemoryUsage? getMemoryUsage();         // full 26-field QuickJS heap breakdown
@@ -128,7 +124,7 @@ JsResourceUsage? getResourceUsage();     // live per-container memory + CPU snap
 
 ## `JsIsolateRuntime`
 
-`JsIsolateRuntime` runs QuickJS on a background isolate and serializes commands.
+`JsIsolateRuntime` runs QuickJS on a background Dart `Isolate` and serializes commands.
 
 ```dart
 final qjs = JsIsolateRuntime(
@@ -143,49 +139,50 @@ final qjs = JsIsolateRuntime(
 
 final value = await qjs.eval('await greet("world")');
 qjs.interrupt('cancelled by user');                   // stops sync loop or unsettled Promise
-await qjs.terminate(grace: const Duration(seconds: 1)); // cancel + forced fallback
 final live = qjs.getResourceUsage();                  // O(1) non-blocking memory + CPU (works mid-loop)
 final usage = await qjs.getMemoryUsage();             // out-of-band 26-field QuickJS heap snapshot
 qjs.pendingHostCallCount;                             // in-flight host bridge calls
 qjs.lastInterruptReason;                              // JsInterruptReason
+await qjs.dispose(grace: const Duration(seconds: 1)); // terminal teardown (alias of terminate())
 ```
 
 - **`webApis:`**: supports `JsWebApis.none()`, `JsWebApis()`, `JsWebApis.standard(...)`, custom `modules:`, and `fetch:` with host-bridged `allowUrl` (invoked on the host isolate per request and redirect hop). Custom `JsFetchOptions.handler` callbacks cannot cross isolates and are rejected synchronously in the constructor with `ArgumentError`.
-- **`interrupt()`** sets the native atomic cancel flag, rejects pending host calls with a structured `CancellationError` carrying your custom reason, and sends an out-of-band cancel signal that aborts unsettled pure-JS Promises and Web API timers. **`terminate()`** adds grace waiting, `Isolate.kill(priority: Isolate.immediate)` fallback, cleanup of handlers/ports/module waits, and a terminal state.
-- **`close()`** (and **`dispose()`**, which delegates to `close()`) is graceful, idempotent while in progress, waits for the current eval via the worker command queue, resets interrupt state, and lets a later `eval()` recreate the worker. `close()` after `terminate()` is a no-op.
+- **`interrupt([reason])`** sets the native atomic cancel flag, rejects pending host calls with a structured `CancellationError` carrying your custom reason, and sends an out-of-band cancel signal that aborts unsettled pure-JS Promises and Web API timers.
+- **`close()`** is graceful and idempotent while in progress: it waits for the current `eval` via the worker command queue, resets interrupt state, tears down the worker isolate, and lets a later `eval()` spawn a fresh worker. `close()` after `terminate()` / `dispose()` is a no-op returning `null`.
+- **`terminate({grace})`** and **`dispose({grace})`** (identical terminal teardown) immediately cancel the shared native handle, reject pending host calls, wait up to `grace`, fall back to `Isolate.kill(priority: Isolate.immediate)`, and enter a **terminal state** that cannot be reopened by subsequent `eval()` calls.
 - **`getResourceUsage()`** reads the shared native metrics block directly on the host isolate (synchronous, O(1), non-blocking even while JS is stuck in a tight synchronous loop). **`await getMemoryUsage()`** is handled out-of-band on the worker isolate so it responds even while an `eval` is suspended on an `await` (for a blocked tight loop, prefer `getResourceUsage()`).
 - **`eval(..., sourceUrl: ..., evalMode: ..., moduleSources: {...})`** and **`evalBundleEntry(moduleSources: {...})`** install module sources before evaluation, avoiding a `moduleHandler` round trip. Missing modules carry `code: JsErrorCode.moduleNotFound` (`'module_not_found'`) / `category: 'ModuleError'`.
-- **`wallDeadline`** starts at the first eval; a host timer expires the native deadline and abandons pending host calls and unsettled JS Promises at the deadline even while JS is idle. **`executionBudget`** counts only active JS windows between `jsBeginCall`/`jsEndCall`, excluding host waits and remote `moduleHandler` I/O.
+- **`wallDeadline`** starts at the first `eval`; a host timer expires the native deadline and abandons pending host calls and unsettled JS Promises at the deadline even while JS is idle. **`executionBudget`** counts only active JS windows between `jsBeginCall`/`jsEndCall`, excluding host waits and remote `moduleHandler` I/O.
 - Host functions (registered via the `hostFunctions:` constructor parameter or `setHostFunctions(...)`) are scoped to one worker session; late resolutions after termination are ignored, and `JsError` preserves `code` / `category` / `interruptReason` across the JS bridge.
-- Native heap accounting (`readNativeHeapUsage()` / `trimNativeHeap()`) and `readBridgeStatsReport()` live in `package:flutter_qjs_next/diagnostics.dart` and remain process-wide APIs.
+- Process-wide C heap accounting (`readNativeHeapUsage()` / `trimNativeHeap()`) and `readBridgeStatsReport()` live in `package:flutter_qjs_next/diagnostics.dart`.
 
-## Lifecycle
+## Lifecycle (`JsRuntime` / `QuickJsRuntime`)
 
 | Method / Property | Meaning |
-|-------------------|---------|
+|---|---|
 | `engineInstanceId` | Unique engine id (`qjs-<isolate>-<serial>-<us>`) |
-| `close()` | Free native runtime/context; next eval may recreate (unless disposed) |
-| `dispose()` | Idempotent: mark disposed, close port, free native, drop channels; **cannot reopen** |
+| `close()` *(QuickJsRuntime)* | Free native runtime/context; next `eval` recreates the engine (unless disposed) |
+| `dispose()` | Idempotent terminal teardown: mark disposed, close port, free native heap, drop channels; **cannot reopen** |
 | `softReset()` | Replace `JSContext` on the same `JSRuntime`; clear globals / channels / timers; keep native heap + `engineInstanceId` (pool `JsResetMode.soft`) |
-| `hardReset()` | `close()` + clear channels + new `engineInstanceId` + `init()` again (pool `JsResetMode.hard`; replaces deprecated `reinitialize()`) |
+| `hardReset()` | `close()` + clear channels + rotate `engineInstanceId` + reinitialize bridges & Web APIs (pool `JsResetMode.hard`) |
 
 Always call **`dispose()`** when you own a runtime and are done.
 
-## Dispatch loop
+## Dispatch Loop
 
 ```dart
 // QuickJsRuntime
 Future<void> dispatch() async {
-  await for (final _ in port) {
+  await for (final _ in _port) {
     _executePendingJob();
   }
 }
 ```
 
-Listen on the engine’s `ReceivePort` and drain jobs. Closing the port (via `dispose()`) ends the loop. Never needed for normal sync eval, `setTimeout`, `fetch`, or `awaitPromise()`.
+Listens on the engine’s internal `ReceivePort` and drains jobs until `dispose()` closes the port. Never needed for normal sync `eval`, `setTimeout`, `fetch`, or `awaitPromise()`.
 
 ## Related
 
-- [Promises & event loop](promises-and-event-loop.md)  
-- [Bytecode](bytecode.md)  
-- [Engine pool](engine-pool.md)  
+- [Promises & event loop](promises-and-event-loop.md)
+- [Bytecode](bytecode.md)
+- [Engine pool](engine-pool.md)
