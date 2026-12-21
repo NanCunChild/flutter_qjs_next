@@ -4,7 +4,7 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'flutter_qjs_next'
-  s.version          = '1.7.0'
+  s.version          = '2.0.0'
   s.summary          = 'A quickjs engine for flutter.'
   s.description      = <<-DESC
 This plugin is a simple js engine for flutter using the `quickjs` project. Plugin currently supports all the platforms except web!
