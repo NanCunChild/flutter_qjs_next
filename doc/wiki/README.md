@@ -7,7 +7,7 @@ Flutter / Dart bindings for [QuickJS](https://github.com/bellard/quickjs) via `d
 | **Engine** | QuickJS **2026-06-04** (embedded) |
 | **Platforms** | Android, iOS, macOS, Linux, Windows |
 | **Not supported** | Web (native FFI only) |
-| **Public entrypoints** | `package:flutter_qjs_next/flutter_qjs_next.dart` (27 symbols, FFI-free) + `package:flutter_qjs_next/diagnostics.dart` (13 symbols) |
+| **Public entrypoints** | `package:flutter_qjs_next/flutter_qjs_next.dart` (28 symbols, FFI-free) + `package:flutter_qjs_next/diagnostics.dart` (12 symbols, disjoint) |
 | **Upgrading from 1.x** | See [Migration Guide: 1.x to 2.0.0](guides/migration-1-x-to-2-0.md) |
 | **Package** | `flutter_qjs_next` |
 

@@ -2,19 +2,26 @@
 
 * **Breaking (entrypoints & legacy barrel removal):**
   * Removed all 10 deprecated 1.x compatibility barrels (`lib/flutter_qjs.dart`, `lib/javascript_runtime.dart`, `lib/quickjs/quickjs_runtime2.dart`, `lib/quickjs/ffi.dart`, `lib/js_engine_pool.dart`, `lib/js_module_bundle.dart`, `lib/js_eval_result.dart`, `lib/flutter_qjs_logger.dart`, `lib/web/web_apis.dart`, `lib/extensions/handle_promises.dart`) and internal `lib/src/handle_promises.dart`.
-  * The package now exposes exactly two public entrypoints:
-    * **`package:flutter_qjs_next/flutter_qjs_next.dart`** (27 canonical symbols, zero `dart:ffi` exports or public signatures)
-    * **`package:flutter_qjs_next/diagnostics.dart`** (13 diagnostics, telemetry, native heap, and zero-copy TypedArray transfer symbols)
+  * The package now exposes exactly two disjoint public entrypoints with zero symbol overlap:
+    * **`package:flutter_qjs_next/flutter_qjs_next.dart`** (28 canonical symbols including `JsRef`, zero `dart:ffi` exports or public signatures)
+    * **`package:flutter_qjs_next/diagnostics.dart`** (12 diagnostics, telemetry, native heap, and zero-copy TypedArray transfer symbols)
 * **Breaking (removed `@Deprecated` aliases, wrappers, and legacy `flutter_js` shims):**
   * Removed all 13 deprecated type aliases (`JavascriptRuntime`, `QuickJsRuntime2`, `IsolateQjs`, `JSError`, `JSInvokable`, `JsEnginePool`, `JsEnginePoolConfig`, `EngineResetMode`, `FlutterQjsLogger`, `FlutterQjsLogLevel`, `FlutterQjsLogHandler`, `NativeHeapUsage`, `JSRef`), `getJavascriptRuntime(...)`, `JSEvalFlag`, `JSTypedArrayType`, `JsEvalResult`, `HandlePromises` extension (`enableHandlePromises`, `handlePromise`), `FlutterJsPlatformEmpty`, `readBridgeStats()`, and public `IsolateFunction` / `normalizeJsMemoryLimit` (now private).
   * Removed legacy wrapper methods and parameters on `JsRuntime` / `QuickJsRuntime` / `JsIsolateRuntime` / `JsRuntimePoolConfig` / `JsModuleBundle`: `evaluate`, `evaluateAsync`, `evaluateBytecode`, `evaluateAsyncBytecode`, `evaluateJson`, `evaluateJsonBatch`, `evaluateBundleEntry`, `callFunction`, `convertValue`, `jsonStringify`, `reinitialize`, `setupBridge`, `sendMessage`, `getEngineInstanceId`, `setInspectable`, `readResourceUsage`, `memoryUsage`, `timeout:` (ms), `resetOnRelease:`, `debugEnabled`, `localContext`, `dartContext`, and `channelFunctionsRegistered`.
-  * Removed `@Deprecated` `JsTypedArrayTransfer.allocate(...)` and `int get type`; `JsTypedArrayTransfer` now uses strongly typed `JsTypedArrayKind` directly (`JsTypedArrayTransfer.of(kind, elementCount)` and `JsTypedArrayTransfer(pointer, byteLength, kind)`).
-* **Breaking (immutability & encapsulation hardening):**
-  * Made all 5 fields of `JsError` (`message`, `stack`, `code`, `category`, `interruptReason`) `final` and removed all mutable setters; use `JsError.structured(...)` or `copyWith(...)`.
-  * Privatized internal lifecycle hooks (`init`, `createWebNatives`, `initChannelFunctions`, `releaseHostCaches`, `disposeChannelFunctions`), `QuickJsRuntime.port` (exposed for tests via `QuickJsRuntimeDiagnostics.debugEventLoopPort` in `diagnostics.dart`), and FFI-only `JsInterruptHandle` members (`address`, `fromAddress`, `attachToRuntime`, `detachFromRuntime`), ensuring zero `dart:ffi` types on any public signature of `flutter_qjs_next.dart`.
-* **Migration & tooling:**
+  * Removed `@Deprecated` `JsTypedArrayTransfer.allocate({byteLength, type})` and `int get type`; `JsTypedArrayTransfer` now uses strongly typed `JsTypedArrayKind` directly (`JsTypedArrayTransfer.of(kind, elementCount)` — note element count instead of byte length — and `JsTypedArrayTransfer(pointer, byteLength, kind)`).
+* **Breaking (immutability, encapsulation, & API consistency):**
+  * Made all 5 fields of `JsError` (`message`, `stack`, `code`, `category`, `interruptReason`) `final` and removed all mutable setters; use `JsError.structured(...)` or `copyWith(..., clearCode:, clearCategory:, clearInterruptReason:)`.
+  * Privatized internal lifecycle hooks (`init`, `createWebNatives`, `initChannelFunctions`, `releaseHostCaches`, `disposeChannelFunctions`), `QuickJsRuntime.port` (replaced for production loop control by `QuickJsRuntime.stopDispatch()` and exposed for tests via `QuickJsRuntimeDiagnostics.debugEventLoopPort`), and FFI-only `JsInterruptHandle` members (`address`, `fromAddress`, `attachToRuntime`, `detachFromRuntime`), ensuring zero `dart:ffi` types on any public signature of `flutter_qjs_next.dart`.
+  * Made `QuickJsRuntime.stackSize` and `QuickJsRuntime.memoryLimit` `final int` (normalized non-null values) and standardized parameter names (`code`, `args`) across evaluation and invocation APIs.
+* **Feat & Fix (runtime polish & `JsIsolateRuntime` parity):**
+  * `createJsRuntime(...)` now returns `QuickJsRuntime` directly, eliminating unnecessary downcasts for `hasPendingJobs`, `autoExecutePendingJobs`, `dispatch()`, `stopDispatch()`, `close()`, and `takeInterruptReason()`.
+  * Added `QuickJsRuntime.stopDispatch()`, made the internal event-loop `ReceivePort` lazy/recreatable, and closed it automatically in `QuickJsRuntime.close()` so closing without `dispose()` no longer leaks a `ReceivePort`.
+  * Added `JsIsolateRuntime.evalJson()`, `evalJsonBatch()`, and `runGC()` for parity with `JsRuntime` (`evalJson` transfers a single JSON string across isolates and decodes once on the caller's isolate).
+  * Fixed `QuickJsRuntime.evalJson()` skipping `_maybeDrainJobs()` on non-string `JSON.stringify` results (e.g., `undefined`), and fixed `evalJsonBatch()` when an expression ends with a single-line `//` comment.
+  * Unified sub-millisecond ceiling rounding (positive `< 1 ms` rounds up to `1 ms`) across `JsInterruptHandle.setDeadlineIn` / `resetBudget` and `JsIsolateRuntime.wallDeadline` / `executionBudget`, and tightened `JsTypedArrayTransfer.of` overflow validation to signed 64-bit `maxInt`.
+* **Migration, benchmarks & tooling:**
   * Updated `lib/fix_data.yaml` so `dart fix --apply` automatically fixes all 13 renamed types and 7 identical-signature renamed methods even when upgrading directly to `2.0.0` (after updating imports).
-  * Added comprehensive English migration guide in `doc/wiki/guides/migration-1-x-to-2-0.md`, updated `README.md` and the full `doc/wiki/` for `2.0.0`, and hardened `example/test/main_entry_no_ffi_test.dart` to enforce zero `@Deprecated` annotations and zero `dart:ffi` public signatures across `lib/`.
+  * Added comprehensive English migration guide in `doc/wiki/guides/migration-1-x-to-2-0.md`, archived `2.0.0` micro-benchmarks in `benchmark_results/2.0.0/`, updated `README.md` and the full `doc/wiki/` for `2.0.0`, and hardened `example/test/main_entry_no_ffi_test.dart` to enforce disjoint entrypoints, zero `@Deprecated` annotations, and zero `dart:ffi` public signatures across `lib/`.
 
 ## 1.7.0
 

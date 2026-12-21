@@ -49,7 +49,7 @@ void main() {
 | `callTimeout` | Interrupt after this `Duration` of wall-clock JS work in an outermost engine call — **per call**, not cumulative across async chunks (`null` / `<= Duration.zero` = off) | off |
 | `memoryLimit` | Heap limit in bytes (`0` = unlimited) | **64 MiB** |
 
-Each `createJsRuntime()` / `QuickJsRuntime()` is a **separate** QuickJS engine (own heap, channels, `ReceivePort`). Create many only when you need isolation; otherwise reuse one runtime or use a pool.
+Each `createJsRuntime()` / `QuickJsRuntime()` is a **separate** QuickJS engine (own heap and channels; event-loop `ReceivePort` created lazily only if `dispatch()` is called). Create many only when you need isolation; otherwise reuse one runtime or use a pool.
 
 For a worker-isolate engine (`JsIsolateRuntime`), use `wallDeadline` for a whole-run deadline, `executionBudget` for cumulative JS time across awaits, and `interrupt()` / `terminate()` for host-driven cancellation. See [Runtime API](doc/wiki/api/runtime.md#jsisolateruntime).
 
@@ -124,7 +124,7 @@ Use `evalJson` / `evalJsonBatch` when you only need a Dart JSON-like tree (often
 
 ### Event loop / Promises
 
-QuickJS jobs are drained through the runtime’s `ReceivePort`. Timer and `fetch` callbacks run their own microtask checkpoint; for Promises returned by `eval()`, await them with `awaitPromise()` (or call `dispatch()` for long-lived native/async notification loops):
+Timer and `fetch` callbacks run their own microtask checkpoint; for Promises returned by `eval()`, await them with `awaitPromise()` (or call `dispatch()` / `stopDispatch()` for long-lived native/async notification loops):
 
 ```dart
 final value = await js.awaitPromise(
@@ -134,8 +134,7 @@ final value = await js.awaitPromise(
 
 // Drain Promise microtasks / jobs manually when autoExecutePendingJobs is false:
 js.executePendingJobs(); // or executePendingJob() once per job
-// QuickJsRuntime only:
-// (js as QuickJsRuntime).hasPendingJobs
+js.hasPendingJobs;
 ```
 
 #### `autoExecutePendingJobs` (`QuickJsRuntime`)
@@ -151,9 +150,9 @@ Implications:
 Disable when you need explicit control or minimal post-call work:
 
 ```dart
-final js = QuickJsRuntime(autoExecutePendingJobs: false);
-// or:
-(js as QuickJsRuntime).autoExecutePendingJobs = false;
+final js = createJsRuntime(autoExecutePendingJobs: false);
+// or mutate on an existing QuickJsRuntime:
+js.autoExecutePendingJobs = false;
 ```
 
 With `autoExecutePendingJobs: false`, drain jobs yourself (`executePendingJobs()`, `dispatch()`, or `awaitPromise()`) after async JS.
@@ -166,7 +165,7 @@ final m = js.getMemoryUsage();     // JsMemoryUsage? (26-field QuickJS heap brea
 final r = js.getResourceUsage();   // JsResourceUsage? (O(1) live memory + OS thread CPU)
 ```
 
-For process-wide C heap accounting, bridge counters, and low-level transfer primitives, import `package:flutter_qjs_next/diagnostics.dart` (`readNativeHeapUsage()`, `trimNativeHeap()`, `readBridgeStatsReport()`, `JsTypedArrayTransfer.of(...)`, `JsRef`, `js.debugReferenceCount`).
+For process-wide C heap accounting, bridge counters, and low-level transfer primitives, import `package:flutter_qjs_next/diagnostics.dart` (`readNativeHeapUsage()`, `trimNativeHeap()`, `readBridgeStatsReport()`, `JsTypedArrayTransfer.of(...)`, `js.debugReferenceCount`). `JsRef` is exported directly from `package:flutter_qjs_next/flutter_qjs_next.dart`.
 
 Default **heap limit is 64 MiB** (`memoryLimit: 0` for unlimited). Always call **`dispose()`** so native `JSRuntime` / `JSContext`, `ReceivePort`, and channel maps are released.
 
@@ -289,7 +288,8 @@ relative, not absolute product SLOs.
 1.5.0 removed a message posted on every call into JS: `invoke` is 2.2× faster in
 this suite and ~4× over millions of calls, where 1.4 also held the backlog in
 memory. See [Performance](doc/wiki/guides/performance.md#call-cost-since-150)
-and `benchmark_results/87a7363/`.
+and `benchmark_results/87a7363/`. Current 2.0.0 micro-benchmark runs are
+archived in `benchmark_results/2.0.0/`.
 
 ### Soak / stress (long-haul)
 
@@ -314,8 +314,8 @@ recent ops, sample `getMemoryUsage`). Native core dump is optional/external
 
 ## Architecture (short)
 
-- `lib/flutter_qjs_next.dart` — main public API entrypoint (zero `dart:ffi` symbols)
-- `lib/diagnostics.dart` — diagnostics, native memory/bridge telemetry, `JsTypedArrayTransfer`, `JsRef`
+- `lib/flutter_qjs_next.dart` — main public API entrypoint (28 symbols, zero `dart:ffi` symbols)
+- `lib/diagnostics.dart` — diagnostics, native memory/bridge telemetry, `JsTypedArrayTransfer` (12 symbols, zero overlap)
 - `lib/src/` — implementation (runtime, isolate worker, pool, module bundles, Web APIs, FFI bindings)
 - `cxx/ffi.cpp` — stable C ABI around QuickJS (`JSValue*` on the heap)
 - `cxx/quickjs/` — embedded engine (the single copy all CMake platforms build; the iOS/macOS SPM trees are generated from it by `scripts/sync-native.sh`)

@@ -8,7 +8,7 @@ Mental model for **flutter_qjs_next**. Read this after [Getting Started](getting
 
 - A native `JSRuntime` + `JSContext` (QuickJS heap)
 - Dart channel maps keyed by a **unique engine instance id** (`engineInstanceId`)
-- A `ReceivePort` used for the JS job / event loop side
+- An optional `ReceivePort` allocated lazily only when `dispatch()` is called for continuous event-loop pumping
 
 Engines do **not** share `globalThis`. Create many only when you need isolation; otherwise reuse one runtime or use [`JsRuntimePool`](api/engine-pool.md).
 
@@ -26,8 +26,8 @@ so parallel isolates do not collide in the channel registry.
 Your Flutter / Dart app
         │
         ▼
-lib/flutter_qjs_next.dart  (JsRuntime, QuickJsRuntime, JsIsolateRuntime, JsRuntimePool, JsWebApis)
-lib/diagnostics.dart       (JsTypedArrayTransfer, JsBridgeStats, JsRef, native heap, debug probes)
+lib/flutter_qjs_next.dart  (JsRuntime, QuickJsRuntime, JsIsolateRuntime, JsRuntimePool, JsWebApis, JsRef)
+lib/diagnostics.dart       (JsTypedArrayTransfer, JsBridgeStats, native heap, debug probes)
 lib/src/                   (internal implementation + dart:ffi marshalling)
         │  dart:ffi
         ▼

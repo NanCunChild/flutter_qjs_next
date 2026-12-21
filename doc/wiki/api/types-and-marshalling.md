@@ -29,7 +29,8 @@ try {
 ```
 
 - Cache invokables for hot paths (benchmarks do this).
-- Always call **`dispose()`** (canonical alias of `free()`) when finished; do not dispose package-owned handles.
+- Always call **`dispose()`** when finished; do not dispose package-owned handles. `dispose()` delegates to `JsRef.free()` (reference-counted), so if you called `dup()` to retain an additional reference, pair each retention with a matching `dispose()` / `free()`.
+- `JsRef` (with `dup()`, `free()`, `JsRef.dupRecursive()`, and `JsRef.freeRecursive()`) is exported directly from `package:flutter_qjs_next/flutter_qjs_next.dart`.
 - Host Dart functions can be passed into JS and become callable from JS.
 
 ## TypedArray / ArrayBuffer (Fast Paths)
@@ -75,7 +76,7 @@ try {
 }
 ```
 
-- Construct structured errors from Dart host functions with `JsError.structured(message: ..., stack: ..., code: ..., category: ..., interruptReason: ...)` or derive modified copies with `e.copyWith(...)`.
+- Construct structured errors from Dart host functions with `JsError.structured(message: ..., stack: ..., code: ..., category: ..., interruptReason: ...)` or derive modified copies with `e.copyWith(..., clearCode: true, clearCategory: true, clearInterruptReason: true)` when clearing nullable fields explicitly.
 - Standard machine-readable error codes on `JsErrorCode`:
   - `JsErrorCode.cancelled` (`'cancelled'`)
   - `JsErrorCode.moduleNotFound` (`'module_not_found'`)

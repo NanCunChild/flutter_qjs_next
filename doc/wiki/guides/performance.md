@@ -15,8 +15,8 @@ Creating a QuickJS engine is far more expensive than `eval` on a warm runtime.
 
 | Workload | Prefer |
 |----------|--------|
-| Small expressions, mixed types, functions | `eval` |
-| Large pure JSON-like trees | **`evalJson`** / **`evalJsonBatch`** |
+| Small expressions, mixed types, functions, large flat numeric arrays | `eval` (direct JS→Dart with zero `JsEvalResult` wrapper in `2.0.0`) |
+| Large nested JSON-like object trees (and cross-isolate data on `JsIsolateRuntime`) | **`evalJson`** / **`evalJsonBatch`** |
 | Binary buffers | TypedArray / `Uint8List` bulk path, not nested JS arrays of numbers |
 | Same script many times | `compile` once + `evalBytecode` |
 
@@ -71,6 +71,7 @@ current runner. Results are grouped by commit under `benchmark_results/`:
 
 - `benchmark_results/3261eb4/3261eb4_BENCH_RUNS32.txt`
 - `benchmark_results/1c9561d/optimized_BENCH_RUNS32_clamped.txt`
+- `benchmark_results/2.0.0/2.0.0_BENCH_RUNS8.txt` (2.0.0 direct-`eval` baseline on Linux `flutter_tester`; summary in `benchmark_results/2.0.0/README.txt`)
 
 The `3261eb4` log is a compatibility baseline. That old implementation cannot
 complete the 16 MiB JS→Dart case in a practical 32-seed run, so that case is

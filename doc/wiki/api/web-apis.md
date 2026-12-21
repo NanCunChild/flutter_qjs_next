@@ -79,7 +79,8 @@ Without `JsFetchOptions` the engine has no network at all.
 `JsIsolateRuntime(webApis: ...)` supports all presets, module sets, and `fetch`:
 
 - Module names and scalar `JsFetchOptions` fields (`userAgent`, `maxResponseBytes`, `maxRedirects`, `connectionTimeout`) are sent across `Isolate.spawn`.
-- `JsFetchOptions.allowUrl` is bridged automatically back to the host isolate and evaluated on the initial URL and every redirect hop, surviving `close()` and worker recreation.
+- Because `WebApiHost` caches compiled Web API bytecode **per isolate**, each newly spawned worker isolate compiles its selected Web API modules once on first initialization (paying the compile cost once per worker isolate, not shared across isolates).
+- `JsFetchOptions.allowUrl` is bridged asynchronously back to the host isolate (invoked on the spawning isolate for the initial URL and every redirect hop, surviving `close()` and worker recreation, and respecting cancellation/teardown).
 - Custom `JsFetchOptions.handler` callbacks cannot cross isolates and throw `ArgumentError` synchronously in the `JsIsolateRuntime` constructor.
 
 ## Cost per module
@@ -124,10 +125,11 @@ A context needs roughly **320 KiB** of `memoryLimit` to install `core` and about
 `InternalError: out of memory`. Selecting fewer modules lowers both numbers — a
 URL-only engine is under half the size of a `standard()` one.
 
-Module sources are compiled to bytecode **once per process** (in a scratch
+Module sources are compiled to bytecode **once per isolate** (in a scratch
 engine, so the compile peak is not charged to your `memoryLimit`) and then
-evaluated per context. A module you never select is never compiled, and its
-source is a `const String` the AOT compiler can drop from the binary.
+shared by all engines in that isolate. A module you never select is never
+compiled, and its source is a `const String` the AOT compiler can drop from
+the binary.
 
 ## Event loop
 

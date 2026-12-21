@@ -53,7 +53,7 @@ import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 That main entrypoint gives you the complete, FFI-free public API:
 
 - `createJsRuntime` / `JsRuntime` / `QuickJsRuntime` / `JsIsolateRuntime`
-- `JsEvalMode`, `JsInvokable`, `JsError`, `JsErrorCode`, `JsInterruptHandle`, `JsInterruptReason`
+- `JsEvalMode`, `JsInvokable`, `JsRef`, `JsError`, `JsErrorCode`, `JsInterruptHandle`, `JsInterruptReason`
 - `JsRuntimePool`, `JsRuntimePoolConfig`, `JsResetMode`
 - `JsLogger`, `JsLogLevel`, `JsLogHandler`
 - `JsWebApis` / `JsWebModule` / `JsFetchOptions` / `JsFetchRequest` / `JsFetchResponse` / `JsFetchHandler` (see [Choosing Web APIs](recipes/choosing-web-apis.md))
@@ -99,7 +99,7 @@ void runOnce() {
 | `callTimeout` | Interrupt after this `Duration` of wall-clock JS work (`null` / `<= Duration.zero` = off) | off |
 | `memoryLimit` | Per-runtime QuickJS heap limit; `0` = unlimited; null/negative use default | **64 MiB** |
 
-Each call to `createJsRuntime()` creates a **separate** QuickJS engine (own heap, channels, `ReceivePort`). Prefer one long-lived runtime or a [pool](api/engine-pool.md) over create-per-call.
+Each call to `createJsRuntime()` creates a **separate** QuickJS engine (own heap and channels; event-loop `ReceivePort` is created lazily only when `dispatch()` is used). Prefer one long-lived runtime or a [pool](api/engine-pool.md) over create-per-call.
 
 The heap limit is not a cap on the Flutter process or its RSS. Dart, Flutter,
 plugin/native allocations and all runtime overhead remain outside it. For
