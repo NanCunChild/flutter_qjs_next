@@ -1,5 +1,7 @@
 # API Overview
 
+**English** · [简体中文](overview.zh-CN.md)
+
 ## Package Entrypoints
 
 `flutter_qjs_next` 2.0.0 exposes exactly two disjoint public Dart entrypoints (zero symbol overlap):

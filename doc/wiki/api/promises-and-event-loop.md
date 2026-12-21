@@ -1,5 +1,7 @@
 # Promises & event loop
 
+**English** · [简体中文](promises-and-event-loop.zh-CN.md)
+
 ## Job queue
 
 QuickJS schedules Promise reactions and similar work as **jobs**.

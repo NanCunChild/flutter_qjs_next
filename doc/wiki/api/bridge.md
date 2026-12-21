@@ -1,5 +1,7 @@
 # Dart ↔ JS Bridge
 
+**English** · [简体中文](bridge.zh-CN.md)
+
 ## Register a Dart Handler
 
 ```dart

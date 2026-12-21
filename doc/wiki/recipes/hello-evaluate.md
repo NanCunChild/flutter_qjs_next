@@ -1,5 +1,7 @@
 # Recipe: Hello eval
 
+**English** · [简体中文](hello-evaluate.zh-CN.md)
+
 ## Goal
 
 Run one expression and read the result.

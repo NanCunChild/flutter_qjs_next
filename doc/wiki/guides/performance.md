@@ -1,5 +1,7 @@
 # Performance
 
+**English** · [简体中文](performance.zh-CN.md)
+
 Production issues are often **process RSS, UI jank, and integration misuse** rather than us/op on small expressions. Ship with the [Production integration checklist](production-checklist.md).
 
 ## Prefer reuse

@@ -1,5 +1,7 @@
 # Types & Marshalling
 
+**English** · [简体中文](types-and-marshalling.zh-CN.md)
+
 Conversion lives in `lib/src/quickjs/wrapper.dart` (`_dartToJs` / `_jsToDart`).
 
 ## Primitives & Collections

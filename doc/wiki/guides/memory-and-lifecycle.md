@@ -1,5 +1,7 @@
 # Memory & lifecycle
 
+**English** · [简体中文](memory-and-lifecycle.zh-CN.md)
+
 ## Memory limits
 
 Default: **`kDefaultJsMemoryLimit` = 64 MiB** per QuickJS engine.

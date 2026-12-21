@@ -1,5 +1,7 @@
 # flutter_qjs_next
 
+**English** · [简体中文](README.zh-CN.md)
+
 Flutter / Dart bindings for [QuickJS](https://github.com/bellard/quickjs) via `dart:ffi`.
 
 - Embedded QuickJS **2026-06-04**

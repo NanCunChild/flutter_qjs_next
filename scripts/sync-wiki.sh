@@ -73,6 +73,9 @@ rsync -a --exclude '.git' "${SRC}/" "${WORKDIR}/"
 if [[ -f "${WORKDIR}/README.md" ]]; then
   mv -f "${WORKDIR}/README.md" "${WORKDIR}/Home.md"
 fi
+if [[ -f "${WORKDIR}/README.zh-CN.md" ]]; then
+  mv -f "${WORKDIR}/README.zh-CN.md" "${WORKDIR}/Home-zh-CN.md"
+fi
 
 # Sidebar: optional _Sidebar.md from Home nav is left to wiki authors;
 # ensure at least Home exists.
@@ -102,8 +105,9 @@ done < <(find "${WORKDIR}" -type f -name '*.md' -print0)
 WIKI="https://github.com/${GITHUB_REPOSITORY}/wiki"
 while IFS= read -r -d '' f; do
   tmp="${f}.tmp"
+  # README.md / README.zh-CN.md are renamed to wiki home pages above.
   perl -0pe \
-    "s{\\]\\((?![A-Za-z][A-Za-z0-9+.-]*:|/)(?:[^)]*?/)?([^/()?#]+)\\.md([?#][^)]*)?\\)}{](${WIKI}/\$1\$2)}g" \
+    "s{\\]\\((?![A-Za-z][A-Za-z0-9+.-]*:|/)(?:[^)]*?/)?README\\.md([?#][^)]*)?\\)}{](${WIKI}/Home\$1)}g; s{\\]\\((?![A-Za-z][A-Za-z0-9+.-]*:|/)(?:[^)]*?/)?README\\.zh-CN\\.md([?#][^)]*)?\\)}{](${WIKI}/Home-zh-CN\$1)}g; s{\\]\\((?![A-Za-z][A-Za-z0-9+.-]*:|/)(?:[^)]*?/)?([^/()?#]+)\\.md([?#][^)]*)?\\)}{](${WIKI}/\$1\$2)}g" \
     "${f}" > "${tmp}"
   mv "${tmp}" "${f}"
 done < <(find "${WORKDIR}" -type f -name '*.md' -print0)

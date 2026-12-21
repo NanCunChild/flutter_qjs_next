@@ -1,5 +1,7 @@
 # Recipe: AJV validation
 
+**English** · [简体中文](ajv-validation.zh-CN.md)
+
 ## Goal
 
 Load a large JS library (AJV) into a runtime and validate form-like data.

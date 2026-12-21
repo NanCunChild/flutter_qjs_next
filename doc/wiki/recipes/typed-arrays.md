@@ -1,5 +1,7 @@
 # Recipe: TypedArrays
 
+**English** · [简体中文](typed-arrays.zh-CN.md)
+
 ## Goal
 
 Move binary data without per-element marshalling.

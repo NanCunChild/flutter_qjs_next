@@ -1,5 +1,7 @@
 # Testing & benchmarks
 
+**English** · [简体中文](testing-and-benchmarks.zh-CN.md)
+
 All paths below assume the **example** Flutter app (plugin consumer).
 
 ```bash

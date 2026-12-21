@@ -1,5 +1,7 @@
 # Production integration checklist
 
+**English** · [简体中文](production-checklist.zh-CN.md)
+
 Use this before shipping multi-tenant or high-churn QuickJS work. Library micro-benchmarks are already strong; **production pain is usually process RSS, UI jank, and misuse** — not us/op on tiny expressions.
 
 See also: [Performance](performance.md) · [Memory & lifecycle](memory-and-lifecycle.md) · [Soak RSS analysis](soak-rss-analysis.md) · [Multi-tenant pool](../recipes/multi-tenant-pool.md)

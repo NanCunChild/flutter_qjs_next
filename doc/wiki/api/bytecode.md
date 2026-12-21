@@ -1,5 +1,7 @@
 # Bytecode
 
+**English** · [简体中文](bytecode.zh-CN.md)
+
 QuickJS can compile source to bytecode and evaluate it later.
 
 ## Compile

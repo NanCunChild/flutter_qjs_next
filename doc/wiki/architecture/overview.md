@@ -1,5 +1,7 @@
 # Architecture overview
 
+**English** · [简体中文](overview.zh-CN.md)
+
 ## Stack
 
 ```text

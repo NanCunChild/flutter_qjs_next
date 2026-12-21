@@ -1,5 +1,7 @@
 # Getting Started
 
+**English** · [简体中文](getting-started.zh-CN.md)
+
 Integrate **flutter_qjs_next** into a Flutter app, run a one-liner eval, then verify with a minimal test.
 
 **Requirements**

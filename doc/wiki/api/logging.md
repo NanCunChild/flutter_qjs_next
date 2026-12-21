@@ -1,5 +1,7 @@
 # Logging
 
+**English** · [简体中文](logging.zh-CN.md)
+
 ## `JsLogger`
 
 ```dart

@@ -1,5 +1,7 @@
 # FAQ
 
+**English** · [简体中文](faq.zh-CN.md)
+
 ### Does this support Flutter Web?
 
 No. It uses `dart:ffi` and a native QuickJS library.

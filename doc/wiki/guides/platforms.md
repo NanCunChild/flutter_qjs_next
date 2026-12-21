@@ -1,5 +1,7 @@
 # Platforms
 
+**English** · [简体中文](platforms.zh-CN.md)
+
 ## Supported
 
 | Platform | Plugin tree |

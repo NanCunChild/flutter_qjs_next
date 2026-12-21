@@ -1,5 +1,7 @@
 # Recipe: Multi-tenant pool
 
+**English** · [简体中文](multi-tenant-pool.zh-CN.md)
+
 ## Goal
 
 Run many short scripts with a hard cap on engines and a clean global between tenants — without paying hard-reset cost unless you need it.

@@ -1,5 +1,7 @@
 # Migration Guide: 1.x to 2.0.0
 
+**English** · [简体中文](migration-1-x-to-2-0.zh-CN.md)
+
 `flutter_qjs_next` **2.0.0** completes the public API convergence started in `1.7.0`. All `@Deprecated` 1.x compatibility barrels, legacy aliases, `flutter_js` shims, and `dart:ffi` leaks on the primary entrypoint have been removed.
 
 The package now exposes exactly **two** disjoint public Dart entrypoints with zero symbol overlap:

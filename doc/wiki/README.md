@@ -1,5 +1,7 @@
 # flutter_qjs_next documentation
 
+**English** · [简体中文](README.zh-CN.md)
+
 Flutter / Dart bindings for [QuickJS](https://github.com/bellard/quickjs) via `dart:ffi`.
 
 | | |
@@ -12,7 +14,7 @@ Flutter / Dart bindings for [QuickJS](https://github.com/bellard/quickjs) via `d
 | **Package** | `flutter_qjs_next` |
 
 This tree under `doc/wiki/` is the **source of truth** for the project wiki.  
-On push to `main`/`master` (paths under `doc/wiki/**`), CI runs `scripts/sync-wiki.sh` and mirrors pages to the [GitHub Wiki](https://github.com/NanCunChild/flutter_qjs_next/wiki) (`README.md` → `Home.md`).
+On push to `main`/`master` (paths under `doc/wiki/**`), CI runs `scripts/sync-wiki.sh` and mirrors pages to the [GitHub Wiki](https://github.com/NanCunChild/flutter_qjs_next/wiki) (`README.md` → `Home.md`, `README.zh-CN.md` → `Home-zh-CN.md`).
 
 **One-time setup:** enable **Wikis** in repo settings, create any first page in the Wiki UI (creates `*.wiki.git`), and allow Actions **read/write** contents. Local dry-run: `WIKI_DRY_RUN=1 bash scripts/sync-wiki.sh`.
 

@@ -1,5 +1,7 @@
 # Web APIs (WinterTC subset)
 
+**English** · [简体中文](web-apis.zh-CN.md)
+
 `flutter_qjs_next` installs a subset of the Web platform APIs into every JS
 context. It is **not** a WinterTC-conformant runtime: QuickJS has no
 `WebAssembly`, which the Minimum Common API requires.

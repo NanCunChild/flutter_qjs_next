@@ -1,5 +1,7 @@
 # Recipe: choosing Web APIs
 
+**English** · [简体中文](choosing-web-apis.zh-CN.md)
+
 ## Goal
 
 Give a context the Web APIs its scripts use and nothing else. Reference

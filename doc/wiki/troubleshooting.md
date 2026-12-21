@@ -1,5 +1,7 @@
 # Troubleshooting
 
+**English** · [简体中文](troubleshooting.zh-CN.md)
+
 ## Build / load
 
 | Symptom | Likely cause | Fix |

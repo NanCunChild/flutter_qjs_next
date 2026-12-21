@@ -1,5 +1,7 @@
 # Engine pool
 
+**English** · [简体中文](engine-pool.zh-CN.md)
+
 `JsRuntimePool` bounds how many `JsRuntime` instances exist and hands them out for short jobs.
 
 ## Config

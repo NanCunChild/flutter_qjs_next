@@ -1,5 +1,7 @@
 # Recipe: evalJson
 
+**English** · [简体中文](evaluate-json.zh-CN.md)
+
 ## Goal
 
 Pull a large JSON-serializable structure out of JS without deep FFI graph walks.

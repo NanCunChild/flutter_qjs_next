@@ -1,5 +1,7 @@
 # Soak RSS analysis (2026-07, updated 2026-09-19)
 
+**English** · [简体中文](soak-rss-analysis.zh-CN.md)
+
 Long-haul stress results for process RSS vs QuickJS heap / bridge counters.
 This page records **what we measured**, **how to interpret it**, and **how to re-run**.
 

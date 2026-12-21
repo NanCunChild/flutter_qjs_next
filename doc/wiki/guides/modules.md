@@ -1,5 +1,7 @@
 # ES modules
 
+**English** · [简体中文](modules.zh-CN.md)
+
 Module loading is available on **`QuickJsRuntime`** via `moduleHandler`.
 
 ```dart
