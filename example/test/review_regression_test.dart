@@ -1,11 +1,12 @@
 // Regression tests for doc/review/2026-09-13-code-review.md (R1–R7).
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/diagnostics.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('R1 compile() frees QuickJS-owned bytecode buffer', () {
-    test('repeated compile + evaluateBytecode does not crash or drift', () {
-      final js = QuickJsRuntime2(timeout: 2000);
+    test('repeated compile + evalBytecode does not crash or drift', () {
+      final js = QuickJsRuntime(callTimeout: const Duration(seconds: 2));
       addTearDown(js.dispose);
 
       final source = List.generate(
@@ -13,7 +14,7 @@ void main() {
         (i) => 'function f$i(a) { return a + $i; }',
       ).join('\n');
       final bytecode = js.compile('$source\nf299(1);', 'r1.js');
-      expect(js.evaluateBytecode(bytecode).rawResult, 300);
+      expect(js.evalBytecode(bytecode), 300);
 
       js.runGC();
       final before = js.getMemoryUsage()!.mallocSize;
@@ -28,10 +29,10 @@ void main() {
   });
 
   group('R2 Dart→JS shared references', () {
-    late QuickJsRuntime2 js;
+    late QuickJsRuntime js;
 
     setUp(() {
-      js = QuickJsRuntime2(timeout: 2000);
+      js = QuickJsRuntime(callTimeout: const Duration(seconds: 2));
     });
 
     tearDown(() {
@@ -39,9 +40,8 @@ void main() {
     });
 
     test('same List / Map referenced several times keeps its value', () {
-      final stringify =
-          js.evaluate('(x) => JSON.stringify(x)').rawResult as JSInvokable;
-      addTearDown(stringify.free);
+      final stringify = js.eval('(x) => JSON.stringify(x)') as JsInvokable;
+      addTearDown(stringify.dispose);
 
       final a = [1, 2, 3];
       final m = {'v': a};
@@ -63,10 +63,9 @@ void main() {
     });
 
     test('shared reference stays identical on the JS side', () {
-      final same = js
-          .evaluate('(x) => x[0] === x[1] && x[1] === x[2].k')
-          .rawResult as JSInvokable;
-      addTearDown(same.free);
+      final same =
+          js.eval('(x) => x[0] === x[1] && x[1] === x[2].k') as JsInvokable;
+      addTearDown(same.dispose);
 
       final a = [1];
       expect(
@@ -82,9 +81,9 @@ void main() {
     });
 
     test('cyclic List still converts to a cyclic JS array', () {
-      final isCyclic = js.evaluate('(x) => x[1] === x && x[0] === 1').rawResult
-          as JSInvokable;
-      addTearDown(isCyclic.free);
+      final isCyclic =
+          js.eval('(x) => x[1] === x && x[0] === 1') as JsInvokable;
+      addTearDown(isCyclic.dispose);
 
       final a = <dynamic>[1];
       a.add(a);
@@ -92,14 +91,14 @@ void main() {
     });
 
     test('repeated shared conversions do not leak JS heap', () {
-      final count = js.evaluate('(x) => x.length').rawResult as JSInvokable;
-      addTearDown(count.free);
+      final count = js.eval('(x) => x.length') as JsInvokable;
+      addTearDown(count.dispose);
 
       final a = List.generate(20, (i) => {'i': i});
       final payload = [
         a,
         a,
-        {'a': a}
+        {'a': a},
       ];
       count.invoke([payload]);
       js.runGC();
@@ -113,10 +112,10 @@ void main() {
   });
 
   group('R3 softReset isolates tenants', () {
-    late QuickJsRuntime2 js;
+    late QuickJsRuntime js;
 
     setUp(() {
-      js = QuickJsRuntime2(timeout: 2000);
+      js = QuickJsRuntime(callTimeout: const Duration(seconds: 2));
     });
 
     tearDown(() {
@@ -126,7 +125,7 @@ void main() {
     const globalNames = 'Object.getOwnPropertyNames(globalThis).sort().join()';
 
     test('global var / let / const / function / class are dropped', () {
-      final r = js.evaluate('''
+      js.eval('''
         var secretVar = 1;
         let secretLet = 2;
         const secretConst = 3;
@@ -135,7 +134,6 @@ void main() {
         globalThis.secretProp = 4;
         0
       ''');
-      expect(r.isError, isFalse, reason: r.stringResult);
 
       js.softReset();
 
@@ -147,56 +145,45 @@ void main() {
         'SecretClass',
         'secretProp',
       ]) {
-        expect(js.evaluate('typeof $name').rawResult, 'undefined',
-            reason: name);
+        expect(js.eval('typeof $name'), 'undefined', reason: name);
       }
-      final redeclare = js.evaluate('let secretLet = 5; secretLet');
-      expect(redeclare.isError, isFalse, reason: redeclare.stringResult);
-      expect(redeclare.rawResult, 5);
+      expect(js.eval('let secretLet = 5; secretLet'), 5);
     });
 
     test('builtins survive and prototype pollution is dropped', () {
-      final fresh = js.evaluate(globalNames).rawResult;
-      js.evaluate('Array.prototype.evil = 1; JSON.stringify = null;');
+      final fresh = js.eval(globalNames);
+      js.eval('Array.prototype.evil = 1; JSON.stringify = null;');
 
       js.softReset();
 
-      expect(js.evaluate(globalNames).rawResult, fresh);
-      expect(js.evaluate('[].evil').rawResult, isNull);
-      expect(js.evaluate('JSON.stringify([1])').rawResult, '[1]');
+      expect(js.eval(globalNames), fresh);
+      expect(js.eval('[].evil'), isNull);
+      expect(js.eval('JSON.stringify([1])'), '[1]');
     });
 
     test('keeps instance id; channels and console work after reset', () {
-      final id = js.getEngineInstanceId();
+      final id = js.engineInstanceId;
       js.onMessage('tenantA', (_) {});
 
       js.softReset();
 
-      expect(js.getEngineInstanceId(), id);
-      expect(
-        JavascriptRuntime.channelFunctionsRegistered[id]?.containsKey(
-          'tenantA',
-        ),
-        isFalse,
-      );
+      expect(js.engineInstanceId, id);
+      expect(js.hasChannel('tenantA'), isFalse);
       dynamic received;
       js.onMessage('tenantB', (args) => received = args);
-      final r = js
-          .evaluate('console.log("x"); sendMessage("tenantB", "{\\"a\\":1}")');
-      expect(r.isError, isFalse, reason: r.stringResult);
+      js.eval('console.log("x"); sendMessage("tenantB", "{\\"a\\":1}")');
       expect(received, {'a': 1});
     });
 
     test('Dart functions from the old tenant are released', () {
-      final set = js.evaluate('(k, v) => { globalThis[k] = v; }').rawResult
-          as JSInvokable;
+      final set = js.eval('(k, v) => { globalThis[k] = v; }') as JsInvokable;
       set.invoke(['hostFn', (int a) => a + 1]);
-      set.free();
-      expect(js.evaluate('hostFn(1)').rawResult, 2);
+      set.dispose();
+      expect(js.eval('hostFn(1)'), 2);
 
       js.softReset();
 
-      expect(js.evaluate('typeof hostFn').rawResult, 'undefined');
+      expect(js.eval('typeof hostFn'), 'undefined');
     });
 
     test('repeated softReset keeps JS heap flat', () {
@@ -204,8 +191,7 @@ void main() {
       js.runGC();
       final first = js.getMemoryUsage()!.objCount;
       for (var i = 0; i < 200; i++) {
-        js.evaluate(
-            'var t$i = { data: new Array(100).fill($i) }; let l = t$i;');
+        js.eval('var t$i = { data: new Array(100).fill($i) }; let l = t$i;');
         js.softReset();
       }
       js.runGC();
@@ -213,11 +199,11 @@ void main() {
     });
   });
 
-  group('R4 timeout covers JS run during result conversion', () {
-    late QuickJsRuntime2 js;
+  group('R4 callTimeout covers JS run during result conversion', () {
+    late QuickJsRuntime js;
 
     setUp(() {
-      js = QuickJsRuntime2(timeout: 200);
+      js = QuickJsRuntime(callTimeout: const Duration(milliseconds: 200));
     });
 
     tearDown(() {
@@ -227,62 +213,83 @@ void main() {
     // Bounded busy loop so a regression fails instead of hanging.
     const busy = 'var t = Date.now(); while (Date.now() - t < 1500) {}';
 
-    void expectInterrupted(JsEvalResult r, Stopwatch sw) {
-      expect(r.isError, isTrue, reason: r.stringResult);
-      expect(r.stringResult, contains('interrupted'));
+    void expectInterrupted(void Function() fn, Stopwatch sw) {
+      expect(
+        fn,
+        throwsA(
+          isA<JsError>().having(
+            (e) => e.toString(),
+            'toString',
+            contains('interrupted'),
+          ),
+        ),
+      );
       expect(sw.elapsedMilliseconds, lessThan(1000));
     }
 
     test('object getter', () {
       final sw = Stopwatch()..start();
-      final r = js.evaluate('({ a: 1, get x() { $busy return 1; } })');
-      expectInterrupted(r, sw);
+      expectInterrupted(
+        () => js.eval('({ a: 1, get x() { $busy return 1; } })'),
+        sw,
+      );
     });
 
     test('nested array element getter', () {
       final sw = Stopwatch()..start();
-      final r = js.evaluate('''
-        ({ list: [1, Object.defineProperty({}, 'y', {
-          enumerable: true,
-          get() { $busy return 2; },
-        })] })
-      ''');
-      expectInterrupted(r, sw);
+      expectInterrupted(
+        () => js.eval('''
+          ({ list: [1, Object.defineProperty({}, 'y', {
+            enumerable: true,
+            get() { $busy return 2; },
+          })] })
+        '''),
+        sw,
+      );
     });
 
     test('Proxy ownKeys trap', () {
       final sw = Stopwatch()..start();
-      final r = js.evaluate(
-        'new Proxy({}, { ownKeys() { $busy return []; } })',
+      expectInterrupted(
+        () => js.eval('new Proxy({}, { ownKeys() { $busy return []; } })'),
+        sw,
       );
-      expectInterrupted(r, sw);
     });
 
-    test('JSInvokable.invoke result conversion throws', () {
-      final fn = js
-          .evaluate('() => ({ get x() { $busy return 1; } })')
-          .rawResult as JSInvokable;
-      addTearDown(fn.free);
+    test('JsInvokable.invoke result conversion throws', () {
+      final fn =
+          js.eval('() => ({ get x() { $busy return 1; } })') as JsInvokable;
+      addTearDown(fn.dispose);
       final sw = Stopwatch()..start();
-      expect(() => fn.invoke([]), throwsA(isA<JSError>()));
+      expect(() => fn.invoke([]), throwsA(isA<JsError>()));
       expect(sw.elapsedMilliseconds, lessThan(1000));
     });
 
     test('throwing getter is reported instead of becoming null', () {
-      final r = js.evaluate(
-        '({ a: { b: [{ get c() { throw new Error("getter boom"); } }] } })',
+      expect(
+        () => js.eval(
+          '({ a: { b: [{ get c() { throw new Error("getter boom"); } }] } })',
+        ),
+        throwsA(
+          isA<JsError>().having(
+            (e) => e.toString(),
+            'toString',
+            contains('getter boom'),
+          ),
+        ),
       );
-      expect(r.isError, isTrue);
-      expect(r.stringResult, contains('getter boom'));
     });
 
     test('engine stays usable and plain conversions are unaffected', () {
-      js.evaluate('({ get x() { $busy return 1; } })');
-      final r = js.evaluate(
+      try {
+        js.eval('({ get x() { $busy return 1; } })');
+      } on JsError {
+        // Expected timeout during getter conversion.
+      }
+      final r = js.eval(
         '({ a: [1, 2, { b: "c" }], get d() { return 4; } })',
       );
-      expect(r.isError, isFalse, reason: r.stringResult);
-      expect(r.rawResult, {
+      expect(r, {
         'a': [
           1,
           2,
@@ -294,10 +301,10 @@ void main() {
   });
 
   group('R5 strings with embedded NUL', () {
-    late QuickJsRuntime2 js;
+    late QuickJsRuntime js;
 
     setUp(() {
-      js = QuickJsRuntime2(timeout: 2000);
+      js = QuickJsRuntime(callTimeout: const Duration(seconds: 2));
     });
 
     tearDown(() {
@@ -305,47 +312,47 @@ void main() {
     });
 
     test('JS → Dart keeps every code unit', () {
-      final r = js.evaluate(
+      final r = js.eval(
         'var z = String.fromCharCode(0); "a" + z + "b" + z',
       );
-      expect(r.rawResult, 'a\u0000b\u0000');
-      expect((r.rawResult as String).length, 4);
+      expect(r, 'a\u0000b\u0000');
+      expect((r as String).length, 4);
     });
 
     test('Dart → JS keeps every code unit', () {
-      final len = js.evaluate('(s) => s.length').rawResult as JSInvokable;
-      addTearDown(len.free);
+      final len = js.eval('(s) => s.length') as JsInvokable;
+      addTearDown(len.dispose);
       expect(len.invoke(['a\u0000b']), 3);
       expect(len.invoke(['']), 0);
     });
 
     test('round trip of values, keys and unicode', () {
-      final id = js.evaluate('(x) => x').rawResult as JSInvokable;
-      addTearDown(id.free);
+      final id = js.eval('(x) => x') as JsInvokable;
+      addTearDown(id.dispose);
       const s = 'x\u0000y😀中\u0000';
       expect(id.invoke([s]), s);
       expect(
-          id.invoke([
-            {'k\u0000ey': s, 'plain': ''},
-          ]),
-          {'k\u0000ey': s, 'plain': ''});
+        id.invoke([
+          {'k\u0000ey': s, 'plain': ''},
+        ]),
+        {'k\u0000ey': s, 'plain': ''},
+      );
     });
   });
 
   group('R6 throwing host function releases JSRef arguments', () {
-    late QuickJsRuntime2 js;
+    late QuickJsRuntime js;
 
     setUp(() {
-      js = QuickJsRuntime2(timeout: 2000);
-      final set = js.evaluate('(k, v) => { globalThis[k] = v; }').rawResult
-          as JSInvokable;
+      js = QuickJsRuntime(callTimeout: const Duration(seconds: 2));
+      final set = js.eval('(k, v) => { globalThis[k] = v; }') as JsInvokable;
       set.invoke(['bad', (dynamic arg) => throw StateError('host boom')]);
       set.invoke([
         'badThis',
         (dynamic arg, {dynamic thisVal}) => throw StateError('host boom'),
       ]);
       set.invoke(['good', (dynamic arg) => 'ok']);
-      set.free();
+      set.dispose();
     });
 
     tearDown(() {
@@ -354,7 +361,7 @@ void main() {
 
     test('function / object arguments do not accumulate refs', () {
       final before = js.debugReferenceCount;
-      final r = js.evaluate('''
+      final r = js.eval('''
         var caught = 0;
         for (let i = 0; i < 1000; i++) {
           try { bad(function () { return i; }); } catch (e) { caught++; }
@@ -363,32 +370,32 @@ void main() {
         }
         caught
       ''');
-      expect(r.rawResult, 2000, reason: r.stringResult);
+      expect(r, 2000);
       expect(js.debugReferenceCount, before);
     });
 
     test('host error still reaches JS and good calls are unaffected', () {
-      final r = js.evaluate('''
+      final r = js.eval('''
         var msg;
         try { bad(function () {}); } catch (e) { msg = String(e.message); }
         [msg, good(function () {})]
       ''');
-      expect(r.rawResult, [contains('host boom'), 'ok']);
+      expect(r, [contains('host boom'), 'ok']);
       final before = js.debugReferenceCount;
-      js.evaluate('for (let i = 0; i < 100; i++) good(function () {});');
+      js.eval('for (let i = 0; i < 100; i++) good(function () {});');
       expect(js.debugReferenceCount, before);
     });
   });
 
   group('R7 DartObject class id is allocated once per process', () {
     test('fresh engine size does not grow with engines created before', () {
-      final js = QuickJsRuntime2(timeout: 2000);
+      final js = QuickJsRuntime(callTimeout: const Duration(seconds: 2));
       addTearDown(js.dispose);
 
       js.runGC();
       final first = js.getMemoryUsage()!.mallocSize;
       for (var i = 0; i < 3000; i++) {
-        js.reinitialize();
+        js.hardReset();
       }
       js.runGC();
       final last = js.getMemoryUsage()!.mallocSize;
@@ -396,19 +403,18 @@ void main() {
       // (~165KB after 3000 engines).
       expect(last - first, lessThan(16 * 1024));
 
-      final set = js.evaluate('(k, v) => { globalThis[k] = v; }').rawResult
-          as JSInvokable;
+      final set = js.eval('(k, v) => { globalThis[k] = v; }') as JsInvokable;
       set.invoke(['inc', (int a) => a + 1]);
-      set.free();
-      expect(js.evaluate('inc(41)').rawResult, 42);
+      set.dispose();
+      expect(js.eval('inc(41)'), 42);
     });
 
     test('separate engines and soft resets share the class id', () {
       final engines = List.generate(
         50,
-        (_) => QuickJsRuntime2(timeout: 2000),
+        (_) => QuickJsRuntime(callTimeout: const Duration(seconds: 2)),
       );
-      final js = QuickJsRuntime2(timeout: 2000);
+      final js = QuickJsRuntime(callTimeout: const Duration(seconds: 2));
       addTearDown(js.dispose);
       for (final e in engines) {
         e.dispose();
@@ -424,10 +430,7 @@ void main() {
       final last = js.getMemoryUsage()!;
       expect(last.memoryUsedSize - first.memoryUsedSize, lessThan(1024));
       expect(last.objCount, first.objCount);
-      expect(
-        js.evaluate('typeof sendMessage === "function"').rawResult,
-        isTrue,
-      );
+      expect(js.eval('typeof sendMessage === "function"'), isTrue);
     });
   });
 }

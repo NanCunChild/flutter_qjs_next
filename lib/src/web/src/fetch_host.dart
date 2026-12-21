@@ -57,12 +57,25 @@ class JsFetchOptions {
     this.maxResponseBytes = kDefaultJsMemoryLimit,
     this.maxRedirects = 20,
     this.connectionTimeout,
-  });
+  }) : _allowUrlAsync = null;
+
+  const JsFetchOptions._isolate({
+    Future<bool> Function(Uri url)? allowUrlAsync,
+    this.maxResponseBytes = kDefaultJsMemoryLimit,
+    this.maxRedirects = 20,
+    this.connectionTimeout,
+  }) : allowUrl = null,
+       handler = null,
+       _allowUrlAsync = allowUrlAsync;
 
   /// Called for the request URL and for every redirect hop. Returning false
   /// fails the fetch with a `TypeError`. `null` allows every `http:`/`https:`
   /// URL, which is rarely what untrusted scripts should get.
   final bool Function(Uri url)? allowUrl;
+
+  /// Package-internal async URL checker used when `JsIsolateRuntime` bridges
+  /// [allowUrl] back to the host isolate.
+  final Future<bool> Function(Uri url)? _allowUrlAsync;
 
   /// Network implementation. `null` uses a [HttpClient] owned by the runtime
   /// and closed when the engine is disposed or reset.
@@ -173,7 +186,7 @@ class _FetchHost {
   final JsFetchOptions _options;
   final _HttpClientFetchHandler? _ownedHandler;
   final Map<int, _FetchOperation> _operations = {};
-  Map<String, JSInvokable> _exports = const {};
+  Map<String, JsInvokable> _exports = const {};
   bool _disposed = false;
 
   static const _redirectStatuses = {301, 302, 303, 307, 308};
@@ -191,7 +204,7 @@ class _FetchHost {
     'abort': _abortRequest,
   };
 
-  void bind(Map<String, JSInvokable> exports) {
+  void bind(Map<String, JsInvokable> exports) {
     _exports = exports;
   }
 
@@ -238,8 +251,20 @@ class _FetchHost {
         if (scheme != 'http' && scheme != 'https') {
           throw _FetchFailure('unsupported scheme: $scheme');
         }
+        final allowAsync = _options._allowUrlAsync;
         final allow = _options.allowUrl;
-        if (allow != null && !allow(operation.url)) {
+        final bool allowed;
+        if (allowAsync != null) {
+          allowed = await allowAsync(operation.url);
+          if (_disposed || !_operations.containsKey(operation.id)) {
+            return;
+          }
+        } else if (allow != null) {
+          allowed = allow(operation.url);
+        } else {
+          allowed = true;
+        }
+        if (!allowed) {
           throw _FetchFailure(
             '${operation.url} is not allowed by the host policy',
           );

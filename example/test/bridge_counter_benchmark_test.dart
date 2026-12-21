@@ -1,16 +1,15 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:ffi/ffi.dart';
-import 'package:flutter_qjs_next/flutter_qjs.dart';
-import 'package:flutter_qjs_next/quickjs/ffi.dart';
+import 'package:flutter_qjs_next/diagnostics.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  late JavascriptRuntime runtime;
+  late JsRuntime runtime;
 
   setUp(() {
-    runtime = getJavascriptRuntime();
+    runtime = createJsRuntime();
   });
 
   tearDown(() {
@@ -20,36 +19,35 @@ void main() {
   test('bridge operation counter benchmark', () {
     final size = 1024 * 1024;
     final dartBytes = Uint8List(size);
-    final length = runtime.evaluate('(x) => x.length').rawResult as JSInvokable;
-    final factory = runtime.evaluate('() => new Uint8Array($size)').rawResult
-        as JSInvokable;
+    final length = runtime.eval('(x) => x.length') as JsInvokable;
+    final factory = runtime.eval('() => new Uint8Array($size)') as JsInvokable;
     final cases = <String, Map<String, int>>{};
 
     try {
-      jsBridgeStatsReset();
+      resetBridgeStats();
       expect(length.invoke([dartBytes]), size);
-      cases['dart_to_js_typed_array'] = readBridgeStats();
+      cases['dart_to_js_typed_array'] = readBridgeStatsReport().toMap();
 
-      jsBridgeStatsReset();
+      resetBridgeStats();
       expect(factory.invoke(const []), isA<Uint8List>());
-      cases['js_to_dart_typed_array'] = readBridgeStats();
+      cases['js_to_dart_typed_array'] = readBridgeStatsReport().toMap();
 
-      jsBridgeStatsReset();
-      final jsonResult = runtime.evaluateJson(
+      resetBridgeStats();
+      final jsonResult = runtime.evalJson(
         'Array.from({length: 10000}, (_, i) => i)',
       );
       expect(jsonResult, isA<List>());
-      cases['evaluate_json_large_array'] = readBridgeStats();
+      cases['evaluate_json_large_array'] = readBridgeStatsReport().toMap();
 
-      jsBridgeStatsReset();
+      resetBridgeStats();
       final source = jsAllocBuffer(size);
       final destination = jsAllocBuffer(size);
       try {
         jsMemcpy(destination, source, size);
-        cases['native_memcpy'] = readBridgeStats();
+        cases['native_memcpy'] = readBridgeStatsReport().toMap();
       } finally {
-        malloc.free(source);
-        malloc.free(destination);
+        jsFreeBuffer(source);
+        jsFreeBuffer(destination);
       }
 
       for (final entry in cases.entries) {
@@ -59,8 +57,8 @@ void main() {
       // ignore: avoid_print
       print('BRIDGE_COUNTER_BENCH_SUMMARY ${jsonEncode(cases)}');
     } finally {
-      length.free();
-      factory.free();
+      length.dispose();
+      factory.dispose();
     }
 
     expect(cases, hasLength(4));

@@ -1,6 +1,6 @@
 // crypto.subtle (SHA + HMAC) differential tests against Node.js 24, which also
 // covers the FIPS vectors for SHA-1/256/384/512 and RFC 4231-style HMAC cases.
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// (async JS body, JSON.stringify of the result in Node).
@@ -32,25 +32,31 @@ const _cases = <(String, String)>[
 ];
 
 void main() {
-  late QuickJsRuntime2 js;
+  late QuickJsRuntime js;
 
   setUp(() {
-    js = QuickJsRuntime2(timeout: 20000, webApis: const JsWebApis.standard());
+    js = QuickJsRuntime(
+      callTimeout: const Duration(seconds: 20),
+      webApis: const JsWebApis.standard(),
+    );
   });
   tearDown(() => js.dispose());
 
   Future<String> run(String body) async {
-    final started = js.evaluate(
-      '(async () => { $body })().then('
-      '(v) => { const s = JSON.stringify(v); return s === undefined ? "undefined" : s; },'
-      '(e) => "THROWS:" + e.constructor.name)',
-    );
-    if (started.isError) return 'EVAL-ERROR:${started.stringResult}';
-    final settled = await js.handlePromise(
-      started,
-      timeout: const Duration(seconds: 20),
-    );
-    return '${settled.rawResult}';
+    try {
+      final started = js.eval(
+        '(async () => { $body })().then('
+        '(v) => { const s = JSON.stringify(v); return s === undefined ? "undefined" : s; },'
+        '(e) => "THROWS:" + e.constructor.name)',
+      );
+      final settled = await js.awaitPromise(
+        started,
+        timeout: const Duration(seconds: 20),
+      );
+      return '$settled';
+    } on JsError catch (e) {
+      return 'EVAL-ERROR:$e';
+    }
   }
 
   test('digest, HMAC and key handling match Node', () async {
@@ -81,11 +87,11 @@ void main() {
   });
 
   test('navigator reports the configured user agent', () {
-    expect(js.evaluate('navigator.userAgent').rawResult, 'flutter_qjs_next');
-    final custom = QuickJsRuntime2(
+    expect(js.eval('navigator.userAgent'), 'flutter_qjs_next');
+    final custom = QuickJsRuntime(
       webApis: const JsWebApis.standard(userAgent: 'my-app/2.0'),
     );
     addTearDown(custom.dispose);
-    expect(custom.evaluate('navigator.userAgent').rawResult, 'my-app/2.0');
+    expect(custom.eval('navigator.userAgent'), 'my-app/2.0');
   });
 }

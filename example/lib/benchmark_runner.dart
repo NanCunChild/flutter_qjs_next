@@ -3,9 +3,9 @@ import 'dart:io' show Platform;
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:ffi/ffi.dart';
-import 'package:flutter_qjs_next/flutter_qjs.dart';
-import 'package:flutter_qjs_next/quickjs/ffi.dart' show jsAllocBuffer, jsMemcpy;
+import 'package:flutter_qjs_next/diagnostics.dart'
+    show jsAllocBuffer, jsFreeBuffer, jsMemcpy;
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 
 /// Micro-benchmarks for evaluate / marshalling / TypedArray paths.
 /// Run via [example/test/benchmark_test.dart] or the example app UI — not `dart run`.
@@ -183,7 +183,7 @@ BenchmarkSuite runFlutterQjsBenchmarkSuite({
 }) {
   void emit(String line) {
     log?.call(line);
-    FlutterQjsLogger.info(line);
+    JsLogger.info(line);
   }
 
   final resolved = _resolveSeeds(runs: runs, baseSeed: seed, seeds: seeds);
@@ -248,12 +248,12 @@ List<BenchmarkResult> runFlutterQjsBenchmarks({
 }) {
   void emit(String line) {
     log?.call(line);
-    FlutterQjsLogger.info(line);
+    JsLogger.info(line);
   }
 
   emit(_machineBanner(seed: seed, length: length, iterations: iterations));
 
-  final runtime = getJavascriptRuntime() as QuickJsRuntime2;
+  final runtime = QuickJsRuntime();
   final results = <BenchmarkResult>[];
   final rng = Random(seed);
 
@@ -293,27 +293,27 @@ List<BenchmarkResult> runFlutterQjsBenchmarks({
   }
 
   try {
-    // --- 1) Evaluate and automatic job-drain controls ---
-    bench('evaluate tiny (auto jobs on)', () {
-      runtime.evaluate('1+1');
+    // --- 1) Eval and automatic job-drain controls ---
+    bench('eval tiny (auto jobs on)', () {
+      runtime.eval('1+1');
     }, iters: iterations * 5);
     runtime.autoExecutePendingJobs = false;
-    bench('evaluate tiny (auto jobs off)', () {
-      runtime.evaluate('1+1');
+    bench('eval tiny (auto jobs off)', () {
+      runtime.eval('1+1');
     }, iters: iterations * 5);
     runtime.autoExecutePendingJobs = true;
 
-    final addFn = runtime.evaluate('(a,b)=>a+b').rawResult as JSInvokable;
+    final addFn = runtime.eval('(a,b)=>a+b') as JsInvokable;
     try {
       bench('invoke host (a,b)=>a+b', () {
         addFn.invoke([1, 2]);
       }, iters: iterations * 5);
     } finally {
-      addFn.free();
+      addFn.dispose();
     }
 
-    final idFn = runtime.evaluate('(x)=>x').rawResult as JSInvokable;
-    final lenFn = runtime.evaluate('(v)=>v.length').rawResult as JSInvokable;
+    final idFn = runtime.eval('(x)=>x') as JsInvokable;
+    final lenFn = runtime.eval('(v)=>v.length') as JsInvokable;
     try {
       // --- 2) String / small Map marshalling ---
       const s = 'hello-flutter-qjs-next-benchmark-string-payload-0123456789';
@@ -384,34 +384,34 @@ List<BenchmarkResult> runFlutterQjsBenchmarks({
         lenFn.invoke([f64]);
       }, bytes: f64.lengthInBytes);
     } finally {
-      idFn.free();
-      lenFn.free();
+      idFn.dispose();
+      lenFn.dispose();
     }
 
-    // --- 4) evaluateJson vs full evaluate (jsToDart) ---
+    // --- 4) evalJson vs direct eval (jsToDart without .toString() overhead) ---
     final arraySrc = 'Array.from({length: $length}, (_, i) => i)';
-    bench('evaluate large array (full jsToDart)', () {
-      runtime.evaluate(arraySrc);
+    bench('eval large array (direct jsToDart)', () {
+      runtime.eval(arraySrc);
     });
-    bench('evaluateJson large array', () {
-      runtime.evaluateJson(arraySrc);
+    bench('evalJson large array', () {
+      runtime.evalJson(arraySrc);
     });
 
-    // Object-shaped payload: JSON path should stay cheaper than deep walk.
+    // Object-shaped payload: JSON path vs direct jsToDart walk.
     final objectSrc =
         '({n:$length, items: Array.from({length: ${length ~/ 10}}, '
         '(_, i) => ({i, s: "x"+i}))})';
-    bench('evaluate large object (full jsToDart)', () {
-      runtime.evaluate(objectSrc);
+    bench('eval large object (direct jsToDart)', () {
+      runtime.eval(objectSrc);
     });
-    bench('evaluateJson large object', () {
-      runtime.evaluateJson(objectSrc);
+    bench('evalJson large object', () {
+      runtime.evalJson(objectSrc);
     });
 
     // --- 5) JS allocation + JS → Dart conversion ---
     for (final size in const [1024, 64 * 1024, 1024 * 1024, 16 * 1024 * 1024]) {
       final allocateAndReturn =
-          runtime.evaluate('(n) => new Uint8Array(n)').rawResult as JSInvokable;
+          runtime.eval('(n) => new Uint8Array(n)') as JsInvokable;
       benchFirst(
         'JS allocate Uint8Array→Dart first ($size B)',
         () => allocateAndReturn.invoke([size]),
@@ -425,26 +425,26 @@ List<BenchmarkResult> runFlutterQjsBenchmarks({
         bytes: size,
         iters: size >= 1024 * 1024 ? (iterations ~/ 4).clamp(2, 10) : null,
       );
-      allocateAndReturn.free();
+      allocateAndReturn.dispose();
 
       // The same JS TypedArray is returned repeatedly, so this excludes JS
       // allocation and measures the bridge conversion plus its Dart copy.
-      final fixed = runtime.evaluate('''
+      final fixed = runtime.eval('''
         (() => {
           const value = new Uint8Array($size);
           return () => value;
         })()
-      ''').rawResult as JSInvokable;
+      ''') as JsInvokable;
       bench(
         'fixed JS Uint8Array→Dart ($size B)',
         () => fixed.invoke(const []),
         bytes: size,
         iters: size >= 1024 * 1024 ? (iterations ~/ 2).clamp(4, 20) : null,
       );
-      fixed.free();
+      fixed.dispose();
     }
     bench('JS Float64Array→Dart ($length)', () {
-      runtime.evaluate('new Float64Array($length)');
+      runtime.eval('new Float64Array($length)');
     }, bytes: length * 8);
 
     final jsTypedArrays = <String, String>{
@@ -455,12 +455,12 @@ List<BenchmarkResult> runFlutterQjsBenchmarks({
       'Uint8 offset': 'new Uint8Array(new ArrayBuffer(32771), 3, 32768)',
     };
     for (final entry in jsTypedArrays.entries) {
-      final fixed = runtime.evaluate('''
+      final fixed = runtime.eval('''
           (() => {
             const value = ${entry.value};
             return () => value;
           })()
-        ''').rawResult as JSInvokable;
+        ''') as JsInvokable;
       try {
         final bytes = entry.key == 'Float64'
             ? 8192 * 8
@@ -475,7 +475,7 @@ List<BenchmarkResult> runFlutterQjsBenchmarks({
           bytes: bytes,
         );
       } finally {
-        fixed.free();
+        fixed.dispose();
       }
     }
 
@@ -484,8 +484,8 @@ List<BenchmarkResult> runFlutterQjsBenchmarks({
       final src = jsAllocBuffer(size);
       final dst = jsAllocBuffer(size);
       if (src.address == 0 || dst.address == 0) {
-        if (src.address != 0) malloc.free(src);
-        if (dst.address != 0) malloc.free(dst);
+        if (src.address != 0) jsFreeBuffer(src);
+        if (dst.address != 0) jsFreeBuffer(dst);
         throw StateError('Unable to allocate memcpy benchmark buffers');
       }
       src.asTypedList(size).fillRange(0, size, 0xA5);
@@ -499,8 +499,8 @@ List<BenchmarkResult> runFlutterQjsBenchmarks({
               : iterations * 20,
         );
       } finally {
-        malloc.free(src);
-        malloc.free(dst);
+        jsFreeBuffer(src);
+        jsFreeBuffer(dst);
       }
     }
   } finally {

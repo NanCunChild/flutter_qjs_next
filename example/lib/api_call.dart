@@ -1,6 +1,6 @@
 // import 'dart:async';
 
-// import 'package:flutter_qjs_next/flutter_qjs.dart';
+// import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 
 // // example to show how to an api call can be made and used a Future in dart
 // Future<dynamic> getUser() {
@@ -19,7 +19,7 @@
 //       sendMessage('onError', e.message);
 //     }
 //   """;
-//   final jsRuntime = getJavascriptRuntime();
+//   final jsRuntime = createJsRuntime();
 //   jsRuntime.onMessage('onRequestSuccess', completer.complete);
 //   jsRuntime.onMessage('onRequestFailure', (args) {
 //     completer.completeError(args);

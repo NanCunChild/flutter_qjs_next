@@ -1,41 +1,42 @@
-import 'package:flutter_qjs_next/javascript_runtime.dart';
-import './quickjs/quickjs_runtime2.dart';
-import './extensions/handle_promises.dart';
-import './web/web_apis.dart';
+/// Legacy compatibility entrypoint for `flutter_qjs_next` 1.6.x callers.
+///
+/// Migrate imports to `package:flutter_qjs_next/flutter_qjs_next.dart` (and
+/// `package:flutter_qjs_next/diagnostics.dart` if using diagnostics/low-level
+/// APIs). This entrypoint and its deprecated aliases will be removed in 2.0.0.
+@Deprecated(
+  'Import package:flutter_qjs_next/flutter_qjs_next.dart (and '
+  'package:flutter_qjs_next/diagnostics.dart if needed) instead. '
+  'This legacy entrypoint will be removed in 2.0.0.',
+)
+library;
 
-export './extensions/handle_promises.dart';
-export './quickjs/quickjs_runtime2.dart';
-export 'flutter_qjs_logger.dart';
-export 'javascript_runtime.dart';
-export 'js_engine_pool.dart';
-export 'js_eval_result.dart';
-export 'js_module_bundle.dart';
-export 'web/web_apis.dart'
-    show
-        JsFetchHandler,
-        JsFetchOptions,
-        JsFetchRequest,
-        JsFetchResponse,
-        JsWebApis,
-        JsWebModule;
+import 'src/quickjs/quickjs_runtime.dart' show QuickJsRuntime;
+import 'src/runtime_base.dart' show JsRuntime, kDefaultJsMemoryLimit;
+import 'src/web/web_apis.dart' show JsWebApis;
 
-/// Creates a [JavascriptRuntime] backed by QuickJS.
+export 'diagnostics.dart';
+export 'flutter_qjs_next.dart';
+export 'src/eval_result.dart' show JsEvalResult;
+export 'src/handle_promises.dart' show HandlePromises;
+export 'src/logger.dart'
+    show FlutterQjsLogHandler, FlutterQjsLogLevel, FlutterQjsLogger;
+export 'src/quickjs/ffi.dart'
+    show JSEvalFlag, JSRef, JSTypedArrayType, NativeHeapUsage;
+export 'src/quickjs/quickjs_runtime.dart'
+    show IsolateFunction, IsolateQjs, JSError, JSInvokable, QuickJsRuntime2;
+export 'src/runtime_base.dart'
+    show FlutterJsPlatformEmpty, JavascriptRuntime, normalizeJsMemoryLimit;
+export 'src/runtime_pool.dart'
+    show EngineResetMode, JsEnginePool, JsEnginePoolConfig;
+
+/// Legacy factory function kept for 1.6.x compatibility.
 ///
-/// **Limits** (also via [extraArgs] keys `stackSize`, `timeout`, `memoryLimit`):
-/// - [stackSize]: JS stack bytes (default [kDefaultJsStackSize])
-/// - [timeout]: interrupt after this many ms of wall-clock JS work
-///   (`null` / `0` = off). Prefer a positive value for untrusted scripts.
-/// - [memoryLimit]: heap limit bytes (default [kDefaultJsMemoryLimit];
-///   `0` = unlimited; null and negative values use the default).
-///
-/// Each runtime is a separate QuickJS engine (own heap, channels, port).
-/// Prefer [JsEnginePool] when many short-lived scripts run in parallel.
-///
-/// [webApis] selects the Web platform APIs installed into the context.
-///
-/// [forceJavascriptCoreOnAndroid] and [xhr] are kept for flutter_js-compatible
-/// call sites but are ignored (always QuickJS; no built-in XHR).
-JavascriptRuntime getJavascriptRuntime({
+/// Prefer [createJsRuntime] or [QuickJsRuntime] directly.
+@Deprecated(
+  'Use createJsRuntime() or QuickJsRuntime() instead. '
+  'Will be removed in 2.0.0.',
+)
+JsRuntime getJavascriptRuntime({
   bool forceJavascriptCoreOnAndroid = false,
   bool xhr = true,
   Map<String, dynamic>? extraArgs = const {},
@@ -48,12 +49,14 @@ JavascriptRuntime getJavascriptRuntime({
   final resolvedTimeout = (extraArgs?['timeout'] as int?) ?? timeout;
   final resolvedMemory = (extraArgs?['memoryLimit'] as int?) ?? memoryLimit;
 
-  final runtime = QuickJsRuntime2(
+  return QuickJsRuntime(
     stackSize: resolvedStack,
-    timeout: resolvedTimeout,
+    callTimeout: resolvedTimeout == null
+        ? null
+        : (resolvedTimeout <= 0
+              ? Duration.zero
+              : Duration(milliseconds: resolvedTimeout)),
     memoryLimit: resolvedMemory,
     webApis: webApis,
   );
-  runtime.enableHandlePromises();
-  return runtime;
 }

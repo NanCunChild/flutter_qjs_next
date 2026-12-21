@@ -5,10 +5,10 @@
  * @LastEditors: ekibun
  * @LastEditTime: 2020-10-03 22:21:31
  */
-part of 'quickjs_runtime2.dart';
+part of 'quickjs_runtime.dart';
 
 typedef _Decode = dynamic Function(Map obj);
-List<_Decode> _decoders = [JSError._decode, IsolateFunction._decode];
+List<_Decode> _decoders = [JsError._decode, _IsolateFunction._decode];
 
 abstract class _IsolateEncodable {
   Map _encode();
@@ -17,10 +17,12 @@ abstract class _IsolateEncodable {
 dynamic _encodeData(dynamic data, {Map<dynamic, dynamic>? cache}) {
   if (cache == null) cache = Map();
   if (cache.containsKey(data)) return cache[data];
-  if (data is Error || data is Exception) {
-    return _encodeData(JSError(data), cache: cache);
-  }
+  // Check _IsolateEncodable before Exception/Error: JsError implements
+  // Exception and would otherwise recurse infinitely.
   if (data is _IsolateEncodable) return data._encode();
+  if (data is Error || data is Exception) {
+    return _encodeData(JsError(data), cache: cache);
+  }
   if (data is List) {
     final ret = [];
     cache[data] = ret;
@@ -107,23 +109,35 @@ dynamic _decodeData(dynamic data, {Map<dynamic, dynamic>? cache}) {
 }
 
 dynamic _normalizeIsolateError(dynamic error, {JsInterruptReason? reason}) {
-  if (error is JSError) {
+  if (error is JsError) {
+    var nextReason = error.interruptReason;
     if (reason != null && reason != JsInterruptReason.none) {
-      error.interruptReason ??= reason;
+      nextReason ??= reason;
     }
     final message = error.message;
-    if (error.interruptReason == null) {
+    if (nextReason == null) {
       if (message.contains('InternalError: out of memory')) {
-        error.interruptReason = JsInterruptReason.memoryLimit;
+        nextReason = JsInterruptReason.memoryLimit;
       } else if (message.contains('InternalError: stack overflow')) {
-        error.interruptReason = JsInterruptReason.stack;
+        nextReason = JsInterruptReason.stack;
       }
     }
-    if (error.code == null &&
+    var nextCode = error.code;
+    var nextCategory = error.category;
+    if (nextCode == null &&
         (message.contains('could not load module') ||
             message.contains('Module Not found'))) {
-      error.code = 'module_not_found';
-      error.category ??= 'ModuleError';
+      nextCode = JsErrorCode.moduleNotFound;
+      nextCategory ??= 'ModuleError';
+    }
+    if (nextReason != error.interruptReason ||
+        nextCode != error.code ||
+        nextCategory != error.category) {
+      return error.copyWith(
+        code: nextCode,
+        category: nextCategory,
+        interruptReason: nextReason,
+      );
     }
   }
   return error;
@@ -135,25 +149,68 @@ void _runJsIsolate(Map spawnMessage) async {
   final interruptAddress = spawnMessage[#interruptHandle] as int? ?? 0;
   final interruptHandle = interruptAddress == 0
       ? null
-      : JsInterruptHandle.fromAddress(interruptAddress);
+      : jsInterruptHandleFromAddress(interruptAddress);
   final wallDeadlineMs = spawnMessage[#wallDeadlineMs] as int?;
   final executionBudgetMs = spawnMessage[#executionBudgetMs] as int?;
   // Sources the worker can resolve on its own. Anything found here costs no
-  // isolate round trip, which is the whole point of [IsolateQjs.moduleSources]
-  // and [IsolateQjs.bundle].
+  // isolate round trip, which is the whole point of
+  // [JsIsolateRuntime.moduleSources] and [JsIsolateRuntime.bundle].
   final Map<String, String> localSources = Map<String, String>.from(
     (spawnMessage[#moduleSources] as Map?)?.cast<String, String>() ?? const {},
   );
   final bundleBytes = spawnMessage[#bundle] as Uint8List?;
   final hasRemoteHandler = spawnMessage[#hasModuleHandler] == true;
-  final QuickJsRuntime2 qjs;
+  JsWebApis workerWebApis = const JsWebApis();
+  final rawWebModuleNames = (spawnMessage[#webApiModules] as List?)
+      ?.cast<String>();
+  if (rawWebModuleNames != null) {
+    final modules = <JsWebModule>{
+      for (final name in rawWebModuleNames)
+        if (lookupWebModuleByName(name) case final mod?
+            when mod.name != JsWebModule.fetch.name)
+          mod,
+    };
+    JsFetchOptions? fetchOptions;
+    if (spawnMessage[#webApiFetch] == true) {
+      final rawAllow = spawnMessage[#webApiFetchAllowUrl];
+      final allowFn = rawAllow == null
+          ? null
+          : _decodeData(rawAllow) as JsInvokable;
+      final timeoutUs = spawnMessage[#webApiFetchConnectionTimeoutUs] as int?;
+      fetchOptions = createIsolateFetchOptions(
+        allowUrlAsync: allowFn == null
+            ? null
+            : (Uri uri) async {
+                final res =
+                    await (allowFn.invoke([uri.toString()]) as Future<dynamic>);
+                return res == true;
+              },
+        maxResponseBytes:
+            (spawnMessage[#webApiFetchMaxResponseBytes] as int?) ??
+            kDefaultJsMemoryLimit,
+        maxRedirects: (spawnMessage[#webApiFetchMaxRedirects] as int?) ?? 20,
+        connectionTimeout: timeoutUs == null
+            ? null
+            : Duration(microseconds: timeoutUs),
+      );
+    }
+    final userAgent =
+        (spawnMessage[#webApiUserAgent] as String?) ?? 'flutter_qjs_next';
+    workerWebApis = JsWebApis(
+      modules: modules,
+      fetch: fetchOptions,
+      userAgent: userAgent,
+    );
+  }
+  final QuickJsRuntime qjs;
   final JsModuleBundle? bundle;
   try {
-    qjs = QuickJsRuntime2(
+    qjs = QuickJsRuntime(
       stackSize: spawnMessage[#stackSize],
-      timeout: spawnMessage[#timeout],
+      callTimeout: durationFromTimeoutMs(spawnMessage[#timeout] as int?),
       memoryLimit: spawnMessage[#memoryLimit],
       interruptHandle: interruptHandle,
+      webApis: workerWebApis,
       hostPromiseRejectionHandler: (reason) {
         sendPort.send({
           #type: #hostPromiseRejection,
@@ -164,10 +221,10 @@ void _runJsIsolate(Map spawnMessage) async {
         final local = localSources[name];
         if (local != null) return local;
         if (!hasRemoteHandler) {
-          throw JSError(
+          throw JsError(
             'Module Not found: $name',
             null,
-            'module_not_found',
+            JsErrorCode.moduleNotFound,
             'ModuleError',
           );
         }
@@ -177,7 +234,7 @@ void _runJsIsolate(Map spawnMessage) async {
         // never use-after-free or leak memory.
         final slot = jsNewModuleSlot();
         if (slot.address == 0) {
-          throw JSError('Out of memory allocating module slot');
+          throw JsError('Out of memory allocating module slot');
         }
         sendPort.send({#type: #module, #name: name, #slot: slot.address});
         final (status, source) = jsModuleSlotWaitString(slot, interruptHandle);
@@ -186,18 +243,18 @@ void _runJsIsolate(Map spawnMessage) async {
             (interruptHandle != null &&
                 interruptHandle.reason != JsInterruptReason.none)) {
           final reason = interruptHandle?.reason ?? JsInterruptReason.cancelled;
-          throw JSError(
+          throw JsError(
             'Module load interrupted: $name',
             null,
-            'cancelled',
+            JsErrorCode.cancelled,
             'CancellationError',
             reason,
           );
         }
-        throw JSError(
+        throw JsError(
           'Module Not found: $name',
           null,
-          'module_not_found',
+          JsErrorCode.moduleNotFound,
           'ModuleError',
         );
       },
@@ -233,31 +290,31 @@ void _runJsIsolate(Map spawnMessage) async {
   }
 
   var closed = false;
-  JSError? cancelError;
+  JsError? cancelError;
   final cancelCompleter = Completer<void>();
   Future<void> commandQueue = Future.value();
 
-  JSError currentCancelError() {
+  JsError currentCancelError() {
     if (cancelError != null) return cancelError!;
     final reason = interruptHandle?.reason ?? JsInterruptReason.cancelled;
-    return JSError(
+    return JsError(
       reason == JsInterruptReason.wallDeadline
           ? 'wall deadline exceeded'
           : (reason == JsInterruptReason.executionBudget
                 ? 'execution budget exceeded'
                 : 'cancelled'),
       null,
-      'cancelled',
+      JsErrorCode.cancelled,
       'CancellationError',
       reason,
     );
   }
 
   void triggerCancel(String message, JsInterruptReason reason) {
-    cancelError ??= JSError(
+    cancelError ??= JsError(
       message,
       null,
-      'cancelled',
+      JsErrorCode.cancelled,
       'CancellationError',
       reason,
     );
@@ -299,11 +356,11 @@ void _runJsIsolate(Map spawnMessage) async {
       final encodedFns = msg[#functions];
       if (encodedFns != null) {
         final fns = _decodeData(encodedFns) as Map;
-        final setter = qjs.evaluate('(k,v)=>{globalThis[k]=v;}').rawResult;
+        final setter = qjs.eval('(k,v)=>{globalThis[k]=v;}');
         try {
-          fns.forEach((k, v) => (setter as JSInvokable).invoke([k, v]));
+          fns.forEach((k, v) => (setter as JsInvokable).invoke([k, v]));
         } finally {
-          if (setter is JSRef) setter.free();
+          if (setter is JsRef) setter.free();
         }
       }
       switch (type) {
@@ -313,17 +370,12 @@ void _runJsIsolate(Map spawnMessage) async {
           if (perRunSources is Map) {
             localSources.addAll(perRunSources.cast<String, String>());
           }
-          // QuickJsRuntime2.evaluate wraps the result in a JsEvalResult and
-          // reports errors via isError instead of throwing. Unwrap here so the
-          // error travels back through the #error channel and Promises resolve
-          // to their settled value.
-          final r = qjs.evaluate(
-            msg[#command],
-            name: msg[#name],
-            evalFlags: msg[#flag],
+          final raw = qjs._evalRaw(
+            msg[#command] as String,
+            sourceUrl: msg[#name] as String?,
+            rawEvalFlags: (msg[#flag] as int?) ?? kJsEvalFlagGlobal,
           );
-          if (r.isError) throw _normalizeIsolateError(r.rawResult);
-          data = await awaitResult(r.rawResult);
+          data = await awaitResult(raw);
           break;
         case #evaluateBundleEntry:
           armInterrupts();
@@ -331,15 +383,16 @@ void _runJsIsolate(Map spawnMessage) async {
           if (perRunSources is Map) {
             localSources.addAll(perRunSources.cast<String, String>());
           }
-          if (bundle == null) throw JSError('IsolateQjs has no module bundle');
-          final r = qjs.evaluateBytecode(bundle.modules[bundle.entry]!);
-          if (r.isError) throw _normalizeIsolateError(r.rawResult);
-          data = await awaitResult(r.rawResult);
+          if (bundle == null) {
+            throw JsError('JsIsolateRuntime has no module bundle');
+          }
+          final raw = qjs.evalBytecode(bundle.modules[bundle.entry]!);
+          data = await awaitResult(raw);
           break;
         case #close:
           closed = true;
           data = false;
-          qjs.port.close();
+          qjs._port.close();
           qjs.close();
           port.close();
           data = true;
@@ -391,7 +444,7 @@ void _runJsIsolate(Map spawnMessage) async {
           await processMessage(msg);
         })
         .catchError((e) {
-          FlutterQjsLogger.error('IsolateQjs worker command failed', e);
+          JsLogger.error('JsIsolateRuntime worker command failed', e);
         });
   });
   await qjs.dispatch();
@@ -399,7 +452,11 @@ void _runJsIsolate(Map spawnMessage) async {
 
 typedef _JsAsyncModuleHandler = Future<String> Function(String name);
 
-class IsolateQjs {
+@Deprecated('Use JsIsolateRuntime instead. Will be removed in 2.0.0.')
+typedef IsolateQjs = JsIsolateRuntime;
+
+/// QuickJS runtime executing on a dedicated background Dart [Isolate].
+class JsIsolateRuntime {
   Future<SendPort>? _sendPort;
   Completer<SendPort>? _sendPortCompleter;
   SendPort? _resolvedSendPort;
@@ -430,11 +487,17 @@ class IsolateQjs {
   /// Max stack size for quickjs.
   final int? stackSize;
 
-  /// Interrupt after this many milliseconds of wall-clock JS work in an
-  /// outermost engine call (`null`/`0` = off). This is a per-call timeout; it
-  /// is not cumulative across async chunks. Prefer [executionBudget] for a
-  /// budget across awaits and [wallDeadline] for a whole run deadline.
-  final int? timeout;
+  final int? _timeoutMs;
+
+  /// Per-call wall-clock timeout in an outermost engine call (`null` or
+  /// non-positive = off). Sub-millisecond positive values round up to 1 ms.
+  /// This is not cumulative across async chunks; prefer [executionBudget] for
+  /// a budget across awaits and [wallDeadline] for a whole run deadline.
+  final Duration? callTimeout;
+
+  /// Legacy millisecond per-call timeout getter. Prefer [callTimeout].
+  @Deprecated('Use callTimeout instead. Will be removed in 2.0.0.')
+  int? get timeout => _timeoutMs;
 
   /// Max memory for quickjs.
   final int? memoryLimit;
@@ -473,28 +536,61 @@ class IsolateQjs {
   /// Handler for unhandled JS Promise rejections.
   final _JsHostPromiseRejectionHandler? hostPromiseRejectionHandler;
 
+  /// Web platform APIs installed into the worker runtime.
+  ///
+  /// Only module names and scalar network options cross `Isolate.spawn`;
+  /// module JS sources are resolved locally inside the worker. When
+  /// [JsFetchOptions.allowUrl] is set, each request and redirect hop invokes
+  /// the closure on this (spawning) isolate through the active host session.
+  final JsWebApis webApis;
+
   /// Host functions to expose on `globalThis`, wrapped as cross-isolate
-  /// [IsolateFunction]s. Bound onto the worker's globalThis on the first
-  /// [evaluate] (inject-once); invoking from JS routes back to this isolate,
-  /// and a returned Future becomes a JS Promise.
-  final Map<String, IsolateFunction> _hostFunctions = {};
+  /// functions. Bound onto the worker's globalThis on the first evaluation
+  /// (inject-once); invoking from JS routes back to this isolate, and a
+  /// returned Future becomes a JS Promise.
+  final Map<String, _IsolateFunction> _hostFunctions = {};
+  _IsolateFunction? _fetchAllowUrlFn;
   bool _hostFunctionsBound = false;
 
   /// QuickJS engine running on a background Dart [Isolate].
   ///
-  /// Register host callbacks with [setHostFunctions] before calling [evaluate];
-  /// those callbacks execute on the spawning isolate.
-  IsolateQjs({
+  /// Register host callbacks via [hostFunctions] or [setHostFunctions] before
+  /// calling [eval]; those callbacks execute on the spawning isolate.
+  JsIsolateRuntime({
     this.moduleHandler,
     this.bundle,
     this.moduleSources,
     this.stackSize,
-    this.timeout,
+    Duration? callTimeout,
+    @Deprecated('Use callTimeout instead. Will be removed in 2.0.0.')
+    int? timeout,
     this.memoryLimit,
     this.wallDeadline,
     this.executionBudget,
     this.hostPromiseRejectionHandler,
-  });
+    this.webApis = const JsWebApis(),
+    Map<String, Function>? hostFunctions,
+  }) : _timeoutMs = resolveCallTimeoutMs(callTimeout, timeout),
+       callTimeout = callTimeout ?? durationFromTimeoutMs(timeout) {
+    final fetchOptions = webApis.fetch;
+    if (fetchOptions?.handler != null) {
+      throw ArgumentError(
+        'JsIsolateRuntime does not support a custom JsFetchOptions.handler '
+        'closure across isolates; use allowUrl policy with the built-in '
+        'worker HttpClient.',
+      );
+    }
+    if (webApis.modules.contains(JsWebModule.fetch) && fetchOptions == null) {
+      throw ArgumentError.value(
+        webApis,
+        'webApis',
+        'JsWebModule.fetch needs JsFetchOptions; pass JsWebApis(fetch: ...)',
+      );
+    }
+    if (hostFunctions != null && hostFunctions.isNotEmpty) {
+      setHostFunctions(hostFunctions);
+    }
+  }
 
   /// Register host functions callable from JS as `globalThis[name](...)`.
   ///
@@ -502,10 +598,10 @@ class IsolateQjs {
   /// closure runs on **this** (spawning) isolate, not the worker — args are
   /// marshalled in, the return value (or resolved Future) marshalled back; the
   /// worker/JS never sees Dart closure internals. **Inject-once**: must be
-  /// called before the first [evaluate]; runtime mutation is rejected.
+  /// called before the first evaluation; runtime mutation is rejected.
   void setHostFunctions(Map<String, Function> functions) {
-    if (_terminated) throw StateError('IsolateQjs was terminated');
-    if (_closing) throw StateError('IsolateQjs is closing');
+    if (_terminated) throw StateError('JsIsolateRuntime was terminated');
+    if (_closing) throw StateError('JsIsolateRuntime is closing');
     if (_hostFunctionsBound) {
       throw StateError(
         'host functions must be registered before evaluate (inject-once)',
@@ -513,14 +609,18 @@ class IsolateQjs {
     }
     functions.forEach((k, v) {
       // Dispose any prior registration for this key so repeated/accumulating
-      // pre-evaluate calls don't leak IsolateFunction handlers.
+      // pre-evaluate calls don't leak host function handlers.
       _hostFunctions[k]?._destroy();
-      _hostFunctions[k] = IsolateFunction._withSession(v, _hostSession);
+      _hostFunctions[k] = _IsolateFunction._withSession(v, _hostSession);
     });
   }
 
   void _cleanupHostState() {
     _hostSession.close();
+    try {
+      _fetchAllowUrlFn?._destroy();
+    } catch (_) {}
+    _fetchAllowUrlFn = null;
     for (final handler in _hostFunctions.values) {
       try {
         handler._destroy();
@@ -543,7 +643,7 @@ class IsolateQjs {
     } catch (_) {}
   }
 
-  JSError _currentInterruptError() {
+  JsError _currentInterruptError() {
     final reason = _deadlineExpired
         ? JsInterruptReason.wallDeadline
         : (_lastInterruptReason != JsInterruptReason.none
@@ -556,7 +656,13 @@ class IsolateQjs {
             : (reason == JsInterruptReason.executionBudget
                   ? 'execution budget exceeded'
                   : 'cancelled'));
-    return JSError(message, null, 'cancelled', 'CancellationError', reason);
+    return JsError(
+      message,
+      null,
+      JsErrorCode.cancelled,
+      'CancellationError',
+      reason,
+    );
   }
 
   void _armDeadline() {
@@ -584,7 +690,7 @@ class IsolateQjs {
     });
   }
 
-  void _failPending(JSError error) {
+  void _failPending(JsError error) {
     final completer = _sendPortCompleter;
     if (completer != null && !completer.isCompleted) {
       completer.completeError(error);
@@ -597,21 +703,23 @@ class IsolateQjs {
   }
 
   dynamic _decorateError(dynamic error) {
-    if (error is JSError) {
+    if (error is JsError) {
       final handle = _interruptHandle;
       final reason = _deadlineExpired
           ? JsInterruptReason.wallDeadline
           : (handle == null || handle.isDisposed
                 ? JsInterruptReason.none
                 : handle.reason);
-      if (error.interruptReason == null && reason != JsInterruptReason.none) {
-        error.interruptReason = reason;
+      var decorated = error;
+      if (decorated.interruptReason == null &&
+          reason != JsInterruptReason.none) {
+        decorated = decorated.copyWith(interruptReason: reason);
       }
-      if (error.interruptReason != null &&
-          error.interruptReason != JsInterruptReason.none) {
-        _lastInterruptReason = error.interruptReason!;
+      if (decorated.interruptReason != null &&
+          decorated.interruptReason != JsInterruptReason.none) {
+        _lastInterruptReason = decorated.interruptReason!;
       }
-      return _normalizeIsolateError(error);
+      return _normalizeIsolateError(decorated);
     }
     return error;
   }
@@ -715,10 +823,10 @@ class IsolateQjs {
       return;
     }
     if (!_closing && !_terminated && _sendPort != null) {
-      final error = JSError(
-        'IsolateQjs worker exited unexpectedly',
+      final error = JsError(
+        'JsIsolateRuntime worker exited unexpectedly',
         null,
-        'isolate_exited',
+        JsErrorCode.isolateExited,
         'IsolateError',
       );
       _failPending(error);
@@ -727,8 +835,8 @@ class IsolateQjs {
   }
 
   void _ensureEngine() {
-    if (_terminated) throw StateError('IsolateQjs was terminated');
-    if (_closing) throw StateError('IsolateQjs is closing');
+    if (_terminated) throw StateError('JsIsolateRuntime was terminated');
+    if (_closing) throw StateError('JsIsolateRuntime is closing');
     if (_sendPort != null) return;
     final port = ReceivePort();
     final errorPort = ReceivePort();
@@ -751,24 +859,48 @@ class IsolateQjs {
     completer.future.then<void>((_) {}, onError: (_) {});
     _sendPortCompleter = completer;
     _sendPort = completer.future;
+    final resolvedWebModules = webApis.resolvedModules
+        .map((m) => m.name)
+        .toList(growable: false);
+    final fetchOptions = webApis.fetch;
+    Map<dynamic, dynamic>? encodedAllowUrl;
+    if (fetchOptions?.allowUrl != null) {
+      final hostAllow = fetchOptions!.allowUrl!;
+      _fetchAllowUrlFn?._destroy();
+      _fetchAllowUrlFn = _IsolateFunction._withSession(
+        (String url) => hostAllow(Uri.parse(url)),
+        _hostSession,
+      );
+      encodedAllowUrl = _fetchAllowUrlFn!._encode();
+    }
     final isolateFuture = Isolate.spawn(
       _runJsIsolate,
       {
         #port: port.sendPort,
         #stackSize: stackSize,
-        #timeout: timeout,
+        #timeout: _timeoutMs,
         #memoryLimit: memoryLimit,
         #bundle: bundle?.toBytes(),
         #moduleSources: moduleSources,
         #hasModuleHandler: moduleHandler != null,
-        #interruptHandle: handle.address,
+        #interruptHandle: jsInterruptHandleAddress(handle),
         #wallDeadlineMs: wallDeadline?.inMilliseconds,
         #executionBudgetMs: executionBudget?.inMilliseconds,
+        #webApiModules: resolvedWebModules,
+        #webApiUserAgent: webApis.userAgent,
+        if (fetchOptions != null) ...{
+          #webApiFetch: true,
+          #webApiFetchMaxResponseBytes: fetchOptions.maxResponseBytes,
+          #webApiFetchMaxRedirects: fetchOptions.maxRedirects,
+          #webApiFetchConnectionTimeoutUs:
+              fetchOptions.connectionTimeout?.inMicroseconds,
+          if (encodedAllowUrl != null) #webApiFetchAllowUrl: encodedAllowUrl,
+        },
       },
       errorsAreFatal: true,
       onError: errorPort.sendPort,
       onExit: exitPort.sendPort,
-      debugName: 'IsolateQjs',
+      debugName: 'JsIsolateRuntime',
     );
     _isolateFuture = isolateFuture;
     isolateFuture.then(
@@ -777,10 +909,10 @@ class IsolateQjs {
       },
       onError: (Object error, StackTrace stack) {
         if (generation != _engineGeneration) return;
-        final err = JSError(
-          'IsolateQjs spawn failed: $error',
+        final err = JsError(
+          'JsIsolateRuntime spawn failed: $error',
           stack.toString(),
-          'isolate_spawn_failed',
+          JsErrorCode.isolateSpawnFailed,
           'IsolateError',
         );
         _failPending(err);
@@ -798,10 +930,10 @@ class IsolateQjs {
         if (msg.length > 1 && msg[1] != null) stack = msg[1].toString();
       }
       _failPending(
-        JSError(
-          'IsolateQjs worker error: $detail',
+        JsError(
+          'JsIsolateRuntime worker error: $detail',
           stack,
-          'isolate_error',
+          JsErrorCode.isolateError,
           'IsolateError',
         ),
       );
@@ -846,9 +978,14 @@ class IsolateQjs {
         case #initError:
           if (generation != _engineGeneration) return;
           final rawErr = _decodeData(msg[#error]);
-          final err = rawErr is JSError
+          final err = rawErr is JsError
               ? rawErr
-              : JSError(rawErr, null, 'isolate_init_failed', 'IsolateError');
+              : JsError(
+                  rawErr,
+                  null,
+                  JsErrorCode.isolateInitFailed,
+                  'IsolateError',
+                );
           _failPending(err);
           break;
         case #hostPromiseRejection:
@@ -857,10 +994,10 @@ class IsolateQjs {
             if (hostPromiseRejectionHandler != null) {
               hostPromiseRejectionHandler!(err);
             } else {
-              FlutterQjsLogger.warning('Unhandled promise rejection', err);
+              JsLogger.warning('Unhandled promise rejection', err);
             }
           } catch (e) {
-            FlutterQjsLogger.error('Host promise rejection handler error', e);
+            JsLogger.error('Host promise rejection handler error', e);
           }
           break;
         case #module:
@@ -937,19 +1074,23 @@ class IsolateQjs {
   /// queueing a message on the worker, so it stays responsive even while JS is
   /// inside a tight synchronous loop or awaiting a Promise. Returns `null`
   /// when no worker has been started or after the handle has been freed.
-  JsResourceUsage? readResourceUsage() {
+  JsResourceUsage? getResourceUsage() {
     final handle = _interruptHandle;
     if (handle == null || handle.isDisposed) return null;
-    return handle.readResourceUsage();
+    return handle.getResourceUsage();
   }
+
+  /// Legacy alias for [getResourceUsage].
+  @Deprecated('Use getResourceUsage() instead. Will be removed in 2.0.0.')
+  JsResourceUsage? readResourceUsage() => getResourceUsage();
 
   /// Query the worker's detailed QuickJS heap usage (`JS_ComputeMemoryUsage`).
   ///
-  /// Handled out-of-band by the worker so it does not wait behind an `evaluate`
+  /// Handled out-of-band by the worker so it does not wait behind an [eval]
   /// suspended on an `await`. Note that if the worker thread is blocked inside
-  /// a tight synchronous JS loop, prefer the non-blocking [readResourceUsage].
+  /// a tight synchronous JS loop, prefer the non-blocking [getResourceUsage].
   /// Returns `null` when no engine is running (or after disposal/termination).
-  Future<JsMemoryUsage?> memoryUsage() async {
+  Future<JsMemoryUsage?> getMemoryUsage() async {
     final sendPortFuture = _sendPort;
     if (sendPortFuture == null || _terminated) return null;
     try {
@@ -962,6 +1103,10 @@ class IsolateQjs {
       return null;
     }
   }
+
+  /// Legacy alias for [getMemoryUsage].
+  @Deprecated('Use getMemoryUsage() instead. Will be removed in 2.0.0.')
+  Future<JsMemoryUsage?> memoryUsage() => getMemoryUsage();
 
   /// Free Runtime and close isolate thread that can be recreated when evaluated again.
   Future<dynamic>? close() {
@@ -1018,6 +1163,13 @@ class IsolateQjs {
     return future;
   }
 
+  /// Terminal disposal of this isolate runtime (equivalent to [terminate]).
+  ///
+  /// Unlike [close], a disposed runtime cannot be reopened by subsequent
+  /// [eval] calls.
+  Future<void> dispose({Duration grace = const Duration(seconds: 1)}) =>
+      terminate(grace: grace);
+
   Future<void> _terminateInternal(Duration grace) async {
     _terminating = true;
     _closing = true;
@@ -1025,7 +1177,7 @@ class IsolateQjs {
     if (_lastInterruptReason == JsInterruptReason.none) {
       _lastInterruptReason = JsInterruptReason.cancelled;
     }
-    _cancelReason ??= 'IsolateQjs terminated';
+    _cancelReason ??= 'JsIsolateRuntime terminated';
     _interruptHandle?.cancel();
     _hostSession.close(
       reason: JsInterruptReason.cancelled,
@@ -1033,10 +1185,10 @@ class IsolateQjs {
     );
     _sendWorkerCancel(_cancelReason!, JsInterruptReason.cancelled);
     _failPending(
-      JSError(
+      JsError(
         _cancelReason!,
         null,
-        'cancelled',
+        JsErrorCode.cancelled,
         'CancellationError',
         JsInterruptReason.cancelled,
       ),
@@ -1083,9 +1235,9 @@ class IsolateQjs {
 
   Future<SendPort> _acquireReadySendPort() async {
     if (_terminated || _terminating) {
-      throw StateError('IsolateQjs was terminated');
+      throw StateError('JsIsolateRuntime was terminated');
     }
-    if (_closing) throw StateError('IsolateQjs is closing');
+    if (_closing) throw StateError('JsIsolateRuntime is closing');
     if (_interrupted || _deadlineExpired) throw _currentInterruptError();
     final handle = _interruptHandle;
     if (handle != null &&
@@ -1100,35 +1252,30 @@ class IsolateQjs {
     // Re-check terminal/cancel states after startup, while still allowing an
     // evaluate started *before* a graceful close() to proceed before #close.
     if (_terminated || _terminating) {
-      throw StateError('IsolateQjs was terminated');
+      throw StateError('JsIsolateRuntime was terminated');
     }
     if (_interrupted || _deadlineExpired) throw _currentInterruptError();
     return sendPort;
   }
 
-  /// Evaluate js script.
-  ///
-  /// Optional [moduleSources] adds or updates module names for this worker
-  /// before evaluation (they remain available to later imports in the same
-  /// worker lifecycle), avoiding a [moduleHandler] round trip.
-  Future<dynamic> evaluate(
+  Future<dynamic> _evalInternal(
     String command, {
-    String? name,
-    int? evalFlags,
+    String? sourceUrl,
+    int? rawEvalFlags,
     Map<String, String>? moduleSources,
   }) async {
     final sendPort = await _acquireReadySendPort();
     final msg = <dynamic, dynamic>{
       #type: #evaluate,
       #command: command,
-      #name: name,
-      #flag: evalFlags,
+      #name: sourceUrl,
+      #flag: rawEvalFlags,
     };
     if (moduleSources != null && moduleSources.isNotEmpty) {
       msg[#moduleSources] = Map<String, String>.from(moduleSources);
     }
-    // Inject host functions once, on the first evaluate that follows
-    // setHostFunctions. Encoded as IsolateFunction refs (id + handle port).
+    // Inject host functions once, on the first evaluation that follows
+    // setHostFunctions. Encoded as cross-isolate function refs.
     if (_hostFunctions.isNotEmpty && !_hostFunctionsBound) {
       msg[#functions] = _encodeData(_hostFunctions);
       _hostFunctionsBound = true;
@@ -1136,16 +1283,46 @@ class IsolateQjs {
     return _sendRequest(sendPort, msg);
   }
 
-  /// Evaluate the entry module of [bundle] in the worker.
+  /// Evaluates [code] in the worker isolate and resolves with the converted
+  /// Dart value (automatically awaiting a returned JS Promise).
+  ///
+  /// Rejects with [JsError] on JavaScript syntax/runtime errors or
+  /// interruptions. Optional [moduleSources] adds or updates module names for
+  /// this worker before evaluation without a [moduleHandler] round trip.
+  Future<dynamic> eval(
+    String code, {
+    String? sourceUrl,
+    JsEvalMode evalMode = JsEvalMode.global,
+    Map<String, String>? moduleSources,
+  }) => _evalInternal(
+    code,
+    sourceUrl: sourceUrl,
+    rawEvalFlags: jsEvalModeToNativeFlag(evalMode),
+    moduleSources: moduleSources,
+  );
+
+  /// Legacy evaluation entrypoint. Prefer [eval].
+  @Deprecated('Use eval() instead. Will be removed in 2.0.0.')
+  Future<dynamic> evaluate(
+    String command, {
+    String? name,
+    int? evalFlags,
+    Map<String, String>? moduleSources,
+  }) => _evalInternal(
+    command,
+    sourceUrl: name,
+    rawEvalFlags: evalFlags,
+    moduleSources: moduleSources,
+  );
+
+  /// Evaluates the entry module of [bundle] in the worker.
   ///
   /// The whole graph is already compiled and registered, so this runs the entry
   /// without parsing anything and without a single module round trip. Throws a
-  /// [JSError] when the instance was built without a bundle.
-  Future<dynamic> evaluateBundleEntry({
-    Map<String, String>? moduleSources,
-  }) async {
+  /// [JsError] when the instance was built without a bundle.
+  Future<dynamic> evalBundleEntry({Map<String, String>? moduleSources}) async {
     if (bundle == null) {
-      throw JSError('IsolateQjs was created without a module bundle');
+      throw JsError('JsIsolateRuntime was created without a module bundle');
     }
     final sendPort = await _acquireReadySendPort();
     final msg = <dynamic, dynamic>{#type: #evaluateBundleEntry};
@@ -1158,4 +1335,9 @@ class IsolateQjs {
     }
     return _sendRequest(sendPort, msg);
   }
+
+  /// Legacy alias for [evalBundleEntry].
+  @Deprecated('Use evalBundleEntry() instead. Will be removed in 2.0.0.')
+  Future<dynamic> evaluateBundleEntry({Map<String, String>? moduleSources}) =>
+      evalBundleEntry(moduleSources: moduleSources);
 }

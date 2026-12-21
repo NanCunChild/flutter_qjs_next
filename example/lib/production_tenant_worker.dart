@@ -3,18 +3,19 @@
 // doc/wiki/recipes/multi-tenant-pool.md.
 //
 // Patterns:
-// - JsEnginePool with modest maxSize
-// - EngineResetMode.soft between tenants (prefer over hard)
-// - evaluateJson for data-only results; evaluate for mixed/callable
+// - JsRuntimePool with modest maxSize
+// - JsResetMode.soft between tenants (prefer over hard)
+// - evalJson for data-only results; eval for mixed/callable
 // - TypedArray / Uint8List for binary (not number[])
-// - Cache JSInvokable across calls within a lease; free() when done
+// - Cache JsInvokable across calls within a lease; dispose() when done
 // - Cap large Dart→JS buffer size / frequency
 // - dispose the pool at feature/app teardown
-// - do not call getJavascriptRuntime() per request
+// - do not call createJsRuntime() per request
 
 import 'dart:typed_data';
 
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/diagnostics.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 
 /// Snapshot of engine + bridge counters for host metrics (pair with process RSS).
 class TenantWorkerDiagnostics {
@@ -32,7 +33,7 @@ class TenantWorkerDiagnostics {
   final int inUseCount;
   final int poolResetCount;
   final JsMemoryUsage? memoryUsage;
-  final Map<String, int> bridgeStats;
+  final JsBridgeStats bridgeStats;
 
   @override
   String toString() =>
@@ -50,26 +51,26 @@ class TenantPayloadBudget {
   /// Reject [ProductionTenantWorker.pushBytes] above this size.
   final int maxDartToJsBytes;
 
-  /// Soft guard for source length on [asJson] evaluate paths (0 = off).
+  /// Soft guard for source length on [asJson] eval paths (0 = off).
   final int maxEvaluateJsonChars;
 }
 
 /// Bounded multi-tenant worker. Own and [dispose] at shutdown.
 ///
-/// Prefer this over `getJavascriptRuntime()` per request. Multi-tenant default
-/// is [EngineResetMode.soft]; use [ProductionTenantWorker.warmReuse] when the
+/// Prefer this over `createJsRuntime()` per request. Multi-tenant default
+/// is [JsResetMode.soft]; use [ProductionTenantWorker.warmReuse] when the
 /// same trusted globals may stay warm across leases.
 class ProductionTenantWorker {
   ProductionTenantWorker({
     int maxSize = 4,
     int timeoutMs = 2000,
     int memoryLimit = 32 * 1024 * 1024,
-    EngineResetMode resetMode = EngineResetMode.soft,
+    JsResetMode resetMode = JsResetMode.soft,
     this.payloadBudget = const TenantPayloadBudget(),
-  }) : _pool = JsEnginePool(
+  }) : _pool = JsRuntimePool(
           maxSize: maxSize,
-          config: JsEnginePoolConfig(
-            timeout: timeoutMs,
+          config: JsRuntimePoolConfig(
+            callTimeout: Duration(milliseconds: timeoutMs),
             memoryLimit: memoryLimit,
             resetMode: resetMode,
           ),
@@ -86,12 +87,12 @@ class ProductionTenantWorker {
       maxSize: maxSize,
       timeoutMs: timeoutMs,
       memoryLimit: memoryLimit,
-      resetMode: EngineResetMode.none,
+      resetMode: JsResetMode.none,
       payloadBudget: payloadBudget,
     );
   }
 
-  final JsEnginePool _pool;
+  final JsRuntimePool _pool;
   final TenantPayloadBudget payloadBudget;
   bool _disposed = false;
 
@@ -100,17 +101,17 @@ class ProductionTenantWorker {
   int get size => _pool.size;
   int get resetCount => _pool.resetCount;
 
-  /// Run a script with isolation policy from pool [EngineResetMode].
+  /// Run a script with isolation policy from pool [JsResetMode].
   ///
-  /// [asJson] uses [JavascriptRuntime.evaluateJson] (throws on error; no
-  /// functions/Promises in the result tree).
-  /// Otherwise uses [JavascriptRuntime.evaluate] and throws if [JsEvalResult.isError].
+  /// [asJson] uses [JsRuntime.evalJson] (throws on error; no functions/Promises
+  /// in the result tree). Otherwise uses [JsRuntime.eval] and wraps [JsError]
+  /// into [StateError].
   ///
   /// Re-register host bridges in [setup] when using soft/hard reset.
   Future<Object?> run(
     String source, {
     bool asJson = false,
-    void Function(JavascriptRuntime js)? setup,
+    void Function(JsRuntime js)? setup,
   }) {
     _ensureOpen();
     if (asJson &&
@@ -125,35 +126,36 @@ class ProductionTenantWorker {
     return _pool.withEngine((js) async {
       setup?.call(js);
       if (asJson) {
-        return js.evaluateJson(source);
+        return js.evalJson(source);
       }
-      final r = js.evaluate(source);
-      if (r.isError) {
-        throw StateError(r.stringResult);
+      try {
+        return js.eval(source);
+      } on JsError catch (e) {
+        throw StateError(e.toString());
       }
-      return r.rawResult;
     });
   }
 
-  /// Evaluate once to a [JSInvokable], invoke many times, then free.
+  /// Evaluate once to a [JsInvokable], invoke many times, then dispose.
   ///
   /// Prefer this over re-evaluating the same function expression each call.
   Future<List<Object?>> mapWithCachedFunction(
     String functionSource,
     List<List<Object?>> callArgs, {
-    void Function(JavascriptRuntime js)? setup,
+    void Function(JsRuntime js)? setup,
   }) {
     _ensureOpen();
     return _pool.withEngine((js) async {
       setup?.call(js);
-      final r = js.evaluate(functionSource);
-      if (r.isError) {
-        throw StateError(r.stringResult);
+      final dynamic fn;
+      try {
+        fn = js.eval(functionSource);
+      } on JsError catch (e) {
+        throw StateError(e.toString());
       }
-      final fn = r.rawResult;
-      if (fn is! JSInvokable) {
+      if (fn is! JsInvokable) {
         throw StateError(
-          'Expected JSInvokable from functionSource, got ${fn.runtimeType}',
+          'Expected JsInvokable from functionSource, got ${fn.runtimeType}',
         );
       }
       try {
@@ -163,7 +165,7 @@ class ProductionTenantWorker {
         }
         return out;
       } finally {
-        fn.free();
+        fn.dispose();
       }
     });
   }
@@ -176,7 +178,7 @@ class ProductionTenantWorker {
     Uint8List bytes, {
     String globalName = '__payload',
     bool preferTransfer = false,
-    void Function(JavascriptRuntime js)? setup,
+    void Function(JsRuntime js)? setup,
   }) {
     _ensureOpen();
     if (bytes.lengthInBytes > payloadBudget.maxDartToJsBytes) {
@@ -188,13 +190,12 @@ class ProductionTenantWorker {
     }
     return _pool.withEngine((js) async {
       setup?.call(js);
-      final setGlobal =
-          js.evaluate('(k,v)=>{globalThis[k]=v;}').rawResult as JSInvokable;
+      final setGlobal = js.eval('(k,v)=>{globalThis[k]=v;}') as JsInvokable;
       try {
         if (preferTransfer) {
-          final xfer = JsTypedArrayTransfer.allocate(
-            byteLength: bytes.lengthInBytes,
-            type: JSTypedArrayType.UINT8,
+          final xfer = JsTypedArrayTransfer.of(
+            JsTypedArrayKind.uint8,
+            bytes.lengthInBytes,
           );
           xfer.bytes.setAll(0, bytes);
           setGlobal.invoke([globalName, xfer]);
@@ -202,15 +203,14 @@ class ProductionTenantWorker {
           setGlobal.invoke([globalName, bytes]);
         }
       } finally {
-        setGlobal.free();
+        setGlobal.dispose();
       }
-      final len = js.evaluate(
-        'globalThis.$globalName.byteLength',
-      );
-      if (len.isError) {
-        throw StateError(len.stringResult);
+      final dynamic n;
+      try {
+        n = js.eval('globalThis.$globalName.byteLength');
+      } on JsError catch (e) {
+        throw StateError(e.toString());
       }
-      final n = len.rawResult;
       if (n is int) return n;
       if (n is num) return n.toInt();
       throw StateError('byteLength not numeric: $n');
@@ -220,16 +220,17 @@ class ProductionTenantWorker {
   /// Pull binary from JS as [Uint8List] (TypedArray path).
   Future<Uint8List> pullBytes(
     String expression, {
-    void Function(JavascriptRuntime js)? setup,
+    void Function(JsRuntime js)? setup,
   }) {
     _ensureOpen();
     return _pool.withEngine((js) async {
       setup?.call(js);
-      final r = js.evaluate(expression);
-      if (r.isError) {
-        throw StateError(r.stringResult);
+      final dynamic v;
+      try {
+        v = js.eval(expression);
+      } on JsError catch (e) {
+        throw StateError(e.toString());
       }
-      final v = r.rawResult;
       if (v is Uint8List) return v;
       if (v is TypedData) {
         return Uint8List.view(
@@ -257,7 +258,7 @@ class ProductionTenantWorker {
         inUseCount: _pool.inUseCount,
         poolResetCount: _pool.resetCount,
         memoryUsage: js.getMemoryUsage(),
-        bridgeStats: readBridgeStats(),
+        bridgeStats: readBridgeStatsReport(),
       );
     });
   }

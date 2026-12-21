@@ -5,7 +5,7 @@
  * @LastEditors: ekibun
  * @LastEditTime: 2020-12-02 11:14:03
  */
-part of 'quickjs_runtime2.dart';
+part of 'quickjs_runtime.dart';
 
 dynamic _parseJSException(Pointer<JSContext> ctx, [Pointer<JSValue>? perr]) {
   final e = perr ?? jsGetException(ctx);
@@ -19,14 +19,14 @@ dynamic _parseJSException(Pointer<JSContext> ctx, [Pointer<JSValue>? perr]) {
   // A failing native call does not always leave an exception behind. Callers
   // `throw` this, so returning null would surface as a TypeError with no clue
   // about what actually failed.
-  err ??= JSError('QuickJS reported a failure without an exception');
-  if (err is! JSError) {
-    err = JSError(err);
+  err ??= JsError('QuickJS reported a failure without an exception');
+  if (err is! JsError) {
+    err = JsError(err);
   }
   if (err.interruptReason == null) {
     final reason = jsTakeRuntimeInterruptReason(jsGetRuntime(ctx));
     if (reason != JsInterruptReason.none) {
-      err.interruptReason = reason;
+      err = err.copyWith(interruptReason: reason);
     }
   }
   return err;
@@ -85,40 +85,45 @@ Pointer<JSValue> _jsGetPropertyValue(
 /// single memcpy, bypassing per-element marshaling. Returns null for typed data
 /// kinds without a matching JS TypedArray (falls back to the generic path).
 Pointer<JSValue>? _typedDataToJs(Pointer<JSContext> ctx, TypedData val) {
-  final int type;
+  final JsTypedArrayKind kind;
   if (val is Int8List) {
-    type = JSTypedArrayType.INT8;
+    kind = JsTypedArrayKind.int8;
   } else if (val is Uint8ClampedList) {
-    type = JSTypedArrayType.UINT8C;
+    kind = JsTypedArrayKind.uint8Clamped;
   } else if (val is Uint8List) {
-    type = JSTypedArrayType.UINT8;
+    kind = JsTypedArrayKind.uint8;
   } else if (val is Int16List) {
-    type = JSTypedArrayType.INT16;
+    kind = JsTypedArrayKind.int16;
   } else if (val is Uint16List) {
-    type = JSTypedArrayType.UINT16;
+    kind = JsTypedArrayKind.uint16;
   } else if (val is Int32List) {
-    type = JSTypedArrayType.INT32;
+    kind = JsTypedArrayKind.int32;
   } else if (val is Uint32List) {
-    type = JSTypedArrayType.UINT32;
+    kind = JsTypedArrayKind.uint32;
   } else if (val is Int64List) {
-    type = JSTypedArrayType.BIG_INT64;
+    kind = JsTypedArrayKind.bigInt64;
   } else if (val is Uint64List) {
-    type = JSTypedArrayType.BIG_UINT64;
+    kind = JsTypedArrayKind.bigUint64;
   } else if (val is Float32List) {
-    type = JSTypedArrayType.FLOAT32;
+    kind = JsTypedArrayKind.float32;
   } else if (val is Float64List) {
-    type = JSTypedArrayType.FLOAT64;
+    kind = JsTypedArrayKind.float64;
   } else {
     return null;
   }
   final byteLength = val.lengthInBytes;
   _checkBridgeBufferLimit(ctx, byteLength);
   final ptr = jsAllocBuffer(byteLength);
-  if (ptr.address == 0) throw JSError('Out of memory');
+  if (ptr.address == 0) throw JsError('Out of memory');
   final bytes = val.buffer.asUint8List(val.offsetInBytes, byteLength);
   jsBridgeStatsRecordCopy(byteLength);
   ptr.asTypedList(byteLength).setAll(0, bytes);
-  return jsNewTypedArrayOwned(ctx, ptr, byteLength, type);
+  return jsNewTypedArrayOwned(
+    ctx,
+    ptr,
+    byteLength,
+    jsTypedArrayKindNativeValue(kind),
+  );
 }
 
 /// Fast path: convert a JS TypedArray to the matching Dart typed list via a
@@ -142,31 +147,32 @@ TypedData? _jsTypedArrayToDart(Pointer<JSContext> ctx, Pointer<JSValue> val) {
   jsBridgeStatsRecordCopy(byteLength);
   final copy = Uint8List.fromList(bytes);
   final bd = copy.buffer;
-  switch (type) {
-    case JSTypedArrayType.INT8:
+  switch (jsTypedArrayKindFromNative(type)) {
+    case JsTypedArrayKind.int8:
       return bd.asInt8List();
-    case JSTypedArrayType.UINT8:
+    case JsTypedArrayKind.uint8:
       return copy;
-    case JSTypedArrayType.UINT8C:
+    case JsTypedArrayKind.uint8Clamped:
       // Reuse the copied buffer; fromList would copy it a second time.
       return bd.asUint8ClampedList();
-    case JSTypedArrayType.INT16:
+    case JsTypedArrayKind.int16:
       return bd.asInt16List();
-    case JSTypedArrayType.UINT16:
+    case JsTypedArrayKind.uint16:
       return bd.asUint16List();
-    case JSTypedArrayType.INT32:
+    case JsTypedArrayKind.int32:
       return bd.asInt32List();
-    case JSTypedArrayType.UINT32:
+    case JsTypedArrayKind.uint32:
       return bd.asUint32List();
-    case JSTypedArrayType.BIG_INT64:
+    case JsTypedArrayKind.bigInt64:
       return bd.asInt64List();
-    case JSTypedArrayType.BIG_UINT64:
+    case JsTypedArrayKind.bigUint64:
       return bd.asUint64List();
-    case JSTypedArrayType.FLOAT32:
+    case JsTypedArrayKind.float32:
       return bd.asFloat32List();
-    case JSTypedArrayType.FLOAT64:
+    case JsTypedArrayKind.float64:
       return bd.asFloat64List();
-    default:
+    case JsTypedArrayKind.float16:
+    case null:
       return copy;
   }
 }
@@ -174,7 +180,7 @@ TypedData? _jsTypedArrayToDart(Pointer<JSContext> ctx, Pointer<JSValue> val) {
 void _checkBridgeBufferLimit(Pointer<JSContext> ctx, int byteLength) {
   final limit = runtimeOpaques[jsGetRuntime(ctx)]?.memoryLimit;
   if (limit != null && limit > 0 && byteLength > limit) {
-    throw JSError('Bridge buffer exceeds the runtime memory limit');
+    throw JsError('Bridge buffer exceeds the runtime memory limit');
   }
 }
 
@@ -184,9 +190,9 @@ Pointer<JSValue> _dartToJs(
   Map<dynamic, Pointer<JSValue>>? cache,
 }) {
   if (val == null) return jsUNDEFINED();
-  if (val is Error) return _dartToJs(ctx, JSError(val, val.stackTrace));
-  if (val is Exception) return _dartToJs(ctx, JSError(val));
-  if (val is JSError) {
+  // Check JsError before Error/Exception: JsError implements Exception and
+  // would otherwise recurse infinitely.
+  if (val is JsError) {
     final ret = jsNewError(ctx);
     _definePropertyValue(ctx, ret, "name", val.category ?? "Error");
     _definePropertyValue(ctx, ret, "message", val.message);
@@ -203,6 +209,8 @@ Pointer<JSValue> _dartToJs(
     }
     return ret;
   }
+  if (val is Error) return _dartToJs(ctx, JsError(val, val.stackTrace));
+  if (val is Exception) return _dartToJs(ctx, JsError(val));
   if (val is _JSObject) return jsDupValue(ctx, val._val!);
   if (val is Future) {
     final resolvingFunc = calloc<Uint8>(sizeOfJSValue * 2).cast<JSValue>();
@@ -258,10 +266,10 @@ Pointer<JSValue> _dartToJs(
       return jsNewBigInt64(ctx, val.toInt());
     }
     final code = 'BigInt("${val.toString()}")';
-    final jsVal = jsEval(ctx, code, '<bigint>', JSEvalFlag.GLOBAL);
+    final jsVal = jsEval(ctx, code, '<bigint>', kJsEvalFlagGlobal);
     if (jsIsException(jsVal) != 0) {
       jsFreeValue(ctx, jsVal);
-      throw JSError('Failed to create BigInt from Dart value');
+      throw JsError('Failed to create BigInt from Dart value');
     }
     return jsVal;
   }
@@ -273,7 +281,7 @@ Pointer<JSValue> _dartToJs(
       ctx,
       val.takeOwnership(),
       val.byteLength,
-      val.type,
+      jsTypedArrayTransferNativeType(val),
     );
   }
   if (val is TypedData) {
@@ -285,7 +293,7 @@ Pointer<JSValue> _dartToJs(
     final bytes = val.asUint8List();
     _checkBridgeBufferLimit(ctx, bytes.length);
     final ptr = jsAllocBuffer(bytes.length);
-    if (ptr.address == 0) throw JSError('Out of memory');
+    if (ptr.address == 0) throw JsError('Out of memory');
     ptr.asTypedList(bytes.length).setAll(0, bytes);
     return jsNewArrayBufferOwned(ctx, ptr, bytes.length);
   }
@@ -331,8 +339,8 @@ Pointer<JSValue> _dartToJs(
       rethrow;
     }
   }
-  // wrap Function to JSInvokable
-  final valWrap = JSInvokable._wrap(val);
+  // wrap Function to JsInvokable
+  final valWrap = JsInvokable._wrap(val);
   final dartObjectClassId =
       runtimeOpaques[jsGetRuntime(ctx)]?.dartObjectClassId ?? 0;
   if (dartObjectClassId == 0) return jsUNDEFINED();
@@ -342,7 +350,7 @@ Pointer<JSValue> _dartToJs(
     dartObjectClassId,
     dartObjectRef.runtimeRefId!,
   );
-  if (valWrap is JSInvokable) {
+  if (valWrap is JsInvokable) {
     final ret = jsNewCFunction(ctx, dartObject);
     jsFreeValue(ctx, dartObject);
     return ret;
@@ -437,7 +445,7 @@ dynamic _jsToDart(
             }
           }
         }
-        return JSError(err, stack, code, category, reason);
+        return JsError(err, stack, code, category, reason);
       } else if (jsIsPromise(ctx, val) != 0) {
         final jsPromiseThen = _jsGetPropertyValue(ctx, val, 'then');
         final dynamic thenObj;
@@ -447,8 +455,8 @@ dynamic _jsToDart(
           jsFreeValue(ctx, jsPromiseThen);
         }
         if (thenObj is! _JSFunction) {
-          JSRef.freeRecursive(thenObj);
-          throw JSError('TypeError: Promise.then is not a function');
+          JsRef.freeRecursive(thenObj);
+          throw JsError('TypeError: Promise.then is not a function');
         }
         final promiseThen = thenObj;
         final completer = Completer();
@@ -459,13 +467,13 @@ dynamic _jsToDart(
           jsRet = promiseThen._invoke([
             (v) {
               if (!completer.isCompleted) {
-                JSRef.dupRecursive(v);
+                JsRef.dupRecursive(v);
                 completer.complete(v);
               }
             },
             (e) {
               if (!completer.isCompleted) {
-                JSRef.dupRecursive(e);
+                JsRef.dupRecursive(e);
                 completer.completeError(e);
               }
             },

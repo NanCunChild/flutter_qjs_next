@@ -36,12 +36,12 @@ void main() {
     expect(suite.results, isNotEmpty);
     expect(suite.runs, runs);
     final names = suite.results.map((r) => r.name).join('\n');
-    expect(names, contains('evaluate tiny'));
+    expect(names, contains('eval tiny'));
     expect(names, contains('invoke host'));
     expect(names, contains('string Dart'));
     expect(names, contains('small Map'));
     expect(names, contains('1024 B'));
-    expect(names, contains('evaluateJson'));
+    expect(names, contains('evalJson'));
     expect(names, contains('JS allocate Uint8Array'));
     expect(names, contains('fixed JS Uint8Array'));
     expect(names, contains('native memcpy'));

@@ -1,16 +1,7 @@
-class JsEvalResult {
-  final String stringResult;
-  final dynamic rawResult;
-  final bool isPromise;
-  final bool isError;
+@Deprecated(
+  'Import package:flutter_qjs_next/flutter_qjs_next.dart instead. '
+  'This file will be removed in 2.0.0.',
+)
+library;
 
-  JsEvalResult(
-    this.stringResult,
-    this.rawResult, {
-    this.isError = false,
-    this.isPromise = false,
-  });
-
-  @override
-  String toString() => stringResult;
-}
+export 'src/eval_result.dart' show JsEvalMode, JsEvalResult;

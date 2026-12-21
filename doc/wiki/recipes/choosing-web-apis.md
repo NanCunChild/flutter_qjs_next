@@ -7,7 +7,7 @@ Give a context the Web APIs its scripts use and nothing else. Reference
 
 Modules are a functional split: leaving one out makes the context smaller, it
 does not sandbox the script. Limits come from `JsFetchOptions`, your bridges,
-`memoryLimit` and `timeout` — see [Security](../guides/security.md).
+`memoryLimit` and `callTimeout` — see [Security](../guides/security.md).
 
 ## Pick a starting point
 
@@ -21,14 +21,24 @@ does not sandbox the script. Limits come from `JsFetchOptions`, your bridges,
 | `fetch` | `JsWebApis(fetch: JsFetchOptions(...))` | `http` closure + `fetch` |
 | everything | `JsWebApis.standard(fetch: JsFetchOptions(...))` | every module |
 
-The same object goes to every constructor:
+The same object goes to every constructor (including `JsIsolateRuntime`):
 
 ```dart
-final js = getJavascriptRuntime(webApis: const JsWebApis(modules: {JsWebModule.url}));
+final js = createJsRuntime(
+  webApis: const JsWebApis(modules: {JsWebModule.url}),
+);
 
-final pool = JsEnginePool(
+final pool = JsRuntimePool(
   maxSize: 4,
-  config: const JsEnginePoolConfig(webApis: JsWebApis(modules: {JsWebModule.url})),
+  config: const JsRuntimePoolConfig(
+    webApis: JsWebApis(modules: {JsWebModule.url}),
+  ),
+);
+
+final worker = JsIsolateRuntime(
+  webApis: JsWebApis.standard(
+    fetch: JsFetchOptions(allowUrl: (url) => url.host == 'api.example.com'),
+  ),
 );
 ```
 
@@ -38,7 +48,7 @@ final pool = JsEnginePool(
 for the request and every redirect hop:
 
 ```dart
-final js = getJavascriptRuntime(
+final js = createJsRuntime(
   webApis: JsWebApis(
     modules: {JsWebModule.blob}, // for response.blob() / formData()
     fetch: JsFetchOptions(
@@ -47,15 +57,15 @@ final js = getJavascriptRuntime(
       connectionTimeout: const Duration(seconds: 10),
     ),
   ),
-  timeout: 5000,
+  callTimeout: const Duration(seconds: 5),
 );
 
-final r = await js.handlePromise(js.evaluate('''
+final data = await js.awaitPromise(js.eval('''
   fetch('https://api.example.com/v1/items').then((res) => res.json())
 '''));
 ```
 
-In tests, replace the network with a `handler` (one exchange, no redirects):
+In in-isolate tests (`QuickJsRuntime`), replace the network with a `handler` (one exchange, no redirects):
 
 ```dart
 JsFetchOptions(handler: (request) async => JsFetchResponse(
@@ -100,7 +110,7 @@ if (typeof Response.prototype.blob === 'function') { /* blob installed */ }
 
 ## Upgrading from 1.4
 
-| 1.4 | 1.5 |
+| 1.4 | 1.5+ |
 |---|---|
 | `JsWebApis(modules: {JsWebModule.http})` also installed `blob` | add `JsWebModule.blob` for `Blob`, `FormData`, `blob()` / `formData()` |
 | `JsWebApis(fetch: ...)` had `response.blob()` | add `JsWebModule.blob`, or use `JsWebApis.standard(fetch: ...)` |

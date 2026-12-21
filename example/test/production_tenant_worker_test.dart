@@ -97,7 +97,7 @@ void main() {
     await worker.run('1+1');
     final d = await worker.diagnostics(runGc: true);
     expect(d.poolSize, greaterThanOrEqualTo(1));
-    expect(d.bridgeStats, contains('copyBytes'));
+    expect(d.bridgeStats.toMap(), contains('copyBytes'));
     // QuickJS heap counters should be available on real engines.
     expect(d.memoryUsage, isNotNull);
   });

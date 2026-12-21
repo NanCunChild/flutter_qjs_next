@@ -1,6 +1,6 @@
 import 'dart:typed_data';
 
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _sources = <String, String>{
@@ -24,12 +24,11 @@ void main() {
     );
     expect(bundle.modules.keys, containsAll(_sources.keys));
 
-    final js = getJavascriptRuntime();
+    final js = createJsRuntime();
     try {
-      final started = bundle.evaluate(js);
-      expect(started.isError, isFalse, reason: started.stringResult);
-      await js.handlePromise(started, timeout: const Duration(seconds: 10));
-      expect(js.evaluate('globalThis.result').stringResult, 'hello world v1@1');
+      final started = bundle.eval(js);
+      await js.awaitPromise(started, timeout: const Duration(seconds: 10));
+      expect(js.eval('globalThis.result'), 'hello world v1@1');
     } finally {
       js.dispose();
     }
@@ -41,17 +40,16 @@ void main() {
       entry: 'lib/meta.js',
       sources: {'lib/meta.js': _sources['lib/meta.js']!},
     );
-    final js = getJavascriptRuntime() as QuickJsRuntime2;
+    final js = createJsRuntime() as QuickJsRuntime;
     try {
       bundle.install(js);
-      final started = js.evaluate(
+      final started = js.eval(
         "import { VERSION } from './lib/meta.js'; globalThis.v = VERSION;",
-        name: 'entry.js',
-        evalFlags: JSEvalFlag.MODULE,
+        sourceUrl: 'entry.js',
+        evalMode: JsEvalMode.module,
       );
-      expect(started.isError, isFalse, reason: started.stringResult);
-      await js.handlePromise(started, timeout: const Duration(seconds: 10));
-      expect(js.evaluate('globalThis.v').stringResult, '1');
+      await js.awaitPromise(started, timeout: const Duration(seconds: 10));
+      expect(js.eval('globalThis.v'), '1');
     } finally {
       js.dispose();
     }
@@ -64,7 +62,7 @@ void main() {
         sources: {'main.js': _sources['main.js']!},
       ),
       throwsA(
-        isA<JSError>().having(
+        isA<JsError>().having(
           (e) => e.message,
           'message',
           allOf(contains('not in sources'), contains('lib/greet.js')),
@@ -85,13 +83,13 @@ void main() {
       expect(restored.modules[name], bundle.modules[name], reason: name);
     }
 
-    final js = getJavascriptRuntime();
+    final js = createJsRuntime();
     try {
-      await js.handlePromise(
-        restored.evaluate(js),
+      await js.awaitPromise(
+        restored.eval(js),
         timeout: const Duration(seconds: 10),
       );
-      expect(js.evaluate('globalThis.result').stringResult, 'hello world v1@1');
+      expect(js.eval('globalThis.result'), 'hello world v1@1');
     } finally {
       js.dispose();
     }
@@ -104,48 +102,49 @@ void main() {
     );
   });
 
-  test('IsolateQjs evaluates a bundle without any module round trip', () async {
+  test('JsIsolateRuntime evaluates a bundle without any module round trip',
+      () async {
     final bundle = JsModuleBundle.compileSources(
       entry: 'main.js',
       sources: _sources,
     );
-    final qjs = IsolateQjs(bundle: bundle);
+    final qjs = JsIsolateRuntime(bundle: bundle);
     try {
-      await qjs.evaluateBundleEntry();
-      expect(await qjs.evaluate('globalThis.result'), 'hello world v1@1');
+      await qjs.evalBundleEntry();
+      expect(await qjs.eval('globalThis.result'), 'hello world v1@1');
     } finally {
       await qjs.close();
     }
   });
 
-  test('IsolateQjs resolves moduleSources locally', () async {
-    final qjs = IsolateQjs(moduleSources: _sources);
+  test('JsIsolateRuntime resolves moduleSources locally', () async {
+    final qjs = JsIsolateRuntime(moduleSources: _sources);
     try {
       expect(
-        await qjs.evaluate(
+        await qjs.eval(
           "import { greet } from './lib/greet.js'; globalThis.r = greet('a');",
-          name: 'entry.js',
-          evalFlags: JSEvalFlag.MODULE,
+          sourceUrl: 'entry.js',
+          evalMode: JsEvalMode.module,
         ),
         isNull,
       );
-      expect(await qjs.evaluate('globalThis.r'), 'hello a v1');
+      expect(await qjs.eval('globalThis.r'), 'hello a v1');
     } finally {
       await qjs.close();
     }
   });
 
-  test('IsolateQjs without any module source reports the missing name',
+  test('JsIsolateRuntime without any module source reports the missing name',
       () async {
-    final qjs = IsolateQjs();
+    final qjs = JsIsolateRuntime();
     try {
       await expectLater(
-        qjs.evaluate(
+        qjs.eval(
           "import './nope.js';",
-          name: 'entry.js',
-          evalFlags: JSEvalFlag.MODULE,
+          sourceUrl: 'entry.js',
+          evalMode: JsEvalMode.module,
         ),
-        throwsA(isA<JSError>()),
+        throwsA(isA<JsError>()),
       );
     } finally {
       await qjs.close();

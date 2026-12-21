@@ -1,0 +1,250 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+/// Resolves the package root directory whether `flutter test` is invoked from
+/// `example/` or the repository root.
+Directory _packageRoot() {
+  final cwd = Directory.current;
+  if (File('${cwd.path}/lib/flutter_qjs_next.dart').existsSync()) {
+    return cwd;
+  }
+  final parent = cwd.parent;
+  if (File('${parent.path}/lib/flutter_qjs_next.dart').existsSync()) {
+    return parent;
+  }
+  throw StateError('Cannot locate package root from ${cwd.path}');
+}
+
+Set<String> _extractExportedShowNames(String source) {
+  final names = <String>{};
+  final exportRe = RegExp(
+    r"export\s+'[^']+'\s+show\s+([\s\S]*?);",
+    multiLine: true,
+  );
+  for (final match in exportRe.allMatches(source)) {
+    for (final raw in match.group(1)!.split(',')) {
+      final name = raw.trim();
+      if (name.isNotEmpty) names.add(name);
+    }
+  }
+  // Top-level declarations defined directly in the entrypoint file.
+  final topLevelFnRe = RegExp(
+    r'^[A-Za-z_][A-Za-z0-9_<>, ?]*\s+([a-zA-Z][a-zA-Z0-9_]*)\s*\(',
+    multiLine: true,
+  );
+  for (final match in topLevelFnRe.allMatches(source)) {
+    names.add(match.group(1)!);
+  }
+  return names;
+}
+
+/// Scans non-deprecated public member headers inside [className] in [source]
+/// and returns any lines referencing `dart:ffi` types.
+List<String> _findNonDeprecatedFfiSignaturesInClass(
+  String source,
+  String className,
+) {
+  final lines = source.split('\n');
+  final ffiTypeRe = RegExp(
+    r'\b(Pointer|NativeType|Opaque|Struct|Union|DynamicLibrary|'
+    r'NativeFunction|JSRuntime|JSContext|JSValue|JSInterruptHandleOpaque)\b',
+  );
+  final classStartRe = RegExp(
+    '^\\s*(?:abstract\\s+)?(?:base\\s+|final\\s+|sealed\\s+)?class\\s+$className\\b',
+  );
+  var inClass = false;
+  var braceDepth = 0;
+  var pendingDeprecated = false;
+  final violations = <String>[];
+
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i];
+    final trimmed = line.trim();
+    if (!inClass) {
+      if (classStartRe.hasMatch(line)) {
+        inClass = true;
+        braceDepth = '{'.allMatches(line).length - '}'.allMatches(line).length;
+      }
+      continue;
+    }
+
+    // Track class-level member declarations (depth == 1).
+    if (braceDepth == 1) {
+      if (trimmed.isEmpty || trimmed.startsWith('//')) {
+        // Keep pendingDeprecated across comments/blank lines.
+      } else if (trimmed.startsWith('@')) {
+        if (trimmed.startsWith('@Deprecated')) {
+          pendingDeprecated = true;
+        }
+        // Consume multi-line annotation arguments until parentheses balance.
+        var parenDepth =
+            '('.allMatches(trimmed).length - ')'.allMatches(trimmed).length;
+        while (parenDepth > 0 && i + 1 < lines.length) {
+          i++;
+          final next = lines[i].trim();
+          parenDepth +=
+              '('.allMatches(next).length - ')'.allMatches(next).length;
+        }
+        continue;
+      } else if (!trimmed.startsWith('}')) {
+        // Collect full member header up to `{`, `=>`, or `;`, tracking braces.
+        final startLine = i + 1;
+        final headerBuf = StringBuffer(trimmed);
+        var j = i;
+        while (!headerBuf.toString().contains('{') &&
+            !headerBuf.toString().contains('=>') &&
+            !headerBuf.toString().contains(';') &&
+            j + 1 < lines.length) {
+          j++;
+          headerBuf.write(' ${lines[j].trim()}');
+        }
+        final header = headerBuf.toString();
+        final sigPart = header.split(RegExp(r'\{|=>|;')).first.trim();
+        final sigNoGenerics = sigPart.replaceAll(RegExp(r'<[^>]*>'), '');
+        final isPrivate =
+            RegExp(r'(?:^|\s)_[A-Za-z0-9_]+(?:\s*\(|\s*$|(?:\s*=))')
+                .hasMatch(sigNoGenerics.split('(').first.trim());
+        if (!pendingDeprecated && !isPrivate && ffiTypeRe.hasMatch(sigPart)) {
+          violations.add('$className:$startLine: $sigPart');
+        }
+        pendingDeprecated = false;
+        // Advance braceDepth across all lines consumed by this member header.
+        for (var k = i; k <= j; k++) {
+          braceDepth +=
+              '{'.allMatches(lines[k]).length - '}'.allMatches(lines[k]).length;
+        }
+        i = j;
+        if (braceDepth <= 0) {
+          inClass = false;
+          pendingDeprecated = false;
+        }
+        continue;
+      }
+    }
+
+    braceDepth += '{'.allMatches(line).length - '}'.allMatches(line).length;
+    if (braceDepth <= 0) {
+      inClass = false;
+      pendingDeprecated = false;
+    }
+  }
+  return violations;
+}
+
+void main() {
+  final root = _packageRoot();
+
+  test(
+      'flutter_qjs_next.dart exports exact 27 canonical symbols with zero dart:ffi',
+      () {
+    final mainEntry =
+        File('${root.path}/lib/flutter_qjs_next.dart').readAsStringSync();
+
+    expect(mainEntry.contains("import 'dart:ffi'"), isFalse);
+    expect(mainEntry.contains("export 'dart:ffi'"), isFalse);
+    expect(mainEntry.contains("package:ffi/"), isFalse);
+
+    final exported = _extractExportedShowNames(mainEntry);
+    const expectedMainSymbols = <String>{
+      'createJsRuntime',
+      'JsRuntime',
+      'QuickJsRuntime',
+      'JsIsolateRuntime',
+      'JsEvalMode',
+      'JsError',
+      'JsErrorCode',
+      'JsInvokable',
+      'JsInterruptHandle',
+      'JsInterruptReason',
+      'JsResourceUsage',
+      'JsMemoryUsage',
+      'JsRuntimePool',
+      'JsRuntimePoolConfig',
+      'JsResetMode',
+      'JsModuleBundle',
+      'JsWebApis',
+      'JsWebModule',
+      'JsFetchOptions',
+      'JsFetchRequest',
+      'JsFetchResponse',
+      'JsFetchHandler',
+      'JsLogger',
+      'JsLogLevel',
+      'JsLogHandler',
+      'kDefaultJsMemoryLimit',
+      'kDefaultJsStackSize',
+    };
+    expect(exported, expectedMainSymbols);
+  });
+
+  test(
+    'no non-deprecated public signature of main-entry classes leaks dart:ffi types',
+    () {
+      final checks = <String, List<String>>{
+        'lib/src/runtime_base.dart': ['JsRuntime'],
+        'lib/src/quickjs/quickjs_runtime.dart': ['QuickJsRuntime'],
+        'lib/src/quickjs/isolate.dart': ['JsIsolateRuntime'],
+        'lib/src/quickjs/object.dart': [
+          'JsError',
+          'JsErrorCode',
+          'JsInvokable'
+        ],
+        'lib/src/quickjs/ffi.dart': [
+          'JsInterruptHandle',
+          'JsResourceUsage',
+          'JsMemoryUsage',
+        ],
+        'lib/src/runtime_pool.dart': ['JsRuntimePool', 'JsRuntimePoolConfig'],
+        'lib/src/module_bundle.dart': ['JsModuleBundle'],
+        'lib/src/logger.dart': ['JsLogger'],
+        'lib/src/web/web_apis.dart': ['JsWebApis', 'JsWebModule'],
+        'lib/src/web/src/fetch_host.dart': [
+          'JsFetchOptions',
+          'JsFetchRequest',
+          'JsFetchResponse',
+        ],
+      };
+
+      final allViolations = <String>[];
+      for (final entry in checks.entries) {
+        final source = File('${root.path}/${entry.key}').readAsStringSync();
+        for (final className in entry.value) {
+          allViolations.addAll(
+            _findNonDeprecatedFfiSignaturesInClass(source, className),
+          );
+        }
+      }
+      expect(
+        allViolations,
+        isEmpty,
+        reason:
+            'Non-deprecated main-entry signatures must not expose dart:ffi:\n'
+            '${allViolations.join('\n')}',
+      );
+    },
+  );
+
+  test('diagnostics.dart exports exact 14 diagnostics/low-level symbols', () {
+    final diagEntry =
+        File('${root.path}/lib/diagnostics.dart').readAsStringSync();
+    final exported = _extractExportedShowNames(diagEntry);
+    const expectedDiagSymbols = <String>{
+      'JsNativeHeapUsage',
+      'readNativeHeapUsage',
+      'trimNativeHeap',
+      'JsBridgeStats',
+      'readBridgeStatsReport',
+      'readBridgeStats',
+      'resetBridgeStats',
+      'JsTypedArrayTransfer',
+      'JsTypedArrayKind',
+      'JsRef',
+      'QuickJsRuntimeDiagnostics',
+      'jsAllocBuffer',
+      'jsFreeBuffer',
+      'jsMemcpy',
+    };
+    expect(exported, expectedDiagSymbols);
+  });
+}

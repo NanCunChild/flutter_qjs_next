@@ -1,5 +1,5 @@
 // Blob / File / FormData differential tests against Node.js 24.
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// (async JS body, JSON.stringify of the result in Node).
@@ -47,25 +47,31 @@ const _cases = <(String, String)>[
 ];
 
 void main() {
-  late QuickJsRuntime2 js;
+  late QuickJsRuntime js;
 
   setUp(() {
-    js = QuickJsRuntime2(timeout: 10000, webApis: const JsWebApis.standard());
+    js = QuickJsRuntime(
+      callTimeout: const Duration(seconds: 10),
+      webApis: const JsWebApis.standard(),
+    );
   });
   tearDown(() => js.dispose());
 
   Future<String> run(String body) async {
-    final started = js.evaluate(
-      '(async () => { $body })().then('
-      '(v) => { const s = JSON.stringify(v); return s === undefined ? "undefined" : s; },'
-      '(e) => "THROWS:" + e.constructor.name)',
-    );
-    if (started.isError) return 'EVAL-ERROR:${started.stringResult}';
-    final settled = await js.handlePromise(
-      started,
-      timeout: const Duration(seconds: 10),
-    );
-    return '${settled.rawResult}';
+    try {
+      final started = js.eval(
+        '(async () => { $body })().then('
+        '(v) => { const s = JSON.stringify(v); return s === undefined ? "undefined" : s; },'
+        '(e) => "THROWS:" + e.constructor.name)',
+      );
+      final settled = await js.awaitPromise(
+        started,
+        timeout: const Duration(seconds: 10),
+      );
+      return '$settled';
+    } on JsError catch (e) {
+      return 'EVAL-ERROR:$e';
+    }
   }
 
   test('Blob, File and FormData behave like Node', () async {
@@ -81,9 +87,7 @@ void main() {
 
   test('spec behaviours where Node differs', () async {
     // File API: webkitRelativePath exists (Node leaves it undefined).
-    expect(
-        js.evaluate(r"new File(['x'], 'n.txt').webkitRelativePath").rawResult,
-        '');
+    expect(js.eval(r"new File(['x'], 'n.txt').webkitRelativePath"), '');
     // endings 'native' also converts a lone CR (Node converts only CRLF).
     expect(
       await run(

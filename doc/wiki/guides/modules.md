@@ -1,9 +1,9 @@
 # ES modules
 
-Module loading is available on **`QuickJsRuntime2`** via `moduleHandler`.
+Module loading is available on **`QuickJsRuntime`** via `moduleHandler`.
 
 ```dart
-final js = QuickJsRuntime2(
+final js = QuickJsRuntime(
   moduleHandler: (name) {
     // Return full JS source for the requested module name.
     // This string is converted to native UTF-8; ownership is taken by the
@@ -13,11 +13,11 @@ final js = QuickJsRuntime2(
     }
     throw StateError('Unknown module: $name');
   },
-  timeout: 3000,
+  callTimeout: const Duration(seconds: 3),
 );
 ```
 
-`getJavascriptRuntime` does **not** pass a module handler. Construct `QuickJsRuntime2` yourself when you need modules. Call `js.enableHandlePromises()` if you want the same promise helper setup as the factory.
+Both `createJsRuntime(moduleHandler: ...)` and `QuickJsRuntime(moduleHandler: ...)` accept a module handler.
 
 ## Precompiled bundles (preferred for a known graph)
 
@@ -35,8 +35,8 @@ final bundle = JsModuleBundle.compileSources(
   },
 );
 
-final js = getJavascriptRuntime();
-await js.handlePromise(bundle.evaluate(js));      // registers + runs the entry
+final js = createJsRuntime();
+await js.awaitPromise(bundle.eval(js));      // registers + runs the entry
 ```
 
 Keys are the specifiers `import` resolves to (QuickJS normalizes a leading
@@ -44,36 +44,38 @@ Keys are the specifiers `import` resolves to (QuickJS normalizes a leading
 importing module and the missing specifiers if the graph is incomplete.
 
 `install(runtime)` registers into the **current context**: after `softReset()`
-or `reinitialize()` the modules are gone, so install again. `toBytes()` /
+or `hardReset()` the modules are gone, so install again. `toBytes()` /
 `JsModuleBundle.fromBytes()` serialize the bundle. Details and caveats:
 [Bytecode](../api/bytecode.md).
 
-## Modules on `IsolateQjs`
+## Modules on `JsIsolateRuntime`
 
-An async `moduleHandler` on `IsolateQjs` runs on the **spawning** isolate while
-the worker is blocked inside QuickJS, so the worker parks in 1 ms `sleep` steps
-until the answer arrives — once per module, with platform-dependent latency.
-Two ways to avoid that entirely:
+An async `moduleHandler` on `JsIsolateRuntime` runs on the **spawning** isolate
+while the worker waits on a native condition variable until the answer arrives.
+Two ways to avoid cross-isolate module round trips entirely:
 
 ```dart
 // Precompiled: nothing is parsed or resolved at runtime.
-final qjs = IsolateQjs(bundle: bundle);
-await qjs.evaluateBundleEntry();
+final qjs = JsIsolateRuntime(bundle: bundle);
+await qjs.evalBundleEntry();
 
 // Sources only: the worker resolves them itself, still no round trip.
-final qjs = IsolateQjs(moduleSources: {'util.js': 'export const answer = 42;'});
-await qjs.evaluate("import {answer} from './util.js'; globalThis.out = answer;",
-    name: 'main.js', evalFlags: JSEvalFlag.MODULE);
+final qjs = JsIsolateRuntime(moduleSources: {'util.js': 'export const answer = 42;'});
+await qjs.eval(
+  "import {answer} from './util.js'; globalThis.out = answer;",
+  sourceUrl: 'main.js',
+  evalMode: JsEvalMode.module,
+);
 ```
 
-For sources that become known only per invocation, pass them to `evaluate` (or
-`evaluateBundleEntry`):
+For sources that become known only per invocation, pass them to `eval` (or
+`evalBundleEntry`):
 
 ```dart
-await qjs.evaluate(
+await qjs.eval(
   "import { answer } from './util.js'; globalThis.out = answer;",
-  name: 'main.js',
-  evalFlags: JSEvalFlag.MODULE,
+  sourceUrl: 'main.js',
+  evalMode: JsEvalMode.module,
   moduleSources: {'util.js': 'export const answer = 42;'},
 );
 ```
@@ -81,15 +83,16 @@ await qjs.evaluate(
 The sources are installed in the worker before evaluation and remain available
 to later imports in the same worker lifecycle. Keep `moduleHandler` for
 specifiers that genuinely cannot be known up front; it is consulted only when
-none of the local source maps has an entry for the name, and the worker polls
-the shared interrupt handle while waiting (so `interrupt()` / `terminate()`
-unblock a stuck module request). Missing modules surface with
-`JSError.code == 'module_not_found'` and `category == 'ModuleError'`.
+none of the local source maps has an entry for the name, and host module I/O
+does not drain `executionBudget` (while `interrupt()` / `terminate()` unblock a
+stuck module request cleanly). Missing modules surface with
+`JsError.code == JsErrorCode.moduleNotFound` (`'module_not_found'`) and
+`category == 'ModuleError'`.
 
 ## Behavior notes
 
 - Missing handler → module load fails (`No ModuleHandler`).  
-- Handler errors are logged; native side may return null.  
+- Handler errors are logged; native side returns null.  
 - There is **no** Node/npm resolution — you map names to source (assets, network, embed).  
 - Prefer loading known module graphs you control.
 

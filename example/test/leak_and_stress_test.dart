@@ -2,15 +2,15 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('Promise job queue', () {
-    late JavascriptRuntime runtime;
+    late JsRuntime runtime;
 
     setUp(() {
-      runtime = getJavascriptRuntime();
+      runtime = createJsRuntime();
     });
 
     tearDown(() {
@@ -18,124 +18,118 @@ void main() {
     });
 
     test('executePendingJobs drains microtasks', () {
-      final qjs = runtime as QuickJsRuntime2;
+      final qjs = runtime as QuickJsRuntime;
       qjs.autoExecutePendingJobs = false;
-      runtime.evaluate('''
+      runtime.eval('''
         globalThis.__n = 0;
         Promise.resolve().then(() => { globalThis.__n = 1; });
       ''');
       final n = runtime.executePendingJobs();
       expect(n, greaterThan(0));
-      final r = runtime.evaluate('globalThis.__n');
-      expect(r.rawResult, 1);
+      expect(runtime.eval('globalThis.__n'), 1);
     });
 
-    test('hasPendingJobs on QuickJsRuntime2', () {
-      final qjs = runtime as QuickJsRuntime2;
+    test('hasPendingJobs on QuickJsRuntime', () {
+      final qjs = runtime as QuickJsRuntime;
       qjs.autoExecutePendingJobs = false;
-      runtime.evaluate('Promise.resolve().then(() => {})');
+      runtime.eval('Promise.resolve().then(() => {})');
       expect(qjs.hasPendingJobs, isTrue);
       runtime.executePendingJobs();
       expect(qjs.hasPendingJobs, isFalse);
     });
 
-    test('autoExecutePendingJobs drains after evaluate', () {
-      final qjs = runtime as QuickJsRuntime2;
+    test('autoExecutePendingJobs drains after eval', () {
+      final qjs = runtime as QuickJsRuntime;
       qjs.autoExecutePendingJobs = true;
-      runtime.evaluate('''
+      runtime.eval('''
         globalThis.__auto = 0;
         Promise.resolve().then(() => { globalThis.__auto = 7; });
       ''');
       expect(qjs.hasPendingJobs, isFalse);
-      expect(runtime.evaluate('globalThis.__auto').rawResult, 7);
+      expect(runtime.eval('globalThis.__auto'), 7);
     });
   });
 
-  group('JsEnginePool', () {
-    test('resetOnRelease isolates tenants', () async {
-      final pool = JsEnginePool(
+  group('JsRuntimePool', () {
+    test('hard resetMode isolates tenants', () async {
+      final pool = JsRuntimePool(
         maxSize: 1,
-        config: const JsEnginePoolConfig(resetOnRelease: true),
+        config: const JsRuntimePoolConfig(resetMode: JsResetMode.hard),
       );
       addTearDown(pool.dispose);
 
       await pool.withEngine((js) async {
-        js.evaluate('globalThis.secret = 99');
+        js.eval('globalThis.secret = 99');
       });
       await pool.withEngine((js) async {
-        final r = js.evaluate('typeof globalThis.secret');
-        expect(r.rawResult, 'undefined');
+        expect(js.eval('typeof globalThis.secret'), 'undefined');
       });
     });
 
-    test('default resetOnRelease false keeps warm state', () async {
-      final pool = JsEnginePool(maxSize: 1);
+    test('default resetMode none keeps warm state', () async {
+      final pool = JsRuntimePool(maxSize: 1);
       addTearDown(pool.dispose);
 
       await pool.withEngine((js) async {
-        js.evaluate('globalThis.secret = 99');
+        js.eval('globalThis.secret = 99');
       });
       await pool.withEngine((js) async {
-        final r = js.evaluate('globalThis.secret');
-        expect(r.rawResult, 99);
+        expect(js.eval('globalThis.secret'), 99);
       });
     });
 
-    test('soft resetOnRelease isolates tenants without hard reinit', () async {
-      final pool = JsEnginePool(
+    test('soft resetMode isolates tenants without hard reinit', () async {
+      final pool = JsRuntimePool(
         maxSize: 1,
-        config: const JsEnginePoolConfig(resetMode: EngineResetMode.soft),
+        config: const JsRuntimePoolConfig(resetMode: JsResetMode.soft),
       );
       addTearDown(pool.dispose);
 
       String? id1;
       await pool.withEngine((js) async {
-        id1 = js.getEngineInstanceId();
-        js.evaluate('globalThis.secret = 99');
+        id1 = js.engineInstanceId;
+        js.eval('globalThis.secret = 99');
         js.onMessage('tenantA', (_) {});
       });
       await pool.withEngine((js) async {
-        expect(js.getEngineInstanceId(), id1);
-        final r = js.evaluate('typeof globalThis.secret');
-        expect(r.rawResult, 'undefined');
+        expect(js.engineInstanceId, id1);
+        expect(js.eval('typeof globalThis.secret'), 'undefined');
         // Prior tenant channel must not remain registered.
-        final registered = JavascriptRuntime
-            .channelFunctionsRegistered[js.getEngineInstanceId()];
-        expect(registered?.containsKey('tenantA'), isFalse);
+        expect(js.hasChannel('tenantA'), isFalse);
       });
       expect(pool.resetCount, 2);
     });
 
     test('softReset cancels old setTimeout callbacks', () async {
-      final js = getJavascriptRuntime();
+      final js = createJsRuntime();
       addTearDown(js.dispose);
 
-      js.evaluate('setTimeout(() => { globalThis.old = true }, 20)');
-      (js as QuickJsRuntime2).softReset();
-      js.evaluate('globalThis.count = 0');
-      js.evaluate('setTimeout(() => { globalThis.count += 1 }, 60)');
+      js.eval('setTimeout(() => { globalThis.old = true }, 20)');
+      (js as QuickJsRuntime).softReset();
+      js.eval('globalThis.count = 0');
+      js.eval('setTimeout(() => { globalThis.count += 1 }, 60)');
 
       await Future.delayed(const Duration(milliseconds: 100));
-      expect(js.evaluate('globalThis.old').rawResult, isNull);
-      expect(js.evaluate('globalThis.count').rawResult, 1);
+      expect(js.eval('globalThis.old'), isNull);
+      expect(js.eval('globalThis.count'), 1);
     });
 
-    test('resetOnRelease cancels old setTimeout callbacks', () async {
-      final js = getJavascriptRuntime();
+    test('hardReset cancels old setTimeout callbacks', () async {
+      final js = createJsRuntime();
       addTearDown(js.dispose);
 
-      js.evaluate('setTimeout(() => { globalThis.old = true }, 20)');
-      (js as QuickJsRuntime2).reinitialize();
-      js.evaluate('globalThis.count = 0');
-      js.evaluate('setTimeout(() => { globalThis.count += 1 }, 60)');
+      js.eval('setTimeout(() => { globalThis.old = true }, 20)');
+      (js as QuickJsRuntime).hardReset();
+      js.eval('globalThis.count = 0');
+      js.eval('setTimeout(() => { globalThis.count += 1 }, 60)');
 
       await Future.delayed(const Duration(milliseconds: 100));
-      expect(js.evaluate('globalThis.old').rawResult, isNull);
-      expect(js.evaluate('globalThis.count').rawResult, 1);
+      expect(js.eval('globalThis.old'), isNull);
+      expect(js.eval('globalThis.count'), 1);
     });
 
     test('acquire timeout and withEngine', () async {
-      final pool = JsEnginePool(maxSize: 1);
+      final pool = JsRuntimePool(maxSize: 1);
       addTearDown(pool.dispose);
       final a = await pool.acquire();
       await expectLater(
@@ -144,13 +138,13 @@ void main() {
       );
       pool.release(a);
       final v = await pool.withEngine((js) async {
-        return js.evaluate('1+2').rawResult;
+        return js.eval('1+2');
       });
       expect(v, 3);
     });
 
     test('release rejects an engine more than once', () async {
-      final pool = JsEnginePool(maxSize: 1);
+      final pool = JsRuntimePool(maxSize: 1);
       addTearDown(pool.dispose);
       final engine = await pool.acquire();
 
@@ -161,12 +155,12 @@ void main() {
     });
 
     test('parallel multi-engine', () async {
-      final pool = JsEnginePool(maxSize: 4);
+      final pool = JsRuntimePool(maxSize: 4);
       addTearDown(pool.dispose);
       final results = await Future.wait(
         List.generate(8, (i) {
           return pool.withEngine((js) async {
-            return js.evaluate('$i * 2').rawResult;
+            return js.eval('$i * 2');
           });
         }),
       );
@@ -175,20 +169,20 @@ void main() {
     });
 
     test('unique engine ids across engines', () {
-      final a = getJavascriptRuntime();
-      final b = getJavascriptRuntime();
+      final a = createJsRuntime();
+      final b = createJsRuntime();
       addTearDown(a.dispose);
       addTearDown(b.dispose);
-      expect(a.getEngineInstanceId(), isNot(b.getEngineInstanceId()));
-      expect(a.getEngineInstanceId(), contains('qjs-'));
+      expect(a.engineInstanceId, isNot(b.engineInstanceId));
+      expect(a.engineInstanceId, contains('qjs-'));
     });
   });
 
   group('GC / memoryUsage', () {
     test('runGC and getMemoryUsage', () {
-      final runtime = getJavascriptRuntime();
+      final runtime = createJsRuntime();
       addTearDown(runtime.dispose);
-      runtime.evaluate('globalThis.buf = new Uint8Array(1024 * 64)');
+      runtime.eval('globalThis.buf = new Uint8Array(1024 * 64)');
       runtime.runGC();
       final m = runtime.getMemoryUsage();
       expect(m, isNotNull);
@@ -199,39 +193,38 @@ void main() {
 
   group('create/dispose stress', () {
     test('close recreates the standard JavaScript environment', () {
-      final js = getJavascriptRuntime() as QuickJsRuntime2;
+      final js = createJsRuntime() as QuickJsRuntime;
       addTearDown(js.dispose);
 
       js.close();
-      expect(js.evaluate('typeof console').rawResult, 'object');
-      expect(js.evaluate('typeof setTimeout').rawResult, 'function');
-      expect(js.evaluate('typeof sendMessage').rawResult, 'function');
+      expect(js.eval('typeof console'), 'object');
+      expect(js.eval('typeof setTimeout'), 'function');
+      expect(js.eval('typeof sendMessage'), 'function');
     });
 
     test('many short-lived engines', () {
       for (var i = 0; i < 32; i++) {
-        final js = getJavascriptRuntime(timeout: 2000);
-        final r = js.evaluate('1+1');
-        expect(r.rawResult, 2);
+        final js = createJsRuntime(callTimeout: const Duration(seconds: 2));
+        expect(js.eval('1+1'), 2);
         js.dispose();
       }
     });
 
-    test('repeated evaluate + large TypedArray', () {
-      final js = getJavascriptRuntime();
+    test('repeated eval + large TypedArray', () {
+      final js = createJsRuntime();
       addTearDown(js.dispose);
       for (var i = 0; i < 20; i++) {
         final data = Uint8List(64 * 1024);
         for (var j = 0; j < data.length; j++) {
           data[j] = j & 0xff;
         }
-        // Avoid assignment rawResult (function) becoming an unfreed JSRef.
-        js.evaluate('globalThis.echo = (a) => a; undefined');
-        final fn = js.evaluate('echo').rawResult as JSInvokable;
+        // Avoid assignment result (function) becoming an unfreed JSRef.
+        js.eval('globalThis.echo = (a) => a; undefined');
+        final fn = js.eval('echo') as JsInvokable;
         final out = fn.invoke([data]);
         expect(out, isA<Uint8List>());
         expect((out as Uint8List).length, data.length);
-        fn.free();
+        fn.dispose();
       }
       js.runGC();
     });
@@ -239,11 +232,11 @@ void main() {
     // Regression: jsDefinePropertyValue / Uint32 must free the JSValue* heap box
     // after QuickJS takes ownership of the value (map/list dartToJs path).
     test('map and list dartToJs round-trips do not explode native RSS', () {
-      final js = getJavascriptRuntime();
+      final js = createJsRuntime();
       addTearDown(js.dispose);
-      js.evaluate('globalThis.echo = (x) => x; undefined');
-      final echo = js.evaluate('echo').rawResult as JSInvokable;
-      addTearDown(echo.free);
+      js.eval('globalThis.echo = (x) => x; undefined');
+      final echo = js.eval('echo') as JsInvokable;
+      addTearDown(echo.dispose);
 
       final rss0 = ProcessInfo.currentRss;
       for (var i = 0; i < 2000; i++) {
@@ -264,54 +257,60 @@ void main() {
       js.runGC();
       final rss1 = ProcessInfo.currentRss;
       // Allow some growth (isolate heap / fragmentation) but not multi-MB box leak.
-      expect(rss1 - rss0, lessThan(64 * 1024 * 1024),
-          reason:
-              'RSS grew by ${rss1 - rss0} bytes after 2000 map/list round-trips');
+      expect(
+        rss1 - rss0,
+        lessThan(64 * 1024 * 1024),
+        reason:
+            'RSS grew by ${rss1 - rss0} bytes after 2000 map/list round-trips',
+      );
     });
   });
 
   group('security defaults', () {
     test('memoryLimit default is finite', () {
-      final js = getJavascriptRuntime();
+      final js = createJsRuntime();
       addTearDown(js.dispose);
       // Default 64 MiB — engine should still evaluate normal code.
-      expect(js.evaluate('2*21').rawResult, 42);
+      expect(js.eval('2*21'), 42);
     });
 
     test('all runtime constructors normalize memory limits consistently', () {
-      final factoryRuntime = getJavascriptRuntime(memoryLimit: null);
-      final directRuntime = QuickJsRuntime2(memoryLimit: null);
-      final negativeRuntime = QuickJsRuntime2(memoryLimit: -1);
-      final unlimitedRuntime = QuickJsRuntime2(memoryLimit: 0);
+      final factoryRuntime = createJsRuntime(memoryLimit: null);
+      final directRuntime = QuickJsRuntime(memoryLimit: null);
+      final negativeRuntime = QuickJsRuntime(memoryLimit: -1);
+      final unlimitedRuntime = QuickJsRuntime(memoryLimit: 0);
       addTearDown(factoryRuntime.dispose);
       addTearDown(directRuntime.dispose);
       addTearDown(negativeRuntime.dispose);
       addTearDown(unlimitedRuntime.dispose);
 
-      expect((factoryRuntime as QuickJsRuntime2).memoryLimit,
-          kDefaultJsMemoryLimit);
+      expect(
+        (factoryRuntime as QuickJsRuntime).memoryLimit,
+        kDefaultJsMemoryLimit,
+      );
       expect(directRuntime.memoryLimit, kDefaultJsMemoryLimit);
       expect(negativeRuntime.memoryLimit, kDefaultJsMemoryLimit);
       expect(unlimitedRuntime.memoryLimit, 0);
     });
 
     test('bridge rejects a TypedData payload larger than its limit', () {
-      final js = QuickJsRuntime2(memoryLimit: 1024 * 1024);
+      final js = QuickJsRuntime(memoryLimit: 1024 * 1024);
       addTearDown(js.dispose);
-      final identity = js.evaluate('(x) => x').rawResult as JSInvokable;
+      final identity = js.eval('(x) => x') as JsInvokable;
 
       expect(
         () => identity.invoke([Uint8List(2 * 1024 * 1024)]),
-        throwsA(isA<JSError>()),
+        throwsA(isA<JsError>()),
       );
-      identity.free();
+      identity.dispose();
     });
 
-    test('timeout interrupts busy loop', () {
-      final js = getJavascriptRuntime(timeout: 50);
+    test('callTimeout interrupts busy loop', () {
+      final js = createJsRuntime(
+        callTimeout: const Duration(milliseconds: 50),
+      );
       addTearDown(js.dispose);
-      final r = js.evaluate('while(true){}');
-      expect(r.isError, isTrue);
+      expect(() => js.eval('while(true){}'), throwsA(isA<JsError>()));
     }, timeout: const Timeout(Duration(seconds: 5)));
   });
 }

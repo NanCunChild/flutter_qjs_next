@@ -1,16 +1,16 @@
 part of '../web_apis.dart';
 
 /// Web API state of one JS context: retained JS function handles, Dart timers
-/// and in-flight host work. Created by [JavascriptRuntime.init] and released
-/// by [JavascriptRuntime.releaseHostCaches] before the context is freed.
+/// and in-flight host work. Created by [JsRuntime.init] and released
+/// by [JsRuntime.releaseHostCaches] before the context is freed.
 class WebApiHost {
   WebApiHost._(this._runtime, this.config);
 
-  final JavascriptRuntime _runtime;
+  final JsRuntime _runtime;
   final JsWebApis config;
-  final List<JSRef> _refs = [];
+  final List<JsRef> _refs = [];
   final Map<int, Timer> _timers = {};
-  JSInvokable? _fireTimer;
+  JsInvokable? _fireTimer;
   _FetchHost? _fetch;
   bool _disposed = false;
 
@@ -21,7 +21,7 @@ class WebApiHost {
   /// Install the configured modules into [runtime]'s current context.
   /// Takes ownership of [natives].
   static WebApiHost install(
-    JavascriptRuntime runtime,
+    JsRuntime runtime,
     JsWebApis config,
     Object? natives,
   ) {
@@ -32,7 +32,7 @@ class WebApiHost {
       host.dispose();
       rethrow;
     } finally {
-      if (natives is JSRef) natives.free();
+      if (natives is JsRef) natives.free();
     }
     return host;
   }
@@ -43,7 +43,7 @@ class WebApiHost {
 
     // Every module requires `core`, so the closure puts it first.
     final core = _load(JsWebModule.core);
-    final Map<String, JSInvokable> exports;
+    final Map<String, JsInvokable> exports;
     try {
       exports = _retain(core.invoke([natives, _coreHost()]));
     } finally {
@@ -59,8 +59,8 @@ class WebApiHost {
 
   /// Host functions a module needs, and the wiring for modules that own host
   /// state. Pure modules get an empty object.
-  Map<String, JSInvokable> _installModule(
-    JSInvokable install,
+  Map<String, JsInvokable> _installModule(
+    JsInvokable install,
     JsWebModule module,
   ) {
     if (identical(module, JsWebModule.crypto)) {
@@ -90,8 +90,8 @@ class WebApiHost {
     return _invokeModule(install, module, const {});
   }
 
-  Map<String, JSInvokable> _invokeModule(
-    JSInvokable install,
+  Map<String, JsInvokable> _invokeModule(
+    JsInvokable install,
     JsWebModule module,
     Map<String, Function> moduleHost,
   ) {
@@ -103,21 +103,19 @@ class WebApiHost {
     }
   }
 
-  JSInvokable _load(JsWebModule module) {
+  JsInvokable _load(JsWebModule module) {
     final bytecode = _bytecode[module.name] ??= _compile(
       module.name,
       module._source,
     );
-    final result = _runtime.evaluateBytecode(bytecode);
-    if (result.isError) throw result.rawResult as Object;
-    return result.rawResult as JSInvokable;
+    return _runtime.evalBytecode(bytecode) as JsInvokable;
   }
 
   /// Compile a module in a scratch engine so that the peak cost of parsing is
   /// not charged to the target runtime's memory limit. Line info is kept for
   /// stack traces; source text is not.
   static Uint8List _compile(String name, String source) {
-    final scratch = QuickJsRuntime2(
+    final scratch = QuickJsRuntime(
       memoryLimit: 0,
       webApis: const JsWebApis.none(),
     );
@@ -129,15 +127,15 @@ class WebApiHost {
   }
 
   /// Take ownership of the JS functions in a module's exports object.
-  Map<String, JSInvokable> _retain(dynamic exports) {
-    final retained = <String, JSInvokable>{};
+  Map<String, JsInvokable> _retain(dynamic exports) {
+    final retained = <String, JsInvokable>{};
     if (exports is Map) {
       exports.forEach((key, value) {
-        if (value is JSInvokable) {
+        if (value is JsInvokable) {
           _refs.add(value);
           retained['$key'] = value;
         } else {
-          JSRef.freeRecursive(value);
+          JsRef.freeRecursive(value);
         }
       });
     }
@@ -146,16 +144,16 @@ class WebApiHost {
 
   /// Run one host task (timer, network event): call into JS, then perform the
   /// microtask checkpoint unless the runtime leaves job draining to the caller.
-  void _runTask(JSInvokable? callback, List args) {
+  void _runTask(JsInvokable? callback, List args) {
     if (_disposed || callback == null) return;
     try {
       callback.invoke(args);
     } catch (e) {
-      FlutterQjsLogger.error('Web API host task failed', e);
+      JsLogger.error('Web API host task failed', e);
     }
     final runtime = _runtime;
     if (_disposed ||
-        (runtime is QuickJsRuntime2 && !runtime.autoExecutePendingJobs)) {
+        (runtime is QuickJsRuntime && !runtime.autoExecutePendingJobs)) {
       return;
     }
     try {
@@ -173,14 +171,14 @@ class WebApiHost {
   static void _log(String level, String message) {
     switch (level) {
       case 'error':
-        FlutterQjsLogger.error(message);
+        JsLogger.error(message);
       case 'warn':
-        FlutterQjsLogger.warning(message);
+        JsLogger.warning(message);
       case 'debug':
       case 'trace':
-        FlutterQjsLogger.debug(message);
+        JsLogger.debug(message);
       default:
-        FlutterQjsLogger.info(message);
+        JsLogger.info(message);
     }
   }
 

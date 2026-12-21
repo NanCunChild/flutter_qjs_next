@@ -5,12 +5,16 @@ QuickJS can compile source to bytecode and evaluate it later.
 ## Compile
 
 ```dart
-Uint8List compile(String code, String fileName,
-    {bool stripSource = false, bool asModule = false});
+Uint8List compile(
+  String code,
+  String fileName, {
+  bool stripSource = false,
+  bool asModule = false,
+});
 ```
 
-- Requires a live engine (`_ensureEngine`).  
-- On failure, throws `JSError` (parsed from the context).  
+- Requires a live engine.  
+- On failure, throws `JsError` (parsed from the context).  
 - Returned bytes are a Dart copy of the native buffer.  
 - `asModule: true` compiles an ES module; `fileName` becomes the name its
   importers resolve to. QuickJS resolves a module's imports **while compiling
@@ -20,19 +24,17 @@ Uint8List compile(String code, String fileName,
 ## Evaluate bytecode
 
 ```dart
-JsEvalResult evaluateBytecode(Uint8List bytecode);
-Future<JsEvalResult> evaluateAsyncBytecode(Uint8List bytecode);
-// async variant: Future.value(evaluateBytecode(...))
+dynamic evalBytecode(Uint8List bytecode);
 ```
 
-Same result wrapping as `evaluate` (including `autoExecutePendingJobs` drain).
+Same direct-return and exception semantics as `eval()` (returns the marshalled value or `Future` for Promises, throws `JsError` on JS exceptions, and respects `autoExecutePendingJobs`).
 
 ## Module bundles
 
 `JsModuleBundle` compiles a whole import graph once and loads it without ever
-calling the module loader. That matters most for `IsolateQjs`: QuickJS resolves
-imports synchronously, so a worker isolate that asks the spawning isolate for
-each module parks (in 1 ms steps) once per module.
+calling the module loader. That matters most for `JsIsolateRuntime`: QuickJS
+resolves imports synchronously, so avoiding cross-isolate module fetches removes
+both host round trips and runtime parsing.
 
 ```dart
 final bundle = JsModuleBundle.compileSources(
@@ -44,25 +46,26 @@ final bundle = JsModuleBundle.compileSources(
 );
 
 // In-process engine.
-final js = getJavascriptRuntime();
-await js.handlePromise(bundle.evaluate(js));
+final js = createJsRuntime();
+await js.awaitPromise(bundle.eval(js));
 
 // Worker isolate: the bundle travels with the spawn message, so the worker
 // resolves everything locally.
-final qjs = IsolateQjs(bundle: bundle);
-await qjs.evaluateBundleEntry();
+final qjs = JsIsolateRuntime(bundle: bundle);
+await qjs.evalBundleEntry();
 ```
 
 - Keys are the specifiers `import` resolves to. QuickJS normalizes only a
   leading `./` / `../` against the importing module's name, so use paths
   relative to one common root (`'main.js'`, `'lib/util.js'`).
-- `compileSources` fails with the importing module and the missing specifiers
-  when the graph is incomplete; `verify()` re-checks the load path.
+- `compileSources` fails with `JsError` naming the importing module and the
+  missing specifiers when the graph is incomplete; `verify()` re-checks the load
+  path.
 - `toBytes()` / `JsModuleBundle.fromBytes()` serialize the whole bundle, e.g.
   to ship it as an asset or cache it next to the app version that built it.
 - `install(runtime)` registers the modules in the **current context**. After
-  `softReset()` / `reinitialize()` they are gone; install again.
-- `IsolateQjs(moduleSources: {...})` is the cheaper middle ground when the
+  `softReset()` / `hardReset()` they are gone; install again.
+- `JsIsolateRuntime(moduleSources: {...})` is the cheaper middle ground when the
   sources are known but not precompiled: the worker resolves them itself (no
   round trip) but still parses on every load.
 
@@ -74,26 +77,26 @@ library module that many entry scripts import:
 
 ```dart
 // Compile in a scratch engine: compiling also registers the module there.
-final scratch = QuickJsRuntime2(webApis: const JsWebApis.none());
+final scratch = QuickJsRuntime(webApis: const JsWebApis.none());
 final lib = scratch.compile('export const answer = 42;', 'lib.js', asModule: true);
 scratch.dispose();
 
-final js = QuickJsRuntime2();
+final js = QuickJsRuntime();
 js.registerModuleBytecode(lib); // registered, not run
-final r = js.evaluate(
+final pending = js.eval(
   "import {answer} from 'lib.js'; globalThis.out = answer;",
-  name: 'main.js',
-  evalFlags: JSEvalFlag.MODULE,
+  sourceUrl: 'main.js',
+  evalMode: JsEvalMode.module,
 );
-await js.handlePromise(r);  // module evaluation is a promise
-js.evaluate('out').rawResult; // 42
+await js.awaitPromise(pending); // module evaluation is a promise
+js.eval('out');                 // 42
 ```
 
 - Register dependencies before the modules that import them. `resolve: true`
   links the module's imports immediately, so a missing dependency fails here
   instead of at the first `import`.
 - A registration belongs to the current context: after `softReset()` /
-  `reinitialize()` register again.
+  `hardReset()` register again.
 
 ## When to use
 
@@ -105,14 +108,14 @@ js.evaluate('out').rawResult; // 42
 
 - Bytecode is tied to the **QuickJS version** embedded in this package (2026-06-04). Rebuild if you change engines.  
 - Not a sandbox: bytecode can do anything source could do.  
-- Prefer `timeout` / `memoryLimit` for untrusted payloads the same as source.
+- Prefer `callTimeout` / `memoryLimit` for untrusted payloads the same as source.
 
 ## Example
 
 ```dart
-final js = getJavascriptRuntime();
+final js = createJsRuntime();
 final bc = js.compile('function add(a,b){return a+b;} add(2,3);', 'add.js');
-final r = js.evaluateBytecode(bc);
-print(r.rawResult); // 5
+final value = js.evalBytecode(bc);
+print(value); // 5
 js.dispose();
 ```

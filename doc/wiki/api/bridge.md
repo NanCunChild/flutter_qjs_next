@@ -3,17 +3,16 @@
 ## Register a Dart handler
 
 ```dart
-js.onMessage('log', (args) {
+final registered = js.onMessage('log', (args) {
   print(args); // often List/Map after JSON decode
 });
-
-// equivalent:
-js.setupBridge('log', (args) { ... });
 ```
 
-- `setupBridge` returns `false` if the channel name is **already** registered for this engine id.  
-- Registrations live in a static map keyed by `getEngineInstanceId()`.  
-- `dispose()` / `disposeChannelFunctions()` / `reinitialize()` clear or replace that entry.
+- `onMessage` returns `true` when the channel is registered, or `false` if the channel name is **already** registered for this engine id.  
+- Inspect registrations with **`js.hasChannel('log')`** and **`js.registeredChannels`** (read-only `Set<String>`).  
+- `dispose()` / `softReset()` / `hardReset()` clear registrations for this runtime.
+
+> Legacy `setupBridge(...)` and `JsRuntime.channelFunctionsRegistered` remain available as `@Deprecated` shims through 1.x.
 
 ## Call from JavaScript
 
@@ -22,41 +21,37 @@ sendMessage('log', JSON.stringify([1, 2, 3]));
 // or a non-JSON string; Dart keeps the raw string if decode fails
 ```
 
-`sendMessage` is installed on the JS global during `initChannelFunctions`.
+`sendMessage` is installed on the JS global during runtime `init()`.
 
 ## Handler signature and return values
 
 ```dart
-void Function(dynamic args) // setupBridge
-// onMessage accepts dynamic Function(dynamic args) — may be async
+dynamic Function(dynamic args) // may be sync or async (Future)
 ```
 
-If the Dart function **returns a value**, it is marshalled back to the JS `sendMessage` call site (including `Future` → Promise when the marshalling path supports it). The example app uses async handlers that return data or `Future.error` for rejection.
+If the Dart function **returns a value**, it is marshalled back to the JS `sendMessage` call site (including `Future` → Promise). Returning a rejected `Future` (or throwing) rejects the JS Promise with the error.
 
 See recipe: [Async bridge + Promise](../recipes/async-bridge.md).
 
-## Deprecated: Dart → JS `sendMessage`
+## Host functions on `JsIsolateRuntime`
+
+For background-isolate runtimes, register host functions via the constructor or `setHostFunctions`:
 
 ```dart
-@Deprecated('Prefer JS-side sendMessage bridges; string eval is unsafe')
-js.sendMessage(channelName: 'x', args: ['a', 'b']);
+final qjs = JsIsolateRuntime(
+  hostFunctions: {
+    'fetchSecret': (String key) async => await lookup(key),
+  },
+);
 ```
 
-This builds a string and `evaluate`s it. Prefer registering a bridge and invoking from JS, or evaluate your own carefully escaped script.
-
-## Host context maps
-
-```dart
-js.localContext; // Map — free-form per-engine storage for your own code
-js.dartContext;  // Map — free for app data; cleared on reinitialize()
-```
-
-Do not put undisposed native handles only in these maps without cleanup.
+Host functions are exposed as globals inside the worker context, scoped to the worker session, and automatically cancelled on `interrupt()` / `terminate()`.
 
 ## Security notes
 
 - Channel names and payloads from user scripts are **untrusted**.  
 - Do not expose privileged host APIs on open channel names.  
 - Prefer structured validation of `args` before use.  
+- Do not build JS code strings from untrusted inputs (the legacy Dart-to-JS `sendMessage(channelName:, args:)` helper is deprecated for this reason).
 
 More: [Security](../guides/security.md).

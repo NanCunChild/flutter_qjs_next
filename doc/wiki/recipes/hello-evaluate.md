@@ -1,17 +1,22 @@
-# Recipe: Hello evaluate
+# Recipe: Hello eval
 
 ## Goal
 
 Run one expression and read the result.
 
 ```dart
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 
 void main() {
-  final js = getJavascriptRuntime(timeout: 3000);
-  final r = js.evaluate('Math.trunc(Math.random() * 100).toString()');
-  print('ok=${!r.isError} value=${r.stringResult} raw=${r.rawResult}');
-  js.dispose();
+  final js = createJsRuntime(callTimeout: const Duration(seconds: 3));
+  try {
+    final value = js.eval('Math.trunc(Math.random() * 100)');
+    print('value=$value');
+  } on JsError catch (e) {
+    print('error=${e.message}');
+  } finally {
+    js.dispose();
+  }
 }
 ```
 
@@ -20,6 +25,6 @@ In Flutter, put create/dispose on a `State` or service (see [Getting Started](..
 ## Checklist
 
 - [ ] Dependency added, `flutter pub get`  
-- [ ] Import `flutter_qjs.dart`  
+- [ ] Import `package:flutter_qjs_next/flutter_qjs_next.dart`  
 - [ ] `dispose()` called  
-- [ ] Smoke test: `flutter test` with a tiny evaluate (under a Flutter app / `example/`)  
+- [ ] Smoke test: `flutter test` with a tiny `eval` (under a Flutter app / `example/`)  

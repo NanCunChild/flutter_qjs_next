@@ -2,12 +2,12 @@
 
 ## Goal
 
-JS calls Dart via `sendMessage`, Dart returns async data, JS `await`s a Promise, Dart awaits the final value with `handlePromise`.
+JS calls Dart via `sendMessage`, Dart returns async data, JS `await`s a Promise, Dart awaits the final value with `awaitPromise`.
 
 Pattern from `example/lib/main.dart`.
 
 ```dart
-final js = getJavascriptRuntime(timeout: 10000);
+final js = createJsRuntime(callTimeout: const Duration(seconds: 10));
 
 js.onMessage('getDataAsync', (args) async {
   await Future.delayed(const Duration(milliseconds: 50));
@@ -20,8 +20,8 @@ js.onMessage('asyncWithError', (_) async {
   return Future.error('Some error');
 });
 
-Future<String> run() async {
-  final pending = await js.evaluateAsync('''
+Future<Object?> run() async {
+  final pending = js.eval('''
     async function test() {
       var asyncResult = await sendMessage(
         "getDataAsync",
@@ -37,9 +37,7 @@ Future<String> run() async {
     }
     test();
   ''');
-  js.executePendingJob();
-  final done = await js.handlePromise(pending);
-  return done.stringResult;
+  return js.awaitPromise(pending, timeout: const Duration(seconds: 5));
 }
 
 // later:
@@ -49,5 +47,5 @@ Future<String> run() async {
 ## Notes
 
 - Prefer JSON strings for structured args (auto-decoded in the bridge).  
-- Pump jobs if needed (`executePendingJob` / auto drain).  
-- Use `handlePromise` timeout for safety: `handlePromise(r, timeout: Duration(seconds: 5))`.  
+- `awaitPromise` pumps QuickJS pending jobs automatically every 4 ms and cancels the pump cleanly on completion or timeout.  
+- Always pass a `timeout` to `awaitPromise` for safety.  

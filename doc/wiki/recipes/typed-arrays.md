@@ -7,8 +7,7 @@ Move binary data without per-element marshalling.
 ## JS → Dart
 
 ```dart
-final r = js.evaluate('new Uint8Array([1, 2, 255, 0])');
-final bytes = r.rawResult as Uint8List;
+final bytes = js.eval('new Uint8Array([1, 2, 255, 0])') as Uint8List;
 // [1, 2, 255, 0]
 ```
 
@@ -18,10 +17,27 @@ final bytes = r.rawResult as Uint8List;
 import 'dart:typed_data';
 
 final data = Uint8List.fromList([9, 8, 7]);
-final lenFn = js.evaluate('(v) => v.length').rawResult as JSInvokable;
-final n = lenFn.invoke([data]);
-lenFn.free();
-// n == 3
+final lenFn = js.eval('(v) => v.length') as JsInvokable;
+try {
+  final n = lenFn.invoke([data]);
+  // n == 3
+} finally {
+  lenFn.dispose();
+}
+```
+
+## Native-buffer zero-copy handoff (`diagnostics.dart`)
+
+```dart
+import 'package:flutter_qjs_next/diagnostics.dart';
+
+final transfer = JsTypedArrayTransfer.of(JsTypedArrayKind.uint8, 4096);
+try {
+  transfer.bytes.fillRange(0, 4096, 7);
+  consumeFn.invoke([transfer]); // transfers ownership to QuickJS
+} finally {
+  transfer.dispose(); // no-op if already transferred; frees native buffer on error
+}
 ```
 
 ## Tests

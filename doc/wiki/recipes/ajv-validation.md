@@ -8,18 +8,18 @@ Reference implementation: `example/lib/ajv_example.dart` + `example/assets/js/aj
 
 ## Steps (summary)
 
-1. Create or reuse a `JavascriptRuntime`.  
+1. Create or reuse a `JsRuntime`.  
 2. Ensure globals expected by the bundle (`window` / `global` / `globalThis` as needed).  
-3. `rootBundle.loadString('assets/js/ajv.js')` then `evaluate` the source once.  
+3. `rootBundle.loadString('assets/js/ajv.js')` then `eval` the source once.  
 4. Construct `Ajv`, `addSchema`, call `validate`.  
-5. Prefer **`evaluateJson`** for large validation result trees when applicable.  
+5. Prefer **`evalJson`** for large validation result trees when applicable.  
 6. Keep the same runtime for the session so AJV loads once.
 
 ```dart
 // Sketch — see example for full UI wiring
-js.evaluate('var window = global = globalThis;');
-js.evaluate(ajvSource);
-js.evaluate('''
+js.eval('var window = global = globalThis;');
+js.eval(ajvSource);
+js.eval('''
   var ajv = new global.Ajv({ allErrors: true, coerceTypes: true });
   // addSchema(...); validate(...)
 ''');

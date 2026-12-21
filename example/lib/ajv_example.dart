@@ -4,13 +4,13 @@ import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_qjs_next/flutter_qjs.dart';
+import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 
 import 'ajv_result_screen.dart';
 import 'form.dart';
 
 class AjvExample extends StatefulWidget {
-  final JavascriptRuntime jsRuntime;
+  final JsRuntime jsRuntime;
   const AjvExample(this.jsRuntime, {super.key});
 
   @override
@@ -35,21 +35,21 @@ class _AjvExampleState extends State<AjvExample> {
 // Platform messages are asynchronous, so we initialize in an async method.
   Future<void> initJsEngine() async {
     // loads ajv only once into the jsRuntime
-    var ajvIsLoaded = widget.jsRuntime
-        .evaluate("""var ajvIsLoaded = (typeof ajv == 'undefined') ? 
+    final ajvIsLoaded = widget.jsRuntime
+        .eval("""var ajvIsLoaded = (typeof ajv == 'undefined') ? 
           "0" : "1"; ajvIsLoaded;
-        """).stringResult;
+        """).toString();
     if (kDebugMode) {
-      FlutterQjsLogger.debug('AJV is loaded $ajvIsLoaded');
+      JsLogger.debug('AJV is loaded $ajvIsLoaded');
     }
     if (ajvIsLoaded == "0") {
       try {
         String ajvJS = await rootBundle.loadString("assets/js/ajv.js");
 
-        widget.jsRuntime.evaluate("""var window = global = globalThis;""");
+        widget.jsRuntime.eval("""var window = global = globalThis;""");
 
-        widget.jsRuntime.evaluate(ajvJS);
-        widget.jsRuntime.evaluate("""
+        widget.jsRuntime.eval(ajvJS);
+        widget.jsRuntime.eval("""
                     var ajv = new global.Ajv({ allErrors: true, coerceTypes: true });
                     ajv.addSchema(
                       {
@@ -82,7 +82,7 @@ class _AjvExampleState extends State<AjvExample> {
       """);
       } on PlatformException catch (e) {
         if (kDebugMode) {
-          FlutterQjsLogger.error('Failed to init js engine', e.details);
+          JsLogger.error('Failed to init js engine', e.details);
         }
       }
     }
@@ -107,15 +107,16 @@ class _AjvExampleState extends State<AjvExample> {
                          );
                          JSON.stringify(ajv.errors);
                          """;
-      JsEvalResult jsResult = widget.jsRuntime.evaluate(expression);
+      final jsResultStr =
+          widget.jsRuntime.eval(expression)?.toString() ?? 'null';
 
       WidgetsBinding.instance.addPostFrameCallback((_) {
         setState(() {
-          _jsResult = jsResult.stringResult;
+          _jsResult = jsResultStr;
         });
       });
 
-      final valueResult = json.decode(jsResult.stringResult);
+      final valueResult = json.decode(jsResultStr);
 
       final List<ValidationResult> result = ValidationResult.listFromJson(
           valueResult is int ? [] : valueResult ?? []);
