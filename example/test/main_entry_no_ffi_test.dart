@@ -39,12 +39,9 @@ Set<String> _extractExportedShowNames(String source) {
   return names;
 }
 
-/// Scans non-deprecated public member headers inside [className] in [source]
-/// and returns any lines referencing `dart:ffi` types.
-List<String> _findNonDeprecatedFfiSignaturesInClass(
-  String source,
-  String className,
-) {
+/// Scans ALL public member headers inside [className] in [source] and returns
+/// any lines referencing `dart:ffi` types.
+List<String> _findPublicFfiSignaturesInClass(String source, String className) {
   final lines = source.split('\n');
   final ffiTypeRe = RegExp(
     r'\b(Pointer|NativeType|Opaque|Struct|Union|DynamicLibrary|'
@@ -55,7 +52,6 @@ List<String> _findNonDeprecatedFfiSignaturesInClass(
   );
   var inClass = false;
   var braceDepth = 0;
-  var pendingDeprecated = false;
   final violations = <String>[];
 
   for (var i = 0; i < lines.length; i++) {
@@ -72,11 +68,8 @@ List<String> _findNonDeprecatedFfiSignaturesInClass(
     // Track class-level member declarations (depth == 1).
     if (braceDepth == 1) {
       if (trimmed.isEmpty || trimmed.startsWith('//')) {
-        // Keep pendingDeprecated across comments/blank lines.
+        // Skip comments and blank lines.
       } else if (trimmed.startsWith('@')) {
-        if (trimmed.startsWith('@Deprecated')) {
-          pendingDeprecated = true;
-        }
         // Consume multi-line annotation arguments until parentheses balance.
         var parenDepth =
             '('.allMatches(trimmed).length - ')'.allMatches(trimmed).length;
@@ -102,14 +95,12 @@ List<String> _findNonDeprecatedFfiSignaturesInClass(
         final header = headerBuf.toString();
         final sigPart = header.split(RegExp(r'\{|=>|;')).first.trim();
         final sigNoGenerics = sigPart.replaceAll(RegExp(r'<[^>]*>'), '');
-        final isPrivate =
-            RegExp(r'(?:^|\s)_[A-Za-z0-9_]+(?:\s*\(|\s*$|(?:\s*=))')
-                .hasMatch(sigNoGenerics.split('(').first.trim());
-        if (!pendingDeprecated && !isPrivate && ffiTypeRe.hasMatch(sigPart)) {
+        final isPrivate = RegExp(
+          r'(?:^|\s)_[A-Za-z0-9_]+(?:\s*\(|\s*$|(?:\s*=))',
+        ).hasMatch(sigNoGenerics.split('(').first.trim());
+        if (!isPrivate && ffiTypeRe.hasMatch(sigPart)) {
           violations.add('$className:$startLine: $sigPart');
         }
-        pendingDeprecated = false;
-        // Advance braceDepth across all lines consumed by this member header.
         for (var k = i; k <= j; k++) {
           braceDepth +=
               '{'.allMatches(lines[k]).length - '}'.allMatches(lines[k]).length;
@@ -117,7 +108,6 @@ List<String> _findNonDeprecatedFfiSignaturesInClass(
         i = j;
         if (braceDepth <= 0) {
           inClass = false;
-          pendingDeprecated = false;
         }
         continue;
       }
@@ -126,7 +116,6 @@ List<String> _findNonDeprecatedFfiSignaturesInClass(
     braceDepth += '{'.allMatches(line).length - '}'.allMatches(line).length;
     if (braceDepth <= 0) {
       inClass = false;
-      pendingDeprecated = false;
     }
   }
   return violations;
@@ -135,51 +124,79 @@ List<String> _findNonDeprecatedFfiSignaturesInClass(
 void main() {
   final root = _packageRoot();
 
-  test(
-      'flutter_qjs_next.dart exports exact 27 canonical symbols with zero dart:ffi',
-      () {
-    final mainEntry =
-        File('${root.path}/lib/flutter_qjs_next.dart').readAsStringSync();
+  test('lib/ exposes only flutter_qjs_next.dart and diagnostics.dart', () {
+    final libDir = Directory('${root.path}/lib');
+    final topLevelNames = libDir
+        .listSync()
+        .map((e) => e.uri.pathSegments.where((s) => s.isNotEmpty).last)
+        .toSet();
+    expect(
+      topLevelNames,
+      {'flutter_qjs_next.dart', 'diagnostics.dart', 'fix_data.yaml', 'src'},
+    );
+  });
 
-    expect(mainEntry.contains("import 'dart:ffi'"), isFalse);
-    expect(mainEntry.contains("export 'dart:ffi'"), isFalse);
-    expect(mainEntry.contains("package:ffi/"), isFalse);
-
-    final exported = _extractExportedShowNames(mainEntry);
-    const expectedMainSymbols = <String>{
-      'createJsRuntime',
-      'JsRuntime',
-      'QuickJsRuntime',
-      'JsIsolateRuntime',
-      'JsEvalMode',
-      'JsError',
-      'JsErrorCode',
-      'JsInvokable',
-      'JsInterruptHandle',
-      'JsInterruptReason',
-      'JsResourceUsage',
-      'JsMemoryUsage',
-      'JsRuntimePool',
-      'JsRuntimePoolConfig',
-      'JsResetMode',
-      'JsModuleBundle',
-      'JsWebApis',
-      'JsWebModule',
-      'JsFetchOptions',
-      'JsFetchRequest',
-      'JsFetchResponse',
-      'JsFetchHandler',
-      'JsLogger',
-      'JsLogLevel',
-      'JsLogHandler',
-      'kDefaultJsMemoryLimit',
-      'kDefaultJsStackSize',
-    };
-    expect(exported, expectedMainSymbols);
+  test('no Dart file under lib/ carries leftover @Deprecated annotations', () {
+    final libDir = Directory('${root.path}/lib');
+    final hits = <String>[];
+    for (final entity in libDir.listSync(recursive: true)) {
+      if (entity is File && entity.path.endsWith('.dart')) {
+        final content = entity.readAsStringSync();
+        if (content.contains('@Deprecated')) {
+          hits.add(entity.path);
+        }
+      }
+    }
+    expect(hits, isEmpty, reason: 'Leftover @Deprecated found in: $hits');
   });
 
   test(
-    'no non-deprecated public signature of main-entry classes leaks dart:ffi types',
+    'flutter_qjs_next.dart exports exact 27 canonical symbols with zero dart:ffi',
+    () {
+      final mainEntry = File(
+        '${root.path}/lib/flutter_qjs_next.dart',
+      ).readAsStringSync();
+
+      expect(mainEntry.contains("import 'dart:ffi'"), isFalse);
+      expect(mainEntry.contains("export 'dart:ffi'"), isFalse);
+      expect(mainEntry.contains("package:ffi/"), isFalse);
+
+      final exported = _extractExportedShowNames(mainEntry);
+      const expectedMainSymbols = <String>{
+        'createJsRuntime',
+        'JsRuntime',
+        'QuickJsRuntime',
+        'JsIsolateRuntime',
+        'JsEvalMode',
+        'JsError',
+        'JsErrorCode',
+        'JsInvokable',
+        'JsInterruptHandle',
+        'JsInterruptReason',
+        'JsResourceUsage',
+        'JsMemoryUsage',
+        'JsRuntimePool',
+        'JsRuntimePoolConfig',
+        'JsResetMode',
+        'JsModuleBundle',
+        'JsWebApis',
+        'JsWebModule',
+        'JsFetchOptions',
+        'JsFetchRequest',
+        'JsFetchResponse',
+        'JsFetchHandler',
+        'JsLogger',
+        'JsLogLevel',
+        'JsLogHandler',
+        'kDefaultJsMemoryLimit',
+        'kDefaultJsStackSize',
+      };
+      expect(exported, expectedMainSymbols);
+    },
+  );
+
+  test(
+    'no public signature of any main-entry class leaks dart:ffi types',
     () {
       final checks = <String, List<String>>{
         'lib/src/runtime_base.dart': ['JsRuntime'],
@@ -188,7 +205,7 @@ void main() {
         'lib/src/quickjs/object.dart': [
           'JsError',
           'JsErrorCode',
-          'JsInvokable'
+          'JsInvokable',
         ],
         'lib/src/quickjs/ffi.dart': [
           'JsInterruptHandle',
@@ -211,23 +228,23 @@ void main() {
         final source = File('${root.path}/${entry.key}').readAsStringSync();
         for (final className in entry.value) {
           allViolations.addAll(
-            _findNonDeprecatedFfiSignaturesInClass(source, className),
+            _findPublicFfiSignaturesInClass(source, className),
           );
         }
       }
       expect(
         allViolations,
         isEmpty,
-        reason:
-            'Non-deprecated main-entry signatures must not expose dart:ffi:\n'
+        reason: 'Main-entry public signatures must not expose dart:ffi:\n'
             '${allViolations.join('\n')}',
       );
     },
   );
 
-  test('diagnostics.dart exports exact 14 diagnostics/low-level symbols', () {
-    final diagEntry =
-        File('${root.path}/lib/diagnostics.dart').readAsStringSync();
+  test('diagnostics.dart exports exact 13 diagnostics/low-level symbols', () {
+    final diagEntry = File(
+      '${root.path}/lib/diagnostics.dart',
+    ).readAsStringSync();
     final exported = _extractExportedShowNames(diagEntry);
     const expectedDiagSymbols = <String>{
       'JsNativeHeapUsage',
@@ -235,7 +252,6 @@ void main() {
       'trimNativeHeap',
       'JsBridgeStats',
       'readBridgeStatsReport',
-      'readBridgeStats',
       'resetBridgeStats',
       'JsTypedArrayTransfer',
       'JsTypedArrayKind',

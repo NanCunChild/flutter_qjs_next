@@ -7,7 +7,7 @@ import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  group('1.7.0 canonical public API (flutter_qjs_next.dart)', () {
+  group('2.0.0 canonical public API (flutter_qjs_next.dart)', () {
     test('createJsRuntime, eval*, awaitPromise, channels, hardReset', () async {
       final JsRuntime rt = createJsRuntime(
         callTimeout: const Duration(seconds: 2),
@@ -64,7 +64,7 @@ void main() {
       expect(rt.evalJsonBatch(['1 + 1', '"ok"', '[3]']), [
         2,
         'ok',
-        [3]
+        [3],
       ]);
 
       // awaitPromise on non-Promise and Promise rejection.
@@ -102,9 +102,7 @@ void main() {
       expect(rt.hasChannel('ch2'), isFalse);
     });
 
-    test(
-        'callTimeout sub-millisecond ceiling, zero disable, and mutual exclusion',
-        () {
+    test('callTimeout sub-millisecond ceiling and zero disable', () {
       // Sub-millisecond positive duration rounds up to 1 ms and interrupts busy loop.
       final subMs = QuickJsRuntime(
         callTimeout: const Duration(microseconds: 500),
@@ -130,16 +128,6 @@ void main() {
       );
       addTearDown(off.dispose);
       expect(off.eval('1 + 1'), 2);
-
-      // Passing both callTimeout and legacy timeout throws ArgumentError.
-      expect(
-        () => QuickJsRuntime(
-          callTimeout: const Duration(milliseconds: 100),
-          // ignore: deprecated_member_use
-          timeout: 100,
-        ),
-        throwsArgumentError,
-      );
     });
 
     test('awaitPromise timeout stops 4 ms pump timer immediately', () async {
@@ -169,55 +157,59 @@ void main() {
       expect(js.debugReferenceCount, before);
     });
 
-    test('JsRuntimePool with const JsRuntimePoolConfig(callTimeout:)',
-        () async {
-      const config = JsRuntimePoolConfig(
-        callTimeout: Duration(seconds: 2),
-        resetMode: JsResetMode.hard,
-        webApis: JsWebApis.none(),
-      );
-      expect(config.callTimeout, const Duration(seconds: 2));
-      expect(config.resetMode, JsResetMode.hard);
+    test(
+      'JsRuntimePool with const JsRuntimePoolConfig(callTimeout:)',
+      () async {
+        const config = JsRuntimePoolConfig(
+          callTimeout: Duration(seconds: 2),
+          resetMode: JsResetMode.hard,
+          webApis: JsWebApis.none(),
+        );
+        expect(config.callTimeout, const Duration(seconds: 2));
+        expect(config.resetMode, JsResetMode.hard);
 
-      final pool = JsRuntimePool(maxSize: 1, config: config);
-      addTearDown(pool.dispose);
-      final v = await pool.withEngine((js) => js.eval('3 * 14'));
-      expect(v, 42);
-      expect(pool.resetCount, 1);
-    });
+        final pool = JsRuntimePool(maxSize: 1, config: config);
+        addTearDown(pool.dispose);
+        final v = await pool.withEngine((js) => js.eval('3 * 14'));
+        expect(v, 42);
+        expect(pool.resetCount, 1);
+      },
+    );
 
-    test('JsIsolateRuntime canonical eval, hostFunctions, metrics, and dispose',
-        () async {
-      final bundle = JsModuleBundle.compileSources(
-        entry: 'entry.js',
-        sources: {'entry.js': 'globalThis.fromBundle = 99;'},
-      );
-      final iso = JsIsolateRuntime(
-        bundle: bundle,
-        callTimeout: const Duration(seconds: 2),
-        hostFunctions: {'add': (int a, int b) => a + b},
-      );
+    test(
+      'JsIsolateRuntime canonical eval, hostFunctions, metrics, and dispose',
+      () async {
+        final bundle = JsModuleBundle.compileSources(
+          entry: 'entry.js',
+          sources: {'entry.js': 'globalThis.fromBundle = 99;'},
+        );
+        final iso = JsIsolateRuntime(
+          bundle: bundle,
+          callTimeout: const Duration(seconds: 2),
+          hostFunctions: {'add': (int a, int b) => a + b},
+        );
 
-      await iso.evalBundleEntry();
-      expect(await iso.eval('globalThis.fromBundle'), 99);
-      expect(await iso.eval('add(19, 23)'), 42);
-      expect(
-        await iso.eval(
-          "import { v } from './m.js'; globalThis.mv = v;",
-          sourceUrl: 'run.mjs',
-          evalMode: JsEvalMode.module,
-          moduleSources: {'m.js': 'export const v = 5;'},
-        ),
-        isNull,
-      );
-      expect(await iso.eval('globalThis.mv'), 5);
-      expect(iso.getResourceUsage(), isNotNull);
-      expect(await iso.getMemoryUsage(), isNotNull);
+        await iso.evalBundleEntry();
+        expect(await iso.eval('globalThis.fromBundle'), 99);
+        expect(await iso.eval('add(19, 23)'), 42);
+        expect(
+          await iso.eval(
+            "import { v } from './m.js'; globalThis.mv = v;",
+            sourceUrl: 'run.mjs',
+            evalMode: JsEvalMode.module,
+            moduleSources: {'m.js': 'export const v = 5;'},
+          ),
+          isNull,
+        );
+        expect(await iso.eval('globalThis.mv'), 5);
+        expect(iso.getResourceUsage(), isNotNull);
+        expect(await iso.getMemoryUsage(), isNotNull);
 
-      // dispose() is terminal (cannot reopen, unlike close()).
-      await iso.dispose(grace: const Duration(milliseconds: 300));
-      await expectLater(iso.eval('1'), throwsStateError);
-    });
+        // dispose() is terminal (cannot reopen, unlike close()).
+        await iso.dispose(grace: const Duration(milliseconds: 300));
+        await expectLater(iso.eval('1'), throwsStateError);
+      },
+    );
 
     test('JsInterruptHandle.getResourceUsage and JsLogger', () {
       final handle = JsInterruptHandle.create();
@@ -247,63 +239,71 @@ void main() {
     });
   });
 
-  group('1.7.0 diagnostics entrypoint (diagnostics.dart)', () {
+  group('2.0.0 diagnostics entrypoint (diagnostics.dart)', () {
     test(
-        'JsBridgeStats, resetBridgeStats, JsTypedArrayKind, JsTypedArrayTransfer.of',
-        () {
-      expect(JsTypedArrayKind.uint8Clamped.bytesPerElement, 1);
-      expect(JsTypedArrayKind.int8.bytesPerElement, 1);
-      expect(JsTypedArrayKind.uint8.bytesPerElement, 1);
-      expect(JsTypedArrayKind.int16.bytesPerElement, 2);
-      expect(JsTypedArrayKind.uint16.bytesPerElement, 2);
-      expect(JsTypedArrayKind.int32.bytesPerElement, 4);
-      expect(JsTypedArrayKind.uint32.bytesPerElement, 4);
-      expect(JsTypedArrayKind.bigInt64.bytesPerElement, 8);
-      expect(JsTypedArrayKind.bigUint64.bytesPerElement, 8);
-      expect(JsTypedArrayKind.float16.bytesPerElement, 2);
-      expect(JsTypedArrayKind.float32.bytesPerElement, 4);
-      expect(JsTypedArrayKind.float64.bytesPerElement, 8);
+      'JsBridgeStats, resetBridgeStats, JsTypedArrayKind, JsTypedArrayTransfer',
+      () {
+        expect(JsTypedArrayKind.uint8Clamped.bytesPerElement, 1);
+        expect(JsTypedArrayKind.int8.bytesPerElement, 1);
+        expect(JsTypedArrayKind.uint8.bytesPerElement, 1);
+        expect(JsTypedArrayKind.int16.bytesPerElement, 2);
+        expect(JsTypedArrayKind.uint16.bytesPerElement, 2);
+        expect(JsTypedArrayKind.int32.bytesPerElement, 4);
+        expect(JsTypedArrayKind.uint32.bytesPerElement, 4);
+        expect(JsTypedArrayKind.bigInt64.bytesPerElement, 8);
+        expect(JsTypedArrayKind.bigUint64.bytesPerElement, 8);
+        expect(JsTypedArrayKind.float16.bytesPerElement, 2);
+        expect(JsTypedArrayKind.float32.bytesPerElement, 4);
+        expect(JsTypedArrayKind.float64.bytesPerElement, 8);
 
-      resetBridgeStats();
-      final transfer = JsTypedArrayTransfer.of(JsTypedArrayKind.int32, 4);
-      expect(transfer.kind, JsTypedArrayKind.int32);
-      expect(transfer.byteLength, 16);
-      transfer.bytes.buffer.asInt32List().setAll(0, [10, 20, 30, 40]);
+        resetBridgeStats();
+        final transfer = JsTypedArrayTransfer.of(JsTypedArrayKind.int32, 4);
+        expect(transfer.kind, JsTypedArrayKind.int32);
+        expect(transfer.byteLength, 16);
+        transfer.bytes.buffer.asInt32List().setAll(0, [10, 20, 30, 40]);
 
-      final js = QuickJsRuntime(webApis: const JsWebApis.none());
-      addTearDown(js.dispose);
-      final fn = js.eval('(a) => [a instanceof Int32Array, a[0] + a[3]]')
-          as JsInvokable;
-      try {
-        expect(fn.invoke([transfer]), [true, 50]);
-        expect(transfer.transferred, isTrue);
-      } finally {
-        fn.dispose();
-      }
+        final js = QuickJsRuntime(webApis: const JsWebApis.none());
+        addTearDown(js.dispose);
+        final fn = js.eval('(a) => [a instanceof Int32Array, a[0] + a[3]]')
+            as JsInvokable;
+        try {
+          expect(fn.invoke([transfer]), [true, 50]);
+          expect(transfer.transferred, isTrue);
+        } finally {
+          fn.dispose();
+        }
 
-      final stats = readBridgeStatsReport();
-      expect(stats.allocCalls, greaterThanOrEqualTo(1));
-      expect(stats.allocBytes, greaterThanOrEqualTo(16));
-      expect(stats.ownedTypedArrayCalls, greaterThanOrEqualTo(1));
-      expect(stats.toMap(), stats.toJson());
-      expect(stats, readBridgeStatsReport());
+        // Direct pointer constructor also takes typed JsTypedArrayKind.
+        final rawPtr = jsAllocBuffer(4);
+        final direct = JsTypedArrayTransfer(rawPtr, 4, JsTypedArrayKind.uint8);
+        expect(direct.kind, JsTypedArrayKind.uint8);
+        direct.dispose();
 
-      expect(
-        () => JsTypedArrayTransfer.of(JsTypedArrayKind.float64, -1),
-        throwsArgumentError,
-      );
-    });
+        final stats = readBridgeStatsReport();
+        expect(stats.allocCalls, greaterThanOrEqualTo(2));
+        expect(stats.allocBytes, greaterThanOrEqualTo(20));
+        expect(stats.ownedTypedArrayCalls, greaterThanOrEqualTo(1));
+        expect(stats.toMap(), stats.toJson());
+        expect(stats, readBridgeStatsReport());
+
+        expect(
+          () => JsTypedArrayTransfer.of(JsTypedArrayKind.float64, -1),
+          throwsArgumentError,
+        );
+      },
+    );
 
     test(
-        'QuickJsRuntimeDiagnostics: debugReferenceCount, debugEventLoopPort, evalRaw',
-        () {
-      final js = QuickJsRuntime(webApis: const JsWebApis.none());
-      addTearDown(js.dispose);
+      'QuickJsRuntimeDiagnostics: debugReferenceCount, debugEventLoopPort, evalRaw',
+      () {
+        final js = QuickJsRuntime(webApis: const JsWebApis.none());
+        addTearDown(js.dispose);
 
-      expect(js.debugReferenceCount, greaterThanOrEqualTo(1));
-      expect(js.debugEventLoopPort, isNotNull);
-      expect(js.evalRaw('10 + 32', rawEvalFlags: 0), 42);
-    });
+        expect(js.debugReferenceCount, greaterThanOrEqualTo(1));
+        expect(js.debugEventLoopPort, isNotNull);
+        expect(js.evalRaw('10 + 32', rawEvalFlags: 0), 42);
+      },
+    );
 
     test('jsAllocBuffer / jsMemcpy / jsFreeBuffer & JsNativeHeapUsage', () {
       resetBridgeStats();
