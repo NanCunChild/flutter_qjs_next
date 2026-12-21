@@ -19,7 +19,7 @@ import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 // Coverage (concrete work items)
 // ------------------------------
 // 1. Pool lease pressure
-//    - Many concurrent [JsEnginePool.withEngine] / acquire-release cycles.
+//    - Many concurrent [JsRuntimePool.withRuntime] / acquire-release cycles.
 //    - Waiters when pool is saturated (bounded maxSize).
 //    - Optional resetOnRelease reinitialize churn between tenants.
 //
@@ -497,14 +497,14 @@ Future<SoakStressResult> runSoakStress({
       }
 
       final engines = <Map<String, dynamic>>[];
-      for (final js in pool.idleEngines) {
+      for (final js in pool.idleRuntimes) {
         engines.add(sampleEngine(js));
       }
       if (engines.isEmpty) {
         // Pool saturated: borrow one engine so handle / heap growth is still
         // observed under sustained load, not only when workers drain.
         try {
-          await pool.withEngine(
+          await pool.withRuntime(
             (js) async => engines.add(sampleEngine(js)),
             acquireTimeout: const Duration(seconds: 2),
           );
@@ -629,7 +629,7 @@ Future<SoakStressResult> runSoakStress({
   Future<void> worker(int id) async {
     while (!aborted && DateTime.now().isBefore(stopAt)) {
       try {
-        await pool.withEngine((js) async {
+        await pool.withRuntime((js) async {
           for (var i = 0; i < cfg.opsPerBurst; i++) {
             if (aborted) return;
             final kind = _pickOp(rng, cfg.workloadProfile);
@@ -663,7 +663,7 @@ Future<SoakStressResult> runSoakStress({
           junk.add(Uint8List(256 * 1024));
         }
         junk.clear();
-        for (final js in pool.idleEngines) {
+        for (final js in pool.idleRuntimes) {
           js.runGC();
         }
         await Future<void>.delayed(const Duration(milliseconds: 200));
@@ -1717,7 +1717,7 @@ Future<String> _writeDump({
     if (pool.idleCount > 0 ||
         pool.size < pool.maxSize ||
         pool.inUseCount == 0) {
-      await pool.withEngine((js) async {
+      await pool.withRuntime((js) async {
         js.runGC();
         memLines.add('sample engine: ${js.engineInstanceId}');
         memLines.add('  memoryUsage: ${js.getMemoryUsage()}');

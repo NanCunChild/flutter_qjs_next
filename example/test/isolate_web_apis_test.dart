@@ -186,7 +186,7 @@ void main() {
           );
 
           // 4) Graceful close() + reopen recreates host allowUrl bridge cleanly.
-          expect(await runtime.close(), isTrue);
+          await runtime.close();
           hostSeenPaths.clear();
           final afterReopen = await runtime.eval('''
             fetch('$base/ok').then(r => r.text())

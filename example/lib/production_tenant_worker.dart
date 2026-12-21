@@ -123,7 +123,7 @@ class ProductionTenantWorker {
         'exceeds maxEvaluateJsonChars=${payloadBudget.maxEvaluateJsonChars}',
       );
     }
-    return _pool.withEngine((js) async {
+    return _pool.withRuntime((js) async {
       setup?.call(js);
       if (asJson) {
         return js.evalJson(source);
@@ -141,7 +141,7 @@ class ProductionTenantWorker {
     void Function(JsRuntime js)? setup,
   }) {
     _ensureOpen();
-    return _pool.withEngine((js) async {
+    return _pool.withRuntime((js) async {
       setup?.call(js);
       final fn = js.eval(functionSource);
       if (fn is! JsInvokable) {
@@ -179,7 +179,7 @@ class ProductionTenantWorker {
         'exceeds maxDartToJsBytes=${payloadBudget.maxDartToJsBytes}',
       );
     }
-    return _pool.withEngine((js) async {
+    return _pool.withRuntime((js) async {
       setup?.call(js);
       final setGlobal = js.eval('(k,v)=>{globalThis[k]=v;}') as JsInvokable;
       try {
@@ -209,7 +209,7 @@ class ProductionTenantWorker {
     void Function(JsRuntime js)? setup,
   }) {
     _ensureOpen();
-    return _pool.withEngine((js) async {
+    return _pool.withRuntime((js) async {
       setup?.call(js);
       final v = js.eval(expression);
       if (v is Uint8List) return v;
@@ -229,7 +229,7 @@ class ProductionTenantWorker {
   /// Optional GC + usage snapshot on an idle engine (does not reclaim all RSS).
   Future<TenantWorkerDiagnostics> diagnostics({bool runGc = false}) {
     _ensureOpen();
-    return _pool.withEngine((js) async {
+    return _pool.withRuntime((js) async {
       if (runGc) {
         js.runGC();
       }

@@ -291,10 +291,7 @@ void main() {
 
         // Graceful close() must complete promptly without deadlocking, and reset
         // interrupt state so a fresh worker can run again.
-        expect(
-          await qjs.close()!.timeout(const Duration(seconds: 2)),
-          isTrue,
-        );
+        await qjs.close().timeout(const Duration(seconds: 2));
         expect(qjs.lastInterruptReason, JsInterruptReason.none);
         expect(await qjs.eval('2 + 3'), 5);
         await qjs.close();
@@ -524,7 +521,7 @@ void main() {
         try {
           expect(() => setter.invoke([transfer]), throwsA(isA<JsError>()));
           // Buffer was not transferred when rejected, so dispose must free it cleanly.
-          expect(transfer.transferred, isFalse);
+          expect(transfer.isTransferred, isFalse);
         } finally {
           setter.dispose();
           final beforeFree = readBridgeStatsReport().freeCalls;

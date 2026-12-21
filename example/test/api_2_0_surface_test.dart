@@ -99,6 +99,15 @@ void main() {
       expect(() => rt.registeredChannels.add('x'), throwsUnsupportedError);
       expect(rt.eval('sendMessage("ping", "hi")'), 'pong:hi');
 
+      // removeChannel unregisters a single channel without resetting JS state.
+      rt.eval('globalThis.__kept = 777;');
+      expect(rt.removeChannel('missing'), isFalse);
+      expect(rt.removeChannel('ping'), isTrue);
+      expect(rt.hasChannel('ping'), isFalse);
+      expect(rt.onMessage('ping', (args) => 'pong2:$args'), isTrue);
+      expect(rt.eval('sendMessage("ping", "hi")'), 'pong2:hi');
+      expect(rt.eval('globalThis.__kept'), 777);
+
       // softReset preserves engineInstanceId and clears channels.
       rt.softReset();
       expect(rt.engineInstanceId, id1);
@@ -203,6 +212,65 @@ void main() {
       expect(js.eval('6 * 7'), 42);
     });
 
+    test(
+      'concurrent dispatch() throws StateError without disrupting running loop',
+      () async {
+        final js = createJsRuntime(webApis: const JsWebApis.none());
+        addTearDown(js.dispose);
+        js.autoExecutePendingJobs = false;
+
+        final loop1 = js.dispatch();
+        await expectLater(js.dispatch(), throwsStateError);
+
+        // First loop must remain active and continue draining pending jobs.
+        js.eval(
+            'Promise.resolve().then(() => { globalThis.__afterDup = 99; });');
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        expect(js.eval('globalThis.__afterDup'), 99);
+
+        js.stopDispatch();
+        await loop1;
+      },
+    );
+
+    test(
+      'JsInvokable.invoke handles re-entrant dispose and failed arg conversion cleanly',
+      () {
+        final js = QuickJsRuntime(
+          memoryLimit: 1024 * 1024,
+          webApis: const JsWebApis.none(),
+        );
+        addTearDown(js.dispose);
+
+        // Re-entrant dispose() during host callback must not trigger null-check error.
+        late JsInvokable selfDisposing;
+        js.onMessage('disposeFn', (_) {
+          selfDisposing.dispose();
+          return 'disposed';
+        });
+        selfDisposing =
+            js.eval('() => sendMessage("disposeFn", "")') as JsInvokable;
+        expect(selfDisposing.invoke(const []), 'disposed');
+
+        // Partial argument conversion failure must free earlier converted args.
+        final beforeRefs = js.debugReferenceCount;
+        final twoArgs = js.eval('(a, b) => a') as JsInvokable;
+        try {
+          final oversized = Uint8List(2 * 1024 * 1024);
+          expect(
+            () => twoArgs.invoke([
+              {'k': 'v'},
+              oversized,
+            ]),
+            throwsA(isA<JsError>()),
+          );
+        } finally {
+          twoArgs.dispose();
+        }
+        expect(js.debugReferenceCount, beforeRefs);
+      },
+    );
+
     test('JsError.copyWith supports clearing nullable fields explicitly', () {
       final err = JsError.structured(
         message: 'boom',
@@ -287,8 +355,9 @@ void main() {
 
         final pool = JsRuntimePool(maxSize: 1, config: config);
         addTearDown(pool.dispose);
-        final v = await pool.withEngine((js) => js.eval('3 * 14'));
+        final v = await pool.withRuntime((js) => js.eval('3 * 14'));
         expect(v, 42);
+        expect(pool.idleRuntimes.length, 1);
         expect(pool.resetCount, 1);
       },
     );
@@ -305,6 +374,8 @@ void main() {
           callTimeout: const Duration(seconds: 2),
           hostFunctions: {'add': (int a, int b) => a + b},
         );
+        expect(iso.stackSize, kDefaultJsStackSize);
+        expect(iso.memoryLimit, kDefaultJsMemoryLimit);
 
         // Before worker startup, runGC() is a safe no-op.
         await iso.runGC();
@@ -429,7 +500,7 @@ void main() {
             as JsInvokable;
         try {
           expect(fn.invoke([transfer]), [true, 50]);
-          expect(transfer.transferred, isTrue);
+          expect(transfer.isTransferred, isTrue);
         } finally {
           fn.dispose();
         }

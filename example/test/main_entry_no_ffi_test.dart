@@ -48,7 +48,7 @@ List<String> _findPublicFfiSignaturesInClass(String source, String className) {
     r'NativeFunction|JSRuntime|JSContext|JSValue|JSInterruptHandleOpaque)\b',
   );
   final classStartRe = RegExp(
-    '^\\s*(?:abstract\\s+)?(?:base\\s+|final\\s+|sealed\\s+)?class\\s+$className\\b',
+    '^\\s*(?:abstract\\s+)?(?:base\\s+|final\\s+|interface\\s+|sealed\\s+)?class\\s+$className\\b',
   );
   var inClass = false;
   var braceDepth = 0;
