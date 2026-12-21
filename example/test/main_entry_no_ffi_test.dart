@@ -102,8 +102,9 @@ List<String> _findNonDeprecatedFfiSignaturesInClass(
         final header = headerBuf.toString();
         final sigPart = header.split(RegExp(r'\{|=>|;')).first.trim();
         final sigNoGenerics = sigPart.replaceAll(RegExp(r'<[^>]*>'), '');
-        final isPrivate = RegExp(r'(?:^|\s)_[A-Za-z0-9_]+(?:\s*\(|\s*$|(?:\s*=))')
-            .hasMatch(sigNoGenerics.split('(').first.trim());
+        final isPrivate =
+            RegExp(r'(?:^|\s)_[A-Za-z0-9_]+(?:\s*\(|\s*$|(?:\s*=))')
+                .hasMatch(sigNoGenerics.split('(').first.trim());
         if (!pendingDeprecated && !isPrivate && ffiTypeRe.hasMatch(sigPart)) {
           violations.add('$className:$startLine: $sigPart');
         }
@@ -134,10 +135,11 @@ List<String> _findNonDeprecatedFfiSignaturesInClass(
 void main() {
   final root = _packageRoot();
 
-  test('flutter_qjs_next.dart exports exact 27 canonical symbols with zero dart:ffi',
+  test(
+      'flutter_qjs_next.dart exports exact 27 canonical symbols with zero dart:ffi',
       () {
-    final mainEntry = File('${root.path}/lib/flutter_qjs_next.dart')
-        .readAsStringSync();
+    final mainEntry =
+        File('${root.path}/lib/flutter_qjs_next.dart').readAsStringSync();
 
     expect(mainEntry.contains("import 'dart:ffi'"), isFalse);
     expect(mainEntry.contains("export 'dart:ffi'"), isFalse);
@@ -183,7 +185,11 @@ void main() {
         'lib/src/runtime_base.dart': ['JsRuntime'],
         'lib/src/quickjs/quickjs_runtime.dart': ['QuickJsRuntime'],
         'lib/src/quickjs/isolate.dart': ['JsIsolateRuntime'],
-        'lib/src/quickjs/object.dart': ['JsError', 'JsErrorCode', 'JsInvokable'],
+        'lib/src/quickjs/object.dart': [
+          'JsError',
+          'JsErrorCode',
+          'JsInvokable'
+        ],
         'lib/src/quickjs/ffi.dart': [
           'JsInterruptHandle',
           'JsResourceUsage',
@@ -220,8 +226,8 @@ void main() {
   );
 
   test('diagnostics.dart exports exact 14 diagnostics/low-level symbols', () {
-    final diagEntry = File('${root.path}/lib/diagnostics.dart')
-        .readAsStringSync();
+    final diagEntry =
+        File('${root.path}/lib/diagnostics.dart').readAsStringSync();
     final exported = _extractExportedShowNames(diagEntry);
     const expectedDiagSymbols = <String>{
       'JsNativeHeapUsage',

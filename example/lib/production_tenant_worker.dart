@@ -190,8 +190,7 @@ class ProductionTenantWorker {
     }
     return _pool.withEngine((js) async {
       setup?.call(js);
-      final setGlobal =
-          js.eval('(k,v)=>{globalThis[k]=v;}') as JsInvokable;
+      final setGlobal = js.eval('(k,v)=>{globalThis[k]=v;}') as JsInvokable;
       try {
         if (preferTransfer) {
           final xfer = JsTypedArrayTransfer.of(

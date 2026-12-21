@@ -490,10 +490,7 @@ class IsolateFunction extends JsInvokable implements _IsolateEncodable {
 
   static _IsolateFunction? _decode(Map obj) {
     if (obj.containsKey(#jsFunctionPort)) {
-      return _IsolateFunction._fromId(
-        obj[#jsFunctionId],
-        obj[#jsFunctionPort],
-      );
+      return _IsolateFunction._fromId(obj[#jsFunctionId], obj[#jsFunctionPort]);
     }
     return null;
   }

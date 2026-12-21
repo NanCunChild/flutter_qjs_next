@@ -585,7 +585,12 @@ class QuickJsRuntime extends JsRuntime {
     }
     var fnStringify = _jsonStringifyFn;
     if (fnStringify == null) {
-      final resolved = jsEval(ctx, 'JSON.stringify', '<json>', kJsEvalFlagGlobal);
+      final resolved = jsEval(
+        ctx,
+        'JSON.stringify',
+        '<json>',
+        kJsEvalFlagGlobal,
+      );
       if (jsIsException(resolved) != 0) {
         jsFreeValue(ctx, resolved);
         jsFreeValue(ctx, jsval);
@@ -620,7 +625,10 @@ class QuickJsRuntime extends JsRuntime {
   dynamic evaluateJson(String command, {String? sourceUrl}) =>
       evalJson(command, sourceUrl: sourceUrl);
 
-  Pointer<JSValue> _evalBytecodeNative(Pointer<JSContext> ctx, Uint8List bytecode) {
+  Pointer<JSValue> _evalBytecodeNative(
+    Pointer<JSContext> ctx,
+    Uint8List bytecode,
+  ) {
     final Pointer<Uint8> pointer = calloc<Uint8>(
       bytecode.isEmpty ? 1 : bytecode.length,
     );
@@ -770,7 +778,9 @@ class QuickJsRuntime extends JsRuntime {
   }
 
   @override
-  @Deprecated('Use eval() and Dart type casts directly. Will be removed in 2.0.0.')
+  @Deprecated(
+    'Use eval() and Dart type casts directly. Will be removed in 2.0.0.',
+  )
   T? convertValue<T>(_LegacyEvalResult jsValue) {
     final raw = jsValue.rawResult;
     if (raw is T) return raw;
@@ -855,9 +865,7 @@ class QuickJsRuntime extends JsRuntime {
     resetRuntimeChannelRegistry(this);
     final setup = eval("(key, val) => { this[key] = val; }");
     if (setup is! JsInvokable) {
-      throw JsError(
-        'initChannelFunctions: bridge setup eval returned $setup',
-      );
+      throw JsError('initChannelFunctions: bridge setup eval returned $setup');
     }
     try {
       setup.invoke([

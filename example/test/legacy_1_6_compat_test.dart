@@ -29,7 +29,8 @@ void main() {
       expect(JSRef, JsRef);
     });
 
-    test('legacy getJavascriptRuntime, evaluate*, handlePromise, channels, reset',
+    test(
+        'legacy getJavascriptRuntime, evaluate*, handlePromise, channels, reset',
         () async {
       final JavascriptRuntime rt = getJavascriptRuntime(
         forceJavascriptCoreOnAndroid: true,
@@ -161,7 +162,8 @@ void main() {
       expect(borrowed.readResourceUsage(), isA<JsResourceUsage>());
     });
 
-    test('legacy diagnostics, logger, TypedArrayTransfer, JSError setters, stubs',
+    test(
+        'legacy diagnostics, logger, TypedArrayTransfer, JSError setters, stubs',
         () {
       jsBridgeStatsReset();
       final transfer = JsTypedArrayTransfer.allocate(
@@ -197,7 +199,8 @@ void main() {
       final prevHandler = FlutterQjsLogger.handler;
       final prevLevel = FlutterQjsLogger.level;
       FlutterQjsLogger.level = FlutterQjsLogLevel.debug;
-      FlutterQjsLogger.handler = (level, msg, _) => logs.add('${level.name}:$msg');
+      FlutterQjsLogger.handler =
+          (level, msg, _) => logs.add('${level.name}:$msg');
       try {
         FlutterQjsLogger.debug('legacy');
       } finally {

@@ -180,9 +180,8 @@ void main() {
     });
 
     test('dispose during dispatch() loop', () async {
-      final runtime =
-          createJsRuntime(callTimeout: const Duration(seconds: 2))
-              as QuickJsRuntime;
+      final runtime = createJsRuntime(callTimeout: const Duration(seconds: 2))
+          as QuickJsRuntime;
       final dispatchFuture = runtime.dispatch().catchError((_) {});
       runtime.eval('setTimeout(() => {}, 0)');
       await Future.delayed(const Duration(milliseconds: 30));
@@ -191,9 +190,8 @@ void main() {
     });
 
     test('dispose immediately after eval (no chance to drain jobs)', () {
-      final runtime =
-          createJsRuntime(callTimeout: const Duration(seconds: 2))
-              as QuickJsRuntime;
+      final runtime = createJsRuntime(callTimeout: const Duration(seconds: 2))
+          as QuickJsRuntime;
       runtime.autoExecutePendingJobs = false;
       runtime.eval('Promise.resolve().then(() => {})');
       expect(() => runtime.dispose(), returnsNormally);

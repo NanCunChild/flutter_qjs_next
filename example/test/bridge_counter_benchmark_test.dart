@@ -20,8 +20,7 @@ void main() {
     final size = 1024 * 1024;
     final dartBytes = Uint8List(size);
     final length = runtime.eval('(x) => x.length') as JsInvokable;
-    final factory =
-        runtime.eval('() => new Uint8Array($size)') as JsInvokable;
+    final factory = runtime.eval('() => new Uint8Array($size)') as JsInvokable;
     final cases = <String, Map<String, int>>{};
 
     try {

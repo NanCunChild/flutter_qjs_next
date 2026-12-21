@@ -6,7 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('JsIsolateRuntime webApis (B7)', () {
-    test('JsWebApis.none installs pure ECMAScript without Web globals', () async {
+    test('JsWebApis.none installs pure ECMAScript without Web globals',
+        () async {
       final runtime = JsIsolateRuntime(webApis: const JsWebApis.none());
       try {
         final types = await runtime.eval('''
@@ -30,7 +31,8 @@ void main() {
       }
     });
 
-    test('JsWebApis.standard installs modules and forwards userAgent', () async {
+    test('JsWebApis.standard installs modules and forwards userAgent',
+        () async {
       final runtime = JsIsolateRuntime(
         webApis: const JsWebApis.standard(userAgent: 'custom-isolate-ua/1.7'),
       );
@@ -61,7 +63,8 @@ void main() {
       }
     });
 
-    test('rejects custom JsFetchOptions.handler synchronously at construction', () {
+    test('rejects custom JsFetchOptions.handler synchronously at construction',
+        () {
       expect(
         () => JsIsolateRuntime(
           webApis: JsWebApis.standard(
@@ -83,7 +86,8 @@ void main() {
       );
     });
 
-    test('rejects JsWebModule.fetch without JsFetchOptions at construction', () {
+    test('rejects JsWebModule.fetch without JsFetchOptions at construction',
+        () {
       expect(
         () => JsIsolateRuntime(
           webApis: const JsWebApis(modules: {JsWebModule.fetch}),

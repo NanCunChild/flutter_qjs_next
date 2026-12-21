@@ -181,8 +181,8 @@ void _runJsIsolate(Map spawnMessage) async {
         allowUrlAsync: allowFn == null
             ? null
             : (Uri uri) async {
-                final res = await (allowFn.invoke([uri.toString()])
-                    as Future<dynamic>);
+                final res =
+                    await (allowFn.invoke([uri.toString()]) as Future<dynamic>);
                 return res == true;
               },
         maxResponseBytes:

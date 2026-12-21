@@ -104,9 +104,9 @@ void main() {
       final qjs = JsIsolateRuntime();
       qjs.setHostFunctions({
         'slow': () => Future<int>.delayed(
-          const Duration(milliseconds: 80),
-          () => 7,
-        ),
+              const Duration(milliseconds: 80),
+              () => 7,
+            ),
       });
       final eval = qjs.eval('(async () => await slow())()');
       final close1 = qjs.close();
@@ -187,11 +187,11 @@ void main() {
       final qjs = JsIsolateRuntime();
       qjs.setHostFunctions({
         'fail': () => throw JsError.structured(
-          message: 'boom',
-          code: 'E_BOOM',
-          category: 'HostError',
-          interruptReason: JsInterruptReason.cancelled,
-        ),
+              message: 'boom',
+              code: 'E_BOOM',
+              category: 'HostError',
+              interruptReason: JsInterruptReason.cancelled,
+            ),
       });
       try {
         final result = await qjs.eval('''

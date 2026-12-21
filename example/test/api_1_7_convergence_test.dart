@@ -61,7 +61,11 @@ void main() {
 
       // evalJson & evalJsonBatch.
       expect(rt.evalJson('({ok: true, n: 3})'), {'ok': true, 'n': 3});
-      expect(rt.evalJsonBatch(['1 + 1', '"ok"', '[3]']), [2, 'ok', [3]]);
+      expect(rt.evalJsonBatch(['1 + 1', '"ok"', '[3]']), [
+        2,
+        'ok',
+        [3]
+      ]);
 
       // awaitPromise on non-Promise and Promise rejection.
       expect(await rt.awaitPromise(123), 123);
@@ -98,7 +102,8 @@ void main() {
       expect(rt.hasChannel('ch2'), isFalse);
     });
 
-    test('callTimeout sub-millisecond ceiling, zero disable, and mutual exclusion',
+    test(
+        'callTimeout sub-millisecond ceiling, zero disable, and mutual exclusion',
         () {
       // Sub-millisecond positive duration rounds up to 1 ms and interrupts busy loop.
       final subMs = QuickJsRuntime(
@@ -164,7 +169,8 @@ void main() {
       expect(js.debugReferenceCount, before);
     });
 
-    test('JsRuntimePool with const JsRuntimePoolConfig(callTimeout:)', () async {
+    test('JsRuntimePool with const JsRuntimePoolConfig(callTimeout:)',
+        () async {
       const config = JsRuntimePoolConfig(
         callTimeout: Duration(seconds: 2),
         resetMode: JsResetMode.hard,
@@ -242,7 +248,8 @@ void main() {
   });
 
   group('1.7.0 diagnostics entrypoint (diagnostics.dart)', () {
-    test('JsBridgeStats, resetBridgeStats, JsTypedArrayKind, JsTypedArrayTransfer.of',
+    test(
+        'JsBridgeStats, resetBridgeStats, JsTypedArrayKind, JsTypedArrayTransfer.of',
         () {
       expect(JsTypedArrayKind.uint8Clamped.bytesPerElement, 1);
       expect(JsTypedArrayKind.int8.bytesPerElement, 1);
@@ -287,7 +294,8 @@ void main() {
       );
     });
 
-    test('QuickJsRuntimeDiagnostics: debugReferenceCount, debugEventLoopPort, evalRaw',
+    test(
+        'QuickJsRuntimeDiagnostics: debugReferenceCount, debugEventLoopPort, evalRaw',
         () {
       final js = QuickJsRuntime(webApis: const JsWebApis.none());
       addTearDown(js.dispose);

@@ -63,7 +63,8 @@ void main() {
 
   group('Dart → JS TypedArray (via host function)', () {
     test('Uint8List becomes Uint8Array in JS', () {
-      final setGlobal = runtime.eval('(k,v)=>{globalThis[k]=v;}') as JsInvokable;
+      final setGlobal =
+          runtime.eval('(k,v)=>{globalThis[k]=v;}') as JsInvokable;
       setGlobal.invoke([
         'dartBytes',
         Uint8List.fromList([9, 8, 7, 6]),
@@ -93,7 +94,8 @@ void main() {
     });
 
     test('Uint8ClampedList / Int16List / Float64List types', () {
-      final setGlobal = runtime.eval('(k,v)=>{globalThis[k]=v;}') as JsInvokable;
+      final setGlobal =
+          runtime.eval('(k,v)=>{globalThis[k]=v;}') as JsInvokable;
       setGlobal.invoke([
         'c',
         Uint8ClampedList.fromList([1, 2, 255]),
@@ -171,7 +173,8 @@ void main() {
 
   group('JS constructors still work after bridge traffic', () {
     test('create Uint8Array in JS after dart push', () {
-      final setGlobal = runtime.eval('(k,v)=>{globalThis[k]=v;}') as JsInvokable;
+      final setGlobal =
+          runtime.eval('(k,v)=>{globalThis[k]=v;}') as JsInvokable;
       setGlobal.invoke([
         'a',
         Uint8List.fromList([1]),

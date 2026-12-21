@@ -71,9 +71,8 @@ void main() {
     });
 
     test('Dart BigInt round-trips correctly through JS', () {
-      final id =
-          runtime.eval('(x) => typeof x === "bigint" ? x : null')
-              as JsInvokable;
+      final id = runtime.eval('(x) => typeof x === "bigint" ? x : null')
+          as JsInvokable;
       final out = id.invoke([BigInt.from(42)]);
       id.dispose();
       expect(out, BigInt.from(42));
@@ -93,7 +92,8 @@ void main() {
     });
 
     test('Dart BigInt set on globalThis then read back', () {
-      final setglobal = runtime.eval('(k,v)=>{globalThis[k]=v;}') as JsInvokable;
+      final setglobal =
+          runtime.eval('(k,v)=>{globalThis[k]=v;}') as JsInvokable;
       setglobal.invoke(['bdart', BigInt.from(99)]);
       setglobal.dispose();
 

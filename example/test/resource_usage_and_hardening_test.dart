@@ -178,8 +178,8 @@ void main() {
           // Out-of-band #memory must complete while waitGate() is still pending.
           final sw = Stopwatch()..start();
           final usage = await qjs.getMemoryUsage().timeout(
-            const Duration(milliseconds: 500),
-          );
+                const Duration(milliseconds: 500),
+              );
           expect(usage, isNotNull);
           expect(usage!.mallocSize, greaterThan(0));
           expect(usage.shapeCount, greaterThan(0));
@@ -366,7 +366,8 @@ void main() {
         await qjs.terminate(grace: const Duration(milliseconds: 300));
         await done.timeout(const Duration(seconds: 1));
         expect(caught, isA<JsError>());
-        expect((caught as JsError).interruptReason, JsInterruptReason.cancelled);
+        expect(
+            (caught as JsError).interruptReason, JsInterruptReason.cancelled);
       },
     );
 

@@ -482,9 +482,7 @@ class JsInterruptHandle {
   factory JsInterruptHandle.fromAddress(int address) =>
       jsInterruptHandleFromAddress(address);
 
-  @Deprecated(
-    'Internal FFI address; will become package-private in 2.0.0.',
-  )
+  @Deprecated('Internal FFI address; will become package-private in 2.0.0.')
   int get address => jsInterruptHandleAddress(this);
   bool get isDisposed => _ptr == null;
 
@@ -504,9 +502,7 @@ class JsInterruptHandle {
   }
 
   /// Detach any handle from a native runtime (worker-thread operation).
-  @Deprecated(
-    'Internal FFI detachment; will become package-private in 2.0.0.',
-  )
+  @Deprecated('Internal FFI detachment; will become package-private in 2.0.0.')
   static void detachFromRuntime(Pointer<JSRuntime> rt) {
     jsInterruptHandleDetach(rt);
   }
@@ -1898,7 +1894,9 @@ class JsTypedArrayTransfer {
   }
 
   /// Allocate a buffer suitable for a zero-copy Dart-to-native handoff.
-  @Deprecated('Use JsTypedArrayTransfer.of() instead. Will be removed in 2.0.0.')
+  @Deprecated(
+    'Use JsTypedArrayTransfer.of() instead. Will be removed in 2.0.0.',
+  )
   factory JsTypedArrayTransfer.allocate({
     required int byteLength,
     required int type,

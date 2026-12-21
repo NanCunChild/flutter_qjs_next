@@ -35,7 +35,8 @@ class _AjvExampleState extends State<AjvExample> {
 // Platform messages are asynchronous, so we initialize in an async method.
   Future<void> initJsEngine() async {
     // loads ajv only once into the jsRuntime
-    final ajvIsLoaded = widget.jsRuntime.eval("""var ajvIsLoaded = (typeof ajv == 'undefined') ? 
+    final ajvIsLoaded = widget.jsRuntime
+        .eval("""var ajvIsLoaded = (typeof ajv == 'undefined') ? 
           "0" : "1"; ajvIsLoaded;
         """).toString();
     if (kDebugMode) {

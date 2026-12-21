@@ -115,7 +115,9 @@ class FlutterJsPlatformEmpty extends JsRuntime {
 
 /// Base interface for same-thread JavaScript runtimes.
 abstract class JsRuntime {
-  @Deprecated('Use JsLogger.level = JsLogLevel.debug instead. Will be removed in 2.0.0.')
+  @Deprecated(
+    'Use JsLogger.level = JsLogLevel.debug instead. Will be removed in 2.0.0.',
+  )
   static bool debugEnabled = false;
 
   @protected
@@ -314,7 +316,9 @@ abstract class JsRuntime {
   @Deprecated('Use JsInvokable.invoke() instead. Will be removed in 2.0.0.')
   _LegacyEvalResult callFunction(Pointer fn, Pointer obj);
 
-  @Deprecated('Use eval() and Dart type casts directly. Will be removed in 2.0.0.')
+  @Deprecated(
+    'Use eval() and Dart type casts directly. Will be removed in 2.0.0.',
+  )
   T? convertValue<T>(_LegacyEvalResult jsValue);
 
   @Deprecated(

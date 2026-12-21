@@ -42,8 +42,7 @@ void main() {
       final js = QuickJsRuntime(webApis: const JsWebApis.none());
       addTearDown(js.dispose);
 
-      final setter =
-          js.eval('(k, v) => { globalThis[k] = v; }') as JsInvokable;
+      final setter = js.eval('(k, v) => { globalThis[k] = v; }') as JsInvokable;
       addTearDown(setter.dispose);
 
       final structured = JsError.structured(
@@ -95,18 +94,18 @@ void main() {
         final qjs = JsIsolateRuntime(
           hostFunctions: {
             'failStructured': () => throw JsError.structured(
-              message: 'isolate host boom',
-              stack: 'host:stack',
-              code: 'E_ISO',
-              category: 'HostError',
-              interruptReason: JsInterruptReason.cancelled,
-            ),
+                  message: 'isolate host boom',
+                  stack: 'host:stack',
+                  code: 'E_ISO',
+                  category: 'HostError',
+                  interruptReason: JsInterruptReason.cancelled,
+                ),
             'returnStructured': () => JsError.structured(
-              message: 'returned err',
-              stack: 'host:ret',
-              code: 'E_RET',
-              category: 'RetError',
-            ),
+                  message: 'returned err',
+                  stack: 'host:ret',
+                  code: 'E_RET',
+                  category: 'RetError',
+                ),
           },
         );
         try {

@@ -40,8 +40,7 @@ void main() {
   });
 
   test('JS TypedArray bridge logs native data access', () {
-    final factory =
-        runtime.eval('() => new Uint8Array(4096)') as JsInvokable;
+    final factory = runtime.eval('() => new Uint8Array(4096)') as JsInvokable;
     try {
       final output = factory.invoke(const []);
       expect(output, isA<Uint8List>());

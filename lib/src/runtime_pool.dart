@@ -52,7 +52,9 @@ class JsRuntimePoolConfig {
 
   /// When true, equivalent to [JsResetMode.hard] if [resetMode] is omitted
   /// (see constructor). Prefer setting [resetMode] explicitly.
-  @Deprecated('Use resetMode == JsResetMode.hard instead. Will be removed in 2.0.0.')
+  @Deprecated(
+    'Use resetMode == JsResetMode.hard instead. Will be removed in 2.0.0.',
+  )
   bool get resetOnRelease => resetMode == JsResetMode.hard;
 
   const JsRuntimePoolConfig({
@@ -63,7 +65,9 @@ class JsRuntimePoolConfig {
     this.memoryLimit = kDefaultJsMemoryLimit,
     this.webApis = const JsWebApis(),
     JsResetMode resetMode = JsResetMode.none,
-    @Deprecated('Use resetMode: JsResetMode.hard instead. Will be removed in 2.0.0.')
+    @Deprecated(
+      'Use resetMode: JsResetMode.hard instead. Will be removed in 2.0.0.',
+    )
     bool resetOnRelease = false,
   }) : assert(
          callTimeout == null || timeout == null,
