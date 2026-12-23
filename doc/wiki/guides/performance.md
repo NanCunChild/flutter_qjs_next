@@ -17,9 +17,9 @@ Creating a QuickJS engine is far more expensive than `eval` on a warm runtime.
 
 | Workload | Prefer |
 |----------|--------|
-| Small expressions, mixed types, functions, large flat numeric arrays | `eval` (direct JS→Dart with zero `JsEvalResult` wrapper in `2.0.0`) |
-| Large nested JSON-like object trees (and cross-isolate data on `JsIsolateRuntime`) | **`evalJson`** / **`evalJsonBatch`** |
-| Binary buffers | TypedArray / `Uint8List` bulk path, not nested JS arrays of numbers |
+| Small expressions, mixed types, functions, large arrays & nested objects on `QuickJsRuntime` | `eval` (single-FFI fused call frame + iterative binary wire codec in `2.1.0`; **1.7×–2.7× faster than `evalJson`** on both large arrays and large objects) |
+| Large JSON-like payloads across isolates (`JsIsolateRuntime`) or batched expressions | **`evalJson`** / **`evalJsonBatch`** (transfers a single JSON string across isolates) |
+| Binary buffers | TypedArray / `Uint8List` bulk path (ephemeral JS→Dart `>= 16 KiB` buffers are zero-copy stolen in `2.1.0`), not nested JS arrays of numbers |
 | Same script many times | `compile` once + `evalBytecode` |
 
 **Misuse that burns CPU and memory:** deep `eval` on multi‑MiB graphs, binary as `number[]`, and Dart→JS bulk copies in a tight UI-isolate loop.
@@ -73,19 +73,26 @@ current runner. Results are grouped by commit under `benchmark_results/`:
 
 - `benchmark_results/3261eb4/3261eb4_BENCH_RUNS32.txt` (`flutter_qjs` pre-optimization baseline, 32 seeds)
 - `benchmark_results/1c9561d/optimized_BENCH_RUNS32_clamped.txt` (1.x bulk-buffer optimization baseline, 32 seeds)
-- `benchmark_results/2.0.0/5f1e0f9_BENCH_RUNS32.txt` (`2.0.0` direct-`eval` + JS→Dart external-buffer TypedArray copy baseline, 32 seeds on Intel Core Ultra 7 155H / Arch Linux `flutter_tester`; summary in `benchmark_results/2.0.0/README.txt`)
+- `benchmark_results/2.0.0/5f1e0f9_BENCH_RUNS32.txt` (`2.0.0` direct-`eval` + JS→Dart external-buffer TypedArray copy baseline, 32 seeds; summary in `benchmark_results/2.0.0/README.txt`)
+- `benchmark_results/2.1.0/41146c9_BENCH_RUNS32_debug.txt` & `41146c9_BENCH_RUNS32_release.txt` (`2.1.0` fused call frames, direct Latin-1/UTF-16 strings, iterative single-FFI binary wire codec, zero-copy JS→Dart TypedArray ownership steal, and external buffer pool, 32 seeds in both Debug and Release `.so`; summary in `benchmark_results/2.1.0/README.txt`)
 
 The `3261eb4` log is a compatibility baseline. That old implementation cannot
 complete the 16 MiB JS→Dart case in a practical 32-seed run, so that case is
 omitted and its 1 MiB steady cases use two iterations. Use the comparison for
 directional evidence, not product SLOs or exact apples-to-apples ratios.
 
-The largest gains come from TypedArray bulk paths: the bridge avoids per-element
-FFI conversion and performs a native-buffer copy. This is **not zero-copy**
-unless you allocate a transfer buffer directly with
-`JsTypedArrayTransfer.of(kind, elementCount)` from `package:flutter_qjs_next/diagnostics.dart`.
-The standard Dart → JS path copies Dart memory into a native buffer, while the
-JS → Dart path copies JS-owned memory into a Dart-owned list.
+For TypedArray / ArrayBuffer transfers:
+- **Dart → JS**: copies Dart memory into a native buffer unless you allocate a
+  transfer buffer directly with `JsTypedArrayTransfer.of(kind, elementCount)`
+  from `package:flutter_qjs_next/diagnostics.dart`.
+- **JS → Dart (`2.1.0`)**: top-level exclusively-owned JS TypedArrays /
+  ArrayBuffers (`>= 16 KiB`, non-shared, non-resizable, non-scrubbed, slack
+  `<= 64 KiB`) are **zero-copy stolen** directly into a Dart GC-owned external
+  `TypedData` view (0 copy bytes, detaching the ephemeral JS buffer). Retained,
+  sliced-with-large-slack, shared, resizable, or scrubbed buffers fall back to a
+  bulk `memcpy` backed by a bounded native external buffer pool (drained by
+  `trimNativeHeap()`), preserving full JS mutation isolation and post-`dispose()`
+  safety.
 
 Bridge operation counters (`readBridgeStatsReport()` from `diagnostics.dart`) are exercised in:
 

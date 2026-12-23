@@ -1,0 +1,1679 @@
+Resolving dependencies...
+Downloading packages...
+  clock 1.1.2 (1.1.3 available)
+  cupertino_icons 1.0.9 (2.0.0 available)
+  flutter_lints 5.0.0 (6.0.0 available)
+  lints 5.1.1 (6.1.0 available)
+  matcher 0.12.19 (0.12.20 available)
+  material_color_utilities 0.13.0 (0.13.1 available)
+  meta 1.18.0 (1.19.0 available)
+  stack_trace 1.12.1 (1.12.2 available)
+  test_api 0.7.11 (0.7.16 available)
+  vector_math 2.2.0 (2.4.4 available)
+  vm_service 15.2.0 (15.4.0 available)
+Got dependencies!
+11 packages have newer versions incompatible with dependency constraints.
+Try `flutter pub outdated` for more information.
+00:00 +0: loading /home/nancunchild/projects/flutter_qjs_next/example/test/benchmark_test.dart
+00:00 +0: flutter_qjs_next micro-benchmarks
+benchmark suite: runs=32 seeds=[464037, 1118481, 2236962, 3355443, 11259375, 5613141, 14593470, 12648430, 461712677, 454274810, 1443749035, 1952792328, 813725345, 1818083526, 332109959, 898843572, 1066195933, 602219346, 1019164195, 1643833120, 218126553, 1963860638, 163910015, 2071418188, 848603541, 1396034218, 992167579, 1684699704, 1910721041, 1484646262, 90550647, 1097400804] length=10000 iterations=40
+--- run 1/32 seed=464037 ---
+benchmark env: os=linux processors=22 seed=464037 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 1.7 us/op (200 iters)
+eval tiny (auto jobs off): 1.4 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.8 us/op (200 iters)
+string Dart→JS→Dart (identity): 2.0 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 15.1 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 672.0 us/op (1 iters)  1.5 MiB/s
+Dart Uint8List→JS length steady (1024 B): 3.0 us/op (40 iters)  320.2 MiB/s
+Dart Uint8List→JS length first (65536 B): 22.0 us/op (1 iters)  2840.9 MiB/s
+Dart Uint8List→JS length steady (65536 B): 4.3 us/op (40 iters)  14705.9 MiB/s
+Dart Uint8List→JS length first (1048576 B): 758.0 us/op (1 iters)  1319.3 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 32.1 us/op (10 iters)  31152.6 MiB/s
+Dart Uint8List→JS length first (16777216 B): 7036.0 us/op (1 iters)  2274.0 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 836.8 us/op (10 iters)  19120.5 MiB/s
+Dart Int16→JS length: 5.0 us/op (40 iters)  12500.0 MiB/s
+Dart Uint8Clamped→JS length: 4.0 us/op (40 iters)  7716.0 MiB/s
+Dart Float32→JS length: 5.7 us/op (40 iters)  21834.1 MiB/s
+Dart Float64→JS length: 5.5 us/op (40 iters)  22935.8 MiB/s
+Dart Uint8 offset→JS length: 3.6 us/op (40 iters)  8680.6 MiB/s
+Dart Float64List→JS length (10000): 4.7 us/op (40 iters)  16319.6 MiB/s
+eval large array (direct jsToDart): 534.5 us/op (40 iters)
+evalJson large array: 989.5 us/op (40 iters)
+eval large object (direct jsToDart): 889.6 us/op (40 iters)
+evalJson large object: 822.5 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 249.0 us/op (1 iters)  3.9 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 1.8 us/op (40 iters)  535.1 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 1.1 us/op (40 iters)  908.4 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 2074.0 us/op (1 iters)  30.1 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 8.8 us/op (40 iters)  7102.3 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 8.6 us/op (40 iters)  7309.9 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 118.0 us/op (1 iters)  8474.6 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 386.2 us/op (10 iters)  2589.3 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 591.0 us/op (20 iters)  1692.0 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 4004.0 us/op (1 iters)  3996.0 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1636.8 us/op (10 iters)  9775.2 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1292.9 us/op (20 iters)  12375.3 MiB/s
+JS Float64Array→Dart (10000): 16.0 us/op (40 iters)  4775.8 MiB/s
+fixed JS Int16→Dart (nonzero offset): 4.1 us/op (40 iters)  7668.2 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 5.8 us/op (40 iters)  5434.8 MiB/s
+fixed JS Float32→Dart (nonzero offset): 19.5 us/op (40 iters)  3205.1 MiB/s
+fixed JS Float64→Dart (nonzero offset): 9.9 us/op (40 iters)  6313.1 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 4.3 us/op (40 iters)  7267.4 MiB/s
+native memcpy (1024 B): 0.1 us/op (800 iters)  19531.3 MiB/s
+native memcpy (65536 B): 1.1 us/op (800 iters)  57142.9 MiB/s
+native memcpy (1048576 B): 25.3 us/op (20 iters)  39525.7 MiB/s
+native memcpy (16777216 B): 626.6 us/op (20 iters)  25532.6 MiB/s
+--- run 2/32 seed=1118481 ---
+benchmark env: os=linux processors=22 seed=1118481 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 1.2 us/op (200 iters)
+eval tiny (auto jobs off): 1.0 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.6 us/op (200 iters)
+string Dart→JS→Dart (identity): 1.7 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 7.7 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 16.0 us/op (1 iters)  61.0 MiB/s
+Dart Uint8List→JS length steady (1024 B): 2.5 us/op (40 iters)  398.6 MiB/s
+Dart Uint8List→JS length first (65536 B): 19.0 us/op (1 iters)  3289.5 MiB/s
+Dart Uint8List→JS length steady (65536 B): 3.6 us/op (40 iters)  17482.5 MiB/s
+Dart Uint8List→JS length first (1048576 B): 146.0 us/op (1 iters)  6849.3 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 33.5 us/op (10 iters)  29850.7 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1071.0 us/op (1 iters)  14939.3 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 813.9 us/op (10 iters)  19658.4 MiB/s
+Dart Int16→JS length: 3.6 us/op (40 iters)  17123.3 MiB/s
+Dart Uint8Clamped→JS length: 3.2 us/op (40 iters)  9689.9 MiB/s
+Dart Float32→JS length: 5.7 us/op (40 iters)  21834.1 MiB/s
+Dart Float64→JS length: 4.7 us/op (40 iters)  26738.0 MiB/s
+Dart Uint8 offset→JS length: 2.9 us/op (40 iters)  10869.6 MiB/s
+Dart Float64List→JS length (10000): 4.0 us/op (40 iters)  19314.9 MiB/s
+eval large array (direct jsToDart): 323.3 us/op (40 iters)
+evalJson large array: 905.3 us/op (40 iters)
+eval large object (direct jsToDart): 343.4 us/op (40 iters)
+evalJson large object: 605.0 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 27.0 us/op (1 iters)  36.2 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 1.3 us/op (40 iters)  765.9 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.6 us/op (40 iters)  1562.5 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 37.0 us/op (1 iters)  1689.2 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 8.3 us/op (40 iters)  7575.8 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 7.8 us/op (40 iters)  8012.8 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 100.0 us/op (1 iters)  10000.0 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 97.8 us/op (10 iters)  10224.9 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 300.4 us/op (20 iters)  3328.3 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 856.0 us/op (1 iters)  18691.6 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1937.1 us/op (10 iters)  8259.8 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1150.1 us/op (20 iters)  13911.8 MiB/s
+JS Float64Array→Dart (10000): 12.3 us/op (40 iters)  6177.6 MiB/s
+fixed JS Int16→Dart (nonzero offset): 3.4 us/op (40 iters)  9327.8 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 4.4 us/op (40 iters)  7102.3 MiB/s
+fixed JS Float32→Dart (nonzero offset): 11.6 us/op (40 iters)  5399.6 MiB/s
+fixed JS Float64→Dart (nonzero offset): 6.6 us/op (40 iters)  9434.0 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 2.4 us/op (40 iters)  13020.8 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  30048.1 MiB/s
+native memcpy (65536 B): 1.2 us/op (800 iters)  52521.0 MiB/s
+native memcpy (1048576 B): 23.4 us/op (20 iters)  42826.6 MiB/s
+native memcpy (16777216 B): 625.5 us/op (20 iters)  25579.5 MiB/s
+--- run 3/32 seed=2236962 ---
+benchmark env: os=linux processors=22 seed=2236962 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 1.3 us/op (200 iters)
+eval tiny (auto jobs off): 1.0 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.5 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.5 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 6.8 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 15.0 us/op (1 iters)  65.1 MiB/s
+Dart Uint8List→JS length steady (1024 B): 2.2 us/op (40 iters)  449.0 MiB/s
+Dart Uint8List→JS length first (65536 B): 13.0 us/op (1 iters)  4807.7 MiB/s
+Dart Uint8List→JS length steady (65536 B): 3.5 us/op (40 iters)  17605.6 MiB/s
+Dart Uint8List→JS length first (1048576 B): 153.0 us/op (1 iters)  6535.9 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 30.2 us/op (10 iters)  33112.6 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1123.0 us/op (1 iters)  14247.6 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 767.0 us/op (10 iters)  20860.5 MiB/s
+Dart Int16→JS length: 2.7 us/op (40 iters)  23364.5 MiB/s
+Dart Uint8Clamped→JS length: 2.6 us/op (40 iters)  11792.5 MiB/s
+Dart Float32→JS length: 3.8 us/op (40 iters)  33333.3 MiB/s
+Dart Float64→JS length: 3.5 us/op (40 iters)  35714.3 MiB/s
+Dart Uint8 offset→JS length: 2.2 us/op (40 iters)  14204.5 MiB/s
+Dart Float64List→JS length (10000): 3.1 us/op (40 iters)  24414.1 MiB/s
+eval large array (direct jsToDart): 337.9 us/op (40 iters)
+evalJson large array: 938.5 us/op (40 iters)
+eval large object (direct jsToDart): 367.9 us/op (40 iters)
+evalJson large object: 614.0 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 208.0 us/op (1 iters)  4.7 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 1.8 us/op (40 iters)  550.2 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 1.9 us/op (40 iters)  514.0 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 48.0 us/op (1 iters)  1302.1 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 12.4 us/op (40 iters)  5040.3 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 12.7 us/op (40 iters)  4940.7 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 129.0 us/op (1 iters)  7751.9 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 106.0 us/op (10 iters)  9434.0 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 133.7 us/op (20 iters)  7482.2 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 601.0 us/op (1 iters)  26622.3 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1857.1 us/op (10 iters)  8615.6 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1025.3 us/op (20 iters)  15605.2 MiB/s
+JS Float64Array→Dart (10000): 13.7 us/op (40 iters)  5568.9 MiB/s
+fixed JS Int16→Dart (nonzero offset): 4.1 us/op (40 iters)  7621.5 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 5.9 us/op (40 iters)  5274.3 MiB/s
+fixed JS Float32→Dart (nonzero offset): 8.5 us/op (40 iters)  7331.4 MiB/s
+fixed JS Float64→Dart (nonzero offset): 12.3 us/op (40 iters)  5091.6 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 2.9 us/op (40 iters)  10775.9 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  25201.6 MiB/s
+native memcpy (65536 B): 1.3 us/op (800 iters)  49900.2 MiB/s
+native memcpy (1048576 B): 24.1 us/op (20 iters)  41580.0 MiB/s
+native memcpy (16777216 B): 604.1 us/op (20 iters)  26485.7 MiB/s
+--- run 4/32 seed=3355443 ---
+benchmark env: os=linux processors=22 seed=3355443 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 1.0 us/op (200 iters)
+eval tiny (auto jobs off): 1.0 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.3 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.5 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 6.1 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 10.0 us/op (1 iters)  97.7 MiB/s
+Dart Uint8List→JS length steady (1024 B): 1.0 us/op (40 iters)  952.7 MiB/s
+Dart Uint8List→JS length first (65536 B): 14.0 us/op (1 iters)  4464.3 MiB/s
+Dart Uint8List→JS length steady (65536 B): 2.3 us/op (40 iters)  26881.7 MiB/s
+Dart Uint8List→JS length first (1048576 B): 133.0 us/op (1 iters)  7518.8 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 29.4 us/op (10 iters)  34013.6 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1824.0 us/op (1 iters)  8771.9 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 799.4 us/op (10 iters)  20015.0 MiB/s
+Dart Int16→JS length: 2.2 us/op (40 iters)  28089.9 MiB/s
+Dart Uint8Clamped→JS length: 1.7 us/op (40 iters)  18382.4 MiB/s
+Dart Float32→JS length: 3.4 us/op (40 iters)  36764.7 MiB/s
+Dart Float64→JS length: 3.3 us/op (40 iters)  37594.0 MiB/s
+Dart Uint8 offset→JS length: 1.6 us/op (40 iters)  19841.3 MiB/s
+Dart Float64List→JS length (10000): 2.8 us/op (40 iters)  27247.8 MiB/s
+eval large array (direct jsToDart): 338.2 us/op (40 iters)
+evalJson large array: 943.6 us/op (40 iters)
+eval large object (direct jsToDart): 344.4 us/op (40 iters)
+evalJson large object: 590.6 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 36.0 us/op (1 iters)  27.1 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.6 us/op (40 iters)  1775.6 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.3 us/op (40 iters)  2790.2 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 145.0 us/op (1 iters)  431.0 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 7.2 us/op (40 iters)  8680.6 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.5 us/op (40 iters)  9689.9 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 95.0 us/op (1 iters)  10526.3 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 93.6 us/op (10 iters)  10683.8 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 117.9 us/op (20 iters)  8481.8 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 579.0 us/op (1 iters)  27633.9 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1796.3 us/op (10 iters)  8907.2 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 964.0 us/op (20 iters)  16598.4 MiB/s
+JS Float64Array→Dart (10000): 21.6 us/op (40 iters)  3528.0 MiB/s
+fixed JS Int16→Dart (nonzero offset): 7.9 us/op (40 iters)  3955.5 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 6.0 us/op (40 iters)  5208.3 MiB/s
+fixed JS Float32→Dart (nonzero offset): 13.4 us/op (40 iters)  4655.5 MiB/s
+fixed JS Float64→Dart (nonzero offset): 12.1 us/op (40 iters)  5165.3 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 2.0 us/op (40 iters)  15243.9 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  33967.4 MiB/s
+native memcpy (65536 B): 1.1 us/op (800 iters)  54884.7 MiB/s
+native memcpy (1048576 B): 26.1 us/op (20 iters)  38314.2 MiB/s
+native memcpy (16777216 B): 781.5 us/op (20 iters)  20473.4 MiB/s
+--- run 5/32 seed=11259375 ---
+benchmark env: os=linux processors=22 seed=11259375 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.9 us/op (200 iters)
+eval tiny (auto jobs off): 0.9 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.3 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.3 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 5.8 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 12.0 us/op (1 iters)  81.4 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.9 us/op (40 iters)  1055.7 MiB/s
+Dart Uint8List→JS length first (65536 B): 11.0 us/op (1 iters)  5681.8 MiB/s
+Dart Uint8List→JS length steady (65536 B): 2.0 us/op (40 iters)  30864.2 MiB/s
+Dart Uint8List→JS length first (1048576 B): 118.0 us/op (1 iters)  8474.6 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 33.4 us/op (10 iters)  29940.1 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1052.0 us/op (1 iters)  15209.1 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 822.2 us/op (10 iters)  19460.0 MiB/s
+Dart Int16→JS length: 2.4 us/op (40 iters)  26041.7 MiB/s
+Dart Uint8Clamped→JS length: 1.9 us/op (40 iters)  16447.4 MiB/s
+Dart Float32→JS length: 3.5 us/op (40 iters)  35971.2 MiB/s
+Dart Float64→JS length: 3.4 us/op (40 iters)  36764.7 MiB/s
+Dart Uint8 offset→JS length: 1.9 us/op (40 iters)  16025.6 MiB/s
+Dart Float64List→JS length (10000): 2.5 us/op (40 iters)  30517.6 MiB/s
+eval large array (direct jsToDart): 330.4 us/op (40 iters)
+evalJson large array: 903.4 us/op (40 iters)
+eval large object (direct jsToDart): 342.9 us/op (40 iters)
+evalJson large object: 596.6 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 22.0 us/op (1 iters)  44.4 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.5 us/op (40 iters)  1860.1 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.3 us/op (40 iters)  3004.8 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 27.0 us/op (1 iters)  2314.8 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 7.3 us/op (40 iters)  8561.6 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 7.0 us/op (40 iters)  8896.8 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 96.0 us/op (1 iters)  10416.7 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 98.8 us/op (10 iters)  10121.5 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 169.9 us/op (20 iters)  5885.8 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 8115.0 us/op (1 iters)  1971.7 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 2395.4 us/op (10 iters)  6679.5 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1112.1 us/op (20 iters)  14387.2 MiB/s
+JS Float64Array→Dart (10000): 13.8 us/op (40 iters)  5508.6 MiB/s
+fixed JS Int16→Dart (nonzero offset): 4.3 us/op (40 iters)  7225.0 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 4.8 us/op (40 iters)  6510.4 MiB/s
+fixed JS Float32→Dart (nonzero offset): 6.3 us/op (40 iters)  10000.0 MiB/s
+fixed JS Float64→Dart (nonzero offset): 5.8 us/op (40 iters)  10729.6 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 1.9 us/op (40 iters)  16447.4 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  43402.8 MiB/s
+native memcpy (65536 B): 1.1 us/op (800 iters)  55741.4 MiB/s
+native memcpy (1048576 B): 22.9 us/op (20 iters)  43573.0 MiB/s
+native memcpy (16777216 B): 639.6 us/op (20 iters)  25015.6 MiB/s
+--- run 6/32 seed=5613141 ---
+benchmark env: os=linux processors=22 seed=5613141 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.9 us/op (200 iters)
+eval tiny (auto jobs off): 0.9 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.3 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.3 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 5.3 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 8.0 us/op (1 iters)  122.1 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.6 us/op (40 iters)  1698.4 MiB/s
+Dart Uint8List→JS length first (65536 B): 8.0 us/op (1 iters)  7812.5 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.7 us/op (40 iters)  36231.9 MiB/s
+Dart Uint8List→JS length first (1048576 B): 233.0 us/op (1 iters)  4291.8 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 27.9 us/op (10 iters)  35842.3 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1028.0 us/op (1 iters)  15564.2 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 590.0 us/op (10 iters)  27118.6 MiB/s
+Dart Int16→JS length: 1.6 us/op (40 iters)  37878.8 MiB/s
+Dart Uint8Clamped→JS length: 1.6 us/op (40 iters)  19531.3 MiB/s
+Dart Float32→JS length: 2.8 us/op (40 iters)  44642.9 MiB/s
+Dart Float64→JS length: 2.7 us/op (40 iters)  45871.6 MiB/s
+Dart Uint8 offset→JS length: 1.1 us/op (40 iters)  27777.8 MiB/s
+Dart Float64List→JS length (10000): 2.0 us/op (40 iters)  37676.0 MiB/s
+eval large array (direct jsToDart): 330.7 us/op (40 iters)
+evalJson large array: 936.5 us/op (40 iters)
+eval large object (direct jsToDart): 337.4 us/op (40 iters)
+evalJson large object: 598.7 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 14.0 us/op (1 iters)  69.8 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.6 us/op (40 iters)  1775.6 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  4340.3 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 20.0 us/op (1 iters)  3125.0 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.8 us/op (40 iters)  9157.5 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 9.9 us/op (40 iters)  6329.1 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 114.0 us/op (1 iters)  8771.9 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 94.4 us/op (10 iters)  10593.2 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 337.8 us/op (20 iters)  2960.3 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 6222.0 us/op (1 iters)  2571.5 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 975.7 us/op (10 iters)  16398.5 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 997.9 us/op (20 iters)  16033.7 MiB/s
+JS Float64Array→Dart (10000): 12.7 us/op (40 iters)  5995.6 MiB/s
+fixed JS Int16→Dart (nonzero offset): 2.4 us/op (40 iters)  13020.0 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 3.5 us/op (40 iters)  8865.2 MiB/s
+fixed JS Float32→Dart (nonzero offset): 6.5 us/op (40 iters)  9689.9 MiB/s
+fixed JS Float64→Dart (nonzero offset): 10.2 us/op (40 iters)  6157.6 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 3.6 us/op (40 iters)  8741.3 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  26041.7 MiB/s
+native memcpy (65536 B): 2.0 us/op (800 iters)  31867.4 MiB/s
+native memcpy (1048576 B): 25.3 us/op (20 iters)  39604.0 MiB/s
+native memcpy (16777216 B): 764.5 us/op (20 iters)  20927.3 MiB/s
+--- run 7/32 seed=14593470 ---
+benchmark env: os=linux processors=22 seed=14593470 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.9 us/op (200 iters)
+eval tiny (auto jobs off): 1.1 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.2 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 4.7 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 8.0 us/op (1 iters)  122.1 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.4 us/op (40 iters)  2604.2 MiB/s
+Dart Uint8List→JS length first (65536 B): 14.0 us/op (1 iters)  4464.3 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.6 us/op (40 iters)  39062.5 MiB/s
+Dart Uint8List→JS length first (1048576 B): 115.0 us/op (1 iters)  8695.7 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 24.9 us/op (10 iters)  40160.6 MiB/s
+Dart Uint8List→JS length first (16777216 B): 6167.0 us/op (1 iters)  2594.5 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 690.0 us/op (10 iters)  23188.4 MiB/s
+Dart Int16→JS length: 1.7 us/op (40 iters)  36764.7 MiB/s
+Dart Uint8Clamped→JS length: 1.1 us/op (40 iters)  27777.8 MiB/s
+Dart Float32→JS length: 2.8 us/op (40 iters)  45045.0 MiB/s
+Dart Float64→JS length: 2.8 us/op (40 iters)  45454.5 MiB/s
+Dart Uint8 offset→JS length: 1.1 us/op (40 iters)  29761.9 MiB/s
+Dart Float64List→JS length (10000): 2.0 us/op (40 iters)  38147.0 MiB/s
+eval large array (direct jsToDart): 327.1 us/op (40 iters)
+evalJson large array: 934.4 us/op (40 iters)
+eval large object (direct jsToDart): 348.9 us/op (40 iters)
+evalJson large object: 615.3 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 14.0 us/op (1 iters)  69.8 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.3 us/op (40 iters)  2790.2 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  4340.3 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 17.0 us/op (1 iters)  3676.5 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.6 us/op (40 iters)  9434.0 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.3 us/op (40 iters)  9881.4 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 93.0 us/op (1 iters)  10752.7 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 91.8 us/op (10 iters)  10893.2 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 114.9 us/op (20 iters)  8703.2 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 6528.0 us/op (1 iters)  2451.0 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1832.2 us/op (10 iters)  8732.7 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1049.5 us/op (20 iters)  15244.6 MiB/s
+JS Float64Array→Dart (10000): 20.0 us/op (40 iters)  3814.7 MiB/s
+fixed JS Int16→Dart (nonzero offset): 4.3 us/op (40 iters)  7352.5 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 4.0 us/op (40 iters)  7716.0 MiB/s
+fixed JS Float32→Dart (nonzero offset): 7.8 us/op (40 iters)  7987.2 MiB/s
+fixed JS Float64→Dart (nonzero offset): 7.7 us/op (40 iters)  8143.3 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 1.5 us/op (40 iters)  20491.8 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  60096.2 MiB/s
+native memcpy (65536 B): 1.1 us/op (800 iters)  54824.6 MiB/s
+native memcpy (1048576 B): 22.4 us/op (20 iters)  44543.4 MiB/s
+native memcpy (16777216 B): 685.9 us/op (20 iters)  23327.0 MiB/s
+--- run 8/32 seed=12648430 ---
+benchmark env: os=linux processors=22 seed=12648430 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.9 us/op (200 iters)
+eval tiny (auto jobs off): 0.9 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 5.4 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 8.0 us/op (1 iters)  122.1 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.4 us/op (40 iters)  2441.4 MiB/s
+Dart Uint8List→JS length first (65536 B): 8.0 us/op (1 iters)  7812.5 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.6 us/op (40 iters)  39062.5 MiB/s
+Dart Uint8List→JS length first (1048576 B): 118.0 us/op (1 iters)  8474.6 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 26.5 us/op (10 iters)  37735.8 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1011.0 us/op (1 iters)  15825.9 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 812.9 us/op (10 iters)  19682.6 MiB/s
+Dart Int16→JS length: 1.8 us/op (40 iters)  34722.2 MiB/s
+Dart Uint8Clamped→JS length: 1.6 us/op (40 iters)  19841.3 MiB/s
+Dart Float32→JS length: 3.0 us/op (40 iters)  42372.9 MiB/s
+Dart Float64→JS length: 2.6 us/op (40 iters)  47619.0 MiB/s
+Dart Uint8 offset→JS length: 1.1 us/op (40 iters)  29069.8 MiB/s
+Dart Float64List→JS length (10000): 1.9 us/op (40 iters)  41240.0 MiB/s
+eval large array (direct jsToDart): 328.0 us/op (40 iters)
+evalJson large array: 899.6 us/op (40 iters)
+eval large object (direct jsToDart): 343.4 us/op (40 iters)
+evalJson large object: 589.7 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 13.0 us/op (1 iters)  75.1 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.4 us/op (40 iters)  2604.2 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  4882.8 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 19.0 us/op (1 iters)  3289.5 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.7 us/op (40 iters)  9293.7 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.2 us/op (40 iters)  10080.6 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 106.0 us/op (1 iters)  9434.0 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 95.4 us/op (10 iters)  10482.2 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 119.8 us/op (20 iters)  8343.8 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 896.0 us/op (1 iters)  17857.1 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1796.3 us/op (10 iters)  8907.2 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1118.8 us/op (20 iters)  14300.4 MiB/s
+JS Float64Array→Dart (10000): 19.2 us/op (40 iters)  3973.6 MiB/s
+fixed JS Int16→Dart (nonzero offset): 4.7 us/op (40 iters)  6684.1 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 4.9 us/op (40 iters)  6410.3 MiB/s
+fixed JS Float32→Dart (nonzero offset): 7.0 us/op (40 iters)  8992.8 MiB/s
+fixed JS Float64→Dart (nonzero offset): 6.7 us/op (40 iters)  9328.4 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 2.0 us/op (40 iters)  15243.9 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  52083.3 MiB/s
+native memcpy (65536 B): 1.3 us/op (800 iters)  48780.5 MiB/s
+native memcpy (1048576 B): 23.0 us/op (20 iters)  43478.3 MiB/s
+native memcpy (16777216 B): 565.1 us/op (20 iters)  28311.1 MiB/s
+--- run 9/32 seed=461712677 ---
+benchmark env: os=linux processors=22 seed=461712677 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 1.2 us/op (200 iters)
+eval tiny (auto jobs off): 1.0 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 3.8 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 9.0 us/op (1 iters)  108.5 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.6 us/op (40 iters)  1627.6 MiB/s
+Dart Uint8List→JS length first (65536 B): 8.0 us/op (1 iters)  7812.5 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.6 us/op (40 iters)  39062.5 MiB/s
+Dart Uint8List→JS length first (1048576 B): 107.0 us/op (1 iters)  9345.8 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 26.6 us/op (10 iters)  37594.0 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1137.0 us/op (1 iters)  14072.1 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 763.2 us/op (10 iters)  20964.4 MiB/s
+Dart Int16→JS length: 2.1 us/op (40 iters)  29761.9 MiB/s
+Dart Uint8Clamped→JS length: 1.4 us/op (40 iters)  22727.3 MiB/s
+Dart Float32→JS length: 2.9 us/op (40 iters)  43859.6 MiB/s
+Dart Float64→JS length: 2.9 us/op (40 iters)  43478.3 MiB/s
+Dart Uint8 offset→JS length: 1.3 us/op (40 iters)  24038.5 MiB/s
+Dart Float64List→JS length (10000): 2.0 us/op (40 iters)  38629.8 MiB/s
+eval large array (direct jsToDart): 344.9 us/op (40 iters)
+evalJson large array: 920.4 us/op (40 iters)
+eval large object (direct jsToDart): 351.0 us/op (40 iters)
+evalJson large object: 600.6 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 17.0 us/op (1 iters)  57.4 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.4 us/op (40 iters)  2604.2 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  5580.4 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 18.0 us/op (1 iters)  3472.2 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.5 us/op (40 iters)  9652.5 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.6 us/op (40 iters)  9505.7 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 93.0 us/op (1 iters)  10752.7 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 93.6 us/op (10 iters)  10683.8 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 119.5 us/op (20 iters)  8364.7 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 1265.0 us/op (1 iters)  12648.2 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1767.9 us/op (10 iters)  9050.3 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1065.5 us/op (20 iters)  15016.4 MiB/s
+JS Float64Array→Dart (10000): 19.7 us/op (40 iters)  3877.7 MiB/s
+fixed JS Int16→Dart (nonzero offset): 4.6 us/op (40 iters)  6793.1 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 4.5 us/op (40 iters)  7022.5 MiB/s
+fixed JS Float32→Dart (nonzero offset): 10.2 us/op (40 iters)  6127.5 MiB/s
+fixed JS Float64→Dart (nonzero offset): 8.7 us/op (40 iters)  7225.4 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 1.8 us/op (40 iters)  17123.3 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  45955.9 MiB/s
+native memcpy (65536 B): 1.3 us/op (800 iters)  47125.4 MiB/s
+native memcpy (1048576 B): 28.1 us/op (20 iters)  35524.0 MiB/s
+native memcpy (16777216 B): 706.8 us/op (20 iters)  22637.2 MiB/s
+--- run 10/32 seed=454274810 ---
+benchmark env: os=linux processors=22 seed=454274810 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.8 us/op (200 iters)
+eval tiny (auto jobs off): 0.8 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 3.6 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 12.0 us/op (1 iters)  81.4 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.4 us/op (40 iters)  2441.4 MiB/s
+Dart Uint8List→JS length first (65536 B): 13.0 us/op (1 iters)  4807.7 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.5 us/op (40 iters)  40983.6 MiB/s
+Dart Uint8List→JS length first (1048576 B): 109.0 us/op (1 iters)  9174.3 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 25.8 us/op (10 iters)  38759.7 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1032.0 us/op (1 iters)  15503.9 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 865.1 us/op (10 iters)  18495.0 MiB/s
+Dart Int16→JS length: 1.9 us/op (40 iters)  32051.3 MiB/s
+Dart Uint8Clamped→JS length: 1.1 us/op (40 iters)  27173.9 MiB/s
+Dart Float32→JS length: 2.7 us/op (40 iters)  45871.6 MiB/s
+Dart Float64→JS length: 2.6 us/op (40 iters)  48543.7 MiB/s
+Dart Uint8 offset→JS length: 1.0 us/op (40 iters)  31250.0 MiB/s
+Dart Float64List→JS length (10000): 1.9 us/op (40 iters)  41240.0 MiB/s
+eval large array (direct jsToDart): 328.3 us/op (40 iters)
+evalJson large array: 903.1 us/op (40 iters)
+eval large object (direct jsToDart): 355.3 us/op (40 iters)
+evalJson large object: 590.5 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 10.0 us/op (1 iters)  97.7 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.3 us/op (40 iters)  3551.1 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  5580.4 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 18.0 us/op (1 iters)  3472.2 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.4 us/op (40 iters)  9765.6 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.4 us/op (40 iters)  9803.9 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 98.0 us/op (1 iters)  10204.1 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 96.4 us/op (10 iters)  10373.4 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 322.1 us/op (20 iters)  3105.1 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 5619.0 us/op (1 iters)  2847.5 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1009.1 us/op (10 iters)  15855.7 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1235.2 us/op (20 iters)  12953.9 MiB/s
+JS Float64Array→Dart (10000): 12.1 us/op (40 iters)  6318.3 MiB/s
+fixed JS Int16→Dart (nonzero offset): 3.1 us/op (40 iters)  9920.0 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 3.5 us/op (40 iters)  8865.2 MiB/s
+fixed JS Float32→Dart (nonzero offset): 6.2 us/op (40 iters)  10040.2 MiB/s
+fixed JS Float64→Dart (nonzero offset): 5.5 us/op (40 iters)  11261.3 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 1.5 us/op (40 iters)  21186.4 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  55803.6 MiB/s
+native memcpy (65536 B): 1.1 us/op (800 iters)  58343.1 MiB/s
+native memcpy (1048576 B): 23.0 us/op (20 iters)  43478.3 MiB/s
+native memcpy (16777216 B): 877.1 us/op (20 iters)  18241.9 MiB/s
+--- run 11/32 seed=1443749035 ---
+benchmark env: os=linux processors=22 seed=1443749035 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.9 us/op (200 iters)
+eval tiny (auto jobs off): 0.8 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 3.2 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 8.0 us/op (1 iters)  122.1 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.5 us/op (40 iters)  2055.9 MiB/s
+Dart Uint8List→JS length first (65536 B): 8.0 us/op (1 iters)  7812.5 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.5 us/op (40 iters)  41666.7 MiB/s
+Dart Uint8List→JS length first (1048576 B): 129.0 us/op (1 iters)  7751.9 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 34.4 us/op (10 iters)  29069.8 MiB/s
+Dart Uint8List→JS length first (16777216 B): 6046.0 us/op (1 iters)  2646.4 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 942.2 us/op (10 iters)  16981.5 MiB/s
+Dart Int16→JS length: 1.6 us/op (40 iters)  39062.5 MiB/s
+Dart Uint8Clamped→JS length: 1.3 us/op (40 iters)  24038.5 MiB/s
+Dart Float32→JS length: 2.7 us/op (40 iters)  46729.0 MiB/s
+Dart Float64→JS length: 2.8 us/op (40 iters)  45454.5 MiB/s
+Dart Uint8 offset→JS length: 1.1 us/op (40 iters)  28409.1 MiB/s
+Dart Float64List→JS length (10000): 2.2 us/op (40 iters)  34289.4 MiB/s
+eval large array (direct jsToDart): 334.1 us/op (40 iters)
+evalJson large array: 952.6 us/op (40 iters)
+eval large object (direct jsToDart): 350.4 us/op (40 iters)
+evalJson large object: 611.3 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 11.0 us/op (1 iters)  88.8 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.3 us/op (40 iters)  3551.1 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  5580.4 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 20.0 us/op (1 iters)  3125.0 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.7 us/op (40 iters)  9328.4 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.4 us/op (40 iters)  9727.6 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 102.0 us/op (1 iters)  9803.9 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 99.3 us/op (10 iters)  10070.5 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 142.3 us/op (20 iters)  7024.9 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 5653.0 us/op (1 iters)  2830.4 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 2255.4 us/op (10 iters)  7094.1 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1184.6 us/op (20 iters)  13506.7 MiB/s
+JS Float64Array→Dart (10000): 12.0 us/op (40 iters)  6371.1 MiB/s
+fixed JS Int16→Dart (nonzero offset): 3.1 us/op (40 iters)  9999.4 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 3.4 us/op (40 iters)  9124.1 MiB/s
+fixed JS Float32→Dart (nonzero offset): 8.7 us/op (40 iters)  7204.6 MiB/s
+fixed JS Float64→Dart (nonzero offset): 17.1 us/op (40 iters)  3644.3 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 2.5 us/op (40 iters)  12500.0 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  60096.2 MiB/s
+native memcpy (65536 B): 1.2 us/op (800 iters)  53879.3 MiB/s
+native memcpy (1048576 B): 33.8 us/op (20 iters)  29629.6 MiB/s
+native memcpy (16777216 B): 742.5 us/op (20 iters)  21550.3 MiB/s
+--- run 12/32 seed=1952792328 ---
+benchmark env: os=linux processors=22 seed=1952792328 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 1.1 us/op (200 iters)
+eval tiny (auto jobs off): 1.1 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 3.3 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 9.0 us/op (1 iters)  108.5 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.4 us/op (40 iters)  2604.2 MiB/s
+Dart Uint8List→JS length first (65536 B): 11.0 us/op (1 iters)  5681.8 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.5 us/op (40 iters)  41666.7 MiB/s
+Dart Uint8List→JS length first (1048576 B): 139.0 us/op (1 iters)  7194.2 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 45.5 us/op (10 iters)  21978.0 MiB/s
+Dart Uint8List→JS length first (16777216 B): 5856.0 us/op (1 iters)  2732.2 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 856.2 us/op (10 iters)  18687.2 MiB/s
+Dart Int16→JS length: 1.8 us/op (40 iters)  34722.2 MiB/s
+Dart Uint8Clamped→JS length: 1.4 us/op (40 iters)  21929.8 MiB/s
+Dart Float32→JS length: 2.7 us/op (40 iters)  46296.3 MiB/s
+Dart Float64→JS length: 2.6 us/op (40 iters)  48543.7 MiB/s
+Dart Uint8 offset→JS length: 1.2 us/op (40 iters)  26041.7 MiB/s
+Dart Float64List→JS length (10000): 1.8 us/op (40 iters)  42385.5 MiB/s
+eval large array (direct jsToDart): 331.5 us/op (40 iters)
+evalJson large array: 913.0 us/op (40 iters)
+eval large object (direct jsToDart): 345.9 us/op (40 iters)
+evalJson large object: 593.6 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 10.0 us/op (1 iters)  97.7 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.4 us/op (40 iters)  2441.4 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  5580.4 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 20.0 us/op (1 iters)  3125.0 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.5 us/op (40 iters)  9578.5 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.4 us/op (40 iters)  9803.9 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 111.0 us/op (1 iters)  9009.0 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 119.2 us/op (10 iters)  8389.3 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 225.2 us/op (20 iters)  4440.5 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 7626.0 us/op (1 iters)  2098.1 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1827.3 us/op (10 iters)  8756.1 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 937.8 us/op (20 iters)  17062.1 MiB/s
+JS Float64Array→Dart (10000): 26.3 us/op (40 iters)  2903.7 MiB/s
+fixed JS Int16→Dart (nonzero offset): 5.4 us/op (40 iters)  5760.0 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 5.2 us/op (40 iters)  6009.6 MiB/s
+fixed JS Float32→Dart (nonzero offset): 11.7 us/op (40 iters)  5364.8 MiB/s
+fixed JS Float64→Dart (nonzero offset): 10.9 us/op (40 iters)  5707.8 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 2.2 us/op (40 iters)  14044.9 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  41118.4 MiB/s
+native memcpy (65536 B): 1.6 us/op (800 iters)  39619.7 MiB/s
+native memcpy (1048576 B): 23.0 us/op (20 iters)  43478.3 MiB/s
+native memcpy (16777216 B): 585.3 us/op (20 iters)  27338.7 MiB/s
+--- run 13/32 seed=813725345 ---
+benchmark env: os=linux processors=22 seed=813725345 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.9 us/op (200 iters)
+eval tiny (auto jobs off): 1.1 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.2 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 3.4 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 9.0 us/op (1 iters)  108.5 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.4 us/op (40 iters)  2441.4 MiB/s
+Dart Uint8List→JS length first (65536 B): 12.0 us/op (1 iters)  5208.3 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.6 us/op (40 iters)  37878.8 MiB/s
+Dart Uint8List→JS length first (1048576 B): 125.0 us/op (1 iters)  8000.0 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 28.4 us/op (10 iters)  35211.3 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1133.0 us/op (1 iters)  14121.8 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 729.8 us/op (10 iters)  21923.8 MiB/s
+Dart Int16→JS length: 1.6 us/op (40 iters)  39682.5 MiB/s
+Dart Uint8Clamped→JS length: 1.1 us/op (40 iters)  29069.8 MiB/s
+Dart Float32→JS length: 2.6 us/op (40 iters)  48076.9 MiB/s
+Dart Float64→JS length: 2.6 us/op (40 iters)  47619.0 MiB/s
+Dart Uint8 offset→JS length: 1.2 us/op (40 iters)  26041.7 MiB/s
+Dart Float64List→JS length (10000): 1.8 us/op (40 iters)  42385.5 MiB/s
+eval large array (direct jsToDart): 328.1 us/op (40 iters)
+evalJson large array: 909.6 us/op (40 iters)
+eval large object (direct jsToDart): 352.9 us/op (40 iters)
+evalJson large object: 606.9 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 11.0 us/op (1 iters)  88.8 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.3 us/op (40 iters)  3255.2 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  4340.3 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 18.0 us/op (1 iters)  3472.2 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 10.2 us/op (40 iters)  6142.5 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 7.0 us/op (40 iters)  8960.6 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 107.0 us/op (1 iters)  9345.8 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 108.7 us/op (10 iters)  9199.6 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 177.7 us/op (20 iters)  5627.5 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 5352.0 us/op (1 iters)  2989.5 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1814.3 us/op (10 iters)  8818.8 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 965.1 us/op (20 iters)  16577.7 MiB/s
+JS Float64Array→Dart (10000): 13.5 us/op (40 iters)  5661.9 MiB/s
+fixed JS Int16→Dart (nonzero offset): 3.5 us/op (40 iters)  8928.0 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 3.3 us/op (40 iters)  9615.4 MiB/s
+fixed JS Float32→Dart (nonzero offset): 6.5 us/op (40 iters)  9578.5 MiB/s
+fixed JS Float64→Dart (nonzero offset): 5.5 us/op (40 iters)  11415.5 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 1.4 us/op (40 iters)  22727.3 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  60096.2 MiB/s
+native memcpy (65536 B): 1.1 us/op (800 iters)  58754.4 MiB/s
+native memcpy (1048576 B): 22.4 us/op (20 iters)  44642.9 MiB/s
+native memcpy (16777216 B): 539.5 us/op (20 iters)  29654.3 MiB/s
+--- run 14/32 seed=1818083526 ---
+benchmark env: os=linux processors=22 seed=1818083526 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.9 us/op (200 iters)
+eval tiny (auto jobs off): 1.1 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 3.7 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 7.0 us/op (1 iters)  139.5 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.6 us/op (40 iters)  1775.6 MiB/s
+Dart Uint8List→JS length first (65536 B): 10.0 us/op (1 iters)  6250.0 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.8 us/op (40 iters)  34722.2 MiB/s
+Dart Uint8List→JS length first (1048576 B): 109.0 us/op (1 iters)  9174.3 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 26.0 us/op (10 iters)  38461.5 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1032.0 us/op (1 iters)  15503.9 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 672.0 us/op (10 iters)  23809.5 MiB/s
+Dart Int16→JS length: 1.6 us/op (40 iters)  37878.8 MiB/s
+Dart Uint8Clamped→JS length: 1.2 us/op (40 iters)  25510.2 MiB/s
+Dart Float32→JS length: 3.1 us/op (40 iters)  40650.4 MiB/s
+Dart Float64→JS length: 2.7 us/op (40 iters)  46729.0 MiB/s
+Dart Uint8 offset→JS length: 1.1 us/op (40 iters)  27777.8 MiB/s
+Dart Float64List→JS length (10000): 2.1 us/op (40 iters)  35903.0 MiB/s
+eval large array (direct jsToDart): 331.9 us/op (40 iters)
+evalJson large array: 909.6 us/op (40 iters)
+eval large object (direct jsToDart): 343.1 us/op (40 iters)
+evalJson large object: 597.8 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 11.0 us/op (1 iters)  88.8 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.3 us/op (40 iters)  3255.2 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  5580.4 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 14.0 us/op (1 iters)  4464.3 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.4 us/op (40 iters)  9727.6 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.2 us/op (40 iters)  10121.5 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 96.0 us/op (1 iters)  10416.7 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 92.1 us/op (10 iters)  10857.8 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 299.2 us/op (20 iters)  3342.2 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 5436.0 us/op (1 iters)  2943.3 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1912.7 us/op (10 iters)  8365.1 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1049.6 us/op (20 iters)  15243.9 MiB/s
+JS Float64Array→Dart (10000): 11.1 us/op (40 iters)  6888.8 MiB/s
+fixed JS Int16→Dart (nonzero offset): 2.4 us/op (40 iters)  13157.1 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 3.1 us/op (40 iters)  10162.6 MiB/s
+fixed JS Float32→Dart (nonzero offset): 6.3 us/op (40 iters)  9960.2 MiB/s
+fixed JS Float64→Dart (nonzero offset): 13.4 us/op (40 iters)  4655.5 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 2.2 us/op (40 iters)  14367.8 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  35511.4 MiB/s
+native memcpy (65536 B): 1.6 us/op (800 iters)  39154.3 MiB/s
+native memcpy (1048576 B): 25.3 us/op (20 iters)  39604.0 MiB/s
+native memcpy (16777216 B): 687.5 us/op (20 iters)  23274.4 MiB/s
+--- run 15/32 seed=332109959 ---
+benchmark env: os=linux processors=22 seed=332109959 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 1.0 us/op (200 iters)
+eval tiny (auto jobs off): 1.0 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 3.5 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 14.0 us/op (1 iters)  69.8 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.4 us/op (40 iters)  2297.8 MiB/s
+Dart Uint8List→JS length first (65536 B): 9.0 us/op (1 iters)  6944.4 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.6 us/op (40 iters)  38461.5 MiB/s
+Dart Uint8List→JS length first (1048576 B): 121.0 us/op (1 iters)  8264.5 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 29.4 us/op (10 iters)  34013.6 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1179.0 us/op (1 iters)  13570.8 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 856.8 us/op (10 iters)  18674.1 MiB/s
+Dart Int16→JS length: 1.6 us/op (40 iters)  37878.8 MiB/s
+Dart Uint8Clamped→JS length: 1.3 us/op (40 iters)  24509.8 MiB/s
+Dart Float32→JS length: 2.8 us/op (40 iters)  44642.9 MiB/s
+Dart Float64→JS length: 2.7 us/op (40 iters)  45871.6 MiB/s
+Dart Uint8 offset→JS length: 1.1 us/op (40 iters)  29761.9 MiB/s
+Dart Float64List→JS length (10000): 1.8 us/op (40 iters)  41804.9 MiB/s
+eval large array (direct jsToDart): 339.8 us/op (40 iters)
+evalJson large array: 956.4 us/op (40 iters)
+eval large object (direct jsToDart): 351.3 us/op (40 iters)
+evalJson large object: 624.5 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 11.0 us/op (1 iters)  88.8 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.3 us/op (40 iters)  2790.2 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  4882.8 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 15.0 us/op (1 iters)  4166.7 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.8 us/op (40 iters)  9225.1 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.3 us/op (40 iters)  9881.4 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 93.0 us/op (1 iters)  10752.7 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 91.9 us/op (10 iters)  10881.4 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 174.1 us/op (20 iters)  5745.5 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 7128.0 us/op (1 iters)  2244.7 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1760.1 us/op (10 iters)  9090.4 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1087.2 us/op (20 iters)  14717.4 MiB/s
+JS Float64Array→Dart (10000): 12.8 us/op (40 iters)  5937.3 MiB/s
+fixed JS Int16→Dart (nonzero offset): 8.1 us/op (40 iters)  3857.8 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 1.5 us/op (40 iters)  20491.8 MiB/s
+fixed JS Float32→Dart (nonzero offset): 8.1 us/op (40 iters)  7716.0 MiB/s
+fixed JS Float64→Dart (nonzero offset): 7.8 us/op (40 iters)  7961.8 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 5.5 us/op (40 iters)  5707.8 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  60096.2 MiB/s
+native memcpy (65536 B): 1.1 us/op (800 iters)  56689.3 MiB/s
+native memcpy (1048576 B): 23.8 us/op (20 iters)  42016.8 MiB/s
+native memcpy (16777216 B): 593.0 us/op (20 iters)  26981.5 MiB/s
+--- run 16/32 seed=898843572 ---
+benchmark env: os=linux processors=22 seed=898843572 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.9 us/op (200 iters)
+eval tiny (auto jobs off): 0.9 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 4.0 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 8.0 us/op (1 iters)  122.1 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.6 us/op (40 iters)  1775.6 MiB/s
+Dart Uint8List→JS length first (65536 B): 8.0 us/op (1 iters)  7812.5 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.7 us/op (40 iters)  36764.7 MiB/s
+Dart Uint8List→JS length first (1048576 B): 107.0 us/op (1 iters)  9345.8 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 24.8 us/op (10 iters)  40322.6 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1049.0 us/op (1 iters)  15252.6 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 896.7 us/op (10 iters)  17843.2 MiB/s
+Dart Int16→JS length: 1.8 us/op (40 iters)  34722.2 MiB/s
+Dart Uint8Clamped→JS length: 1.1 us/op (40 iters)  29761.9 MiB/s
+Dart Float32→JS length: 2.9 us/op (40 iters)  43859.6 MiB/s
+Dart Float64→JS length: 3.0 us/op (40 iters)  42372.9 MiB/s
+Dart Uint8 offset→JS length: 1.1 us/op (40 iters)  29761.9 MiB/s
+Dart Float64List→JS length (10000): 1.9 us/op (40 iters)  40690.1 MiB/s
+eval large array (direct jsToDart): 329.2 us/op (40 iters)
+evalJson large array: 929.5 us/op (40 iters)
+eval large object (direct jsToDart): 366.7 us/op (40 iters)
+evalJson large object: 613.9 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 11.0 us/op (1 iters)  88.8 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.4 us/op (40 iters)  2441.4 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  5580.4 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 14.0 us/op (1 iters)  4464.3 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 7.2 us/op (40 iters)  8680.6 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.2 us/op (40 iters)  10162.6 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 91.0 us/op (1 iters)  10989.0 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 92.0 us/op (10 iters)  10869.6 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 147.8 us/op (20 iters)  6765.9 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 516.0 us/op (1 iters)  31007.8 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 723.2 us/op (10 iters)  22123.9 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1173.0 us/op (20 iters)  13639.7 MiB/s
+JS Float64Array→Dart (10000): 18.3 us/op (40 iters)  4169.1 MiB/s
+fixed JS Int16→Dart (nonzero offset): 3.5 us/op (40 iters)  8992.3 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 3.5 us/op (40 iters)  9058.0 MiB/s
+fixed JS Float32→Dart (nonzero offset): 8.8 us/op (40 iters)  7062.1 MiB/s
+fixed JS Float64→Dart (nonzero offset): 8.8 us/op (40 iters)  7062.1 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 2.5 us/op (40 iters)  12500.0 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  55803.6 MiB/s
+native memcpy (65536 B): 1.2 us/op (800 iters)  54112.6 MiB/s
+native memcpy (1048576 B): 24.5 us/op (20 iters)  40816.3 MiB/s
+native memcpy (16777216 B): 600.5 us/op (20 iters)  26644.5 MiB/s
+--- run 17/32 seed=1066195933 ---
+benchmark env: os=linux processors=22 seed=1066195933 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.9 us/op (200 iters)
+eval tiny (auto jobs off): 0.9 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.3 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 3.6 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 9.0 us/op (1 iters)  108.5 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.4 us/op (40 iters)  2604.2 MiB/s
+Dart Uint8List→JS length first (65536 B): 9.0 us/op (1 iters)  6944.4 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.6 us/op (40 iters)  37878.8 MiB/s
+Dart Uint8List→JS length first (1048576 B): 118.0 us/op (1 iters)  8474.6 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 23.2 us/op (10 iters)  43103.4 MiB/s
+Dart Uint8List→JS length first (16777216 B): 6381.0 us/op (1 iters)  2507.4 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 879.9 us/op (10 iters)  18183.9 MiB/s
+Dart Int16→JS length: 1.8 us/op (40 iters)  35211.3 MiB/s
+Dart Uint8Clamped→JS length: 1.4 us/op (40 iters)  23148.1 MiB/s
+Dart Float32→JS length: 2.8 us/op (40 iters)  45454.5 MiB/s
+Dart Float64→JS length: 2.6 us/op (40 iters)  47169.8 MiB/s
+Dart Uint8 offset→JS length: 1.1 us/op (40 iters)  29761.9 MiB/s
+Dart Float64List→JS length (10000): 1.9 us/op (40 iters)  41240.0 MiB/s
+eval large array (direct jsToDart): 329.4 us/op (40 iters)
+evalJson large array: 909.0 us/op (40 iters)
+eval large object (direct jsToDart): 350.1 us/op (40 iters)
+evalJson large object: 604.3 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 14.0 us/op (1 iters)  69.8 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.5 us/op (40 iters)  2170.1 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  4882.8 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 14.0 us/op (1 iters)  4464.3 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 7.0 us/op (40 iters)  8992.8 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.1 us/op (40 iters)  10204.1 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 92.0 us/op (1 iters)  10869.6 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 91.7 us/op (10 iters)  10905.1 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 111.4 us/op (20 iters)  8976.7 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 3898.0 us/op (1 iters)  4104.7 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1817.1 us/op (10 iters)  8805.2 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1110.8 us/op (20 iters)  14404.0 MiB/s
+JS Float64Array→Dart (10000): 11.7 us/op (40 iters)  6506.9 MiB/s
+fixed JS Int16→Dart (nonzero offset): 2.5 us/op (40 iters)  12625.5 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 3.4 us/op (40 iters)  9328.4 MiB/s
+fixed JS Float32→Dart (nonzero offset): 6.5 us/op (40 iters)  9689.9 MiB/s
+fixed JS Float64→Dart (nonzero offset): 6.9 us/op (40 iters)  9025.3 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 1.6 us/op (40 iters)  18939.4 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  52083.3 MiB/s
+native memcpy (65536 B): 1.1 us/op (800 iters)  57670.1 MiB/s
+native memcpy (1048576 B): 24.7 us/op (20 iters)  40485.8 MiB/s
+native memcpy (16777216 B): 584.4 us/op (20 iters)  27378.5 MiB/s
+--- run 18/32 seed=602219346 ---
+benchmark env: os=linux processors=22 seed=602219346 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.9 us/op (200 iters)
+eval tiny (auto jobs off): 0.8 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 4.0 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 133.0 us/op (1 iters)  7.3 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.3 us/op (40 iters)  2790.2 MiB/s
+Dart Uint8List→JS length first (65536 B): 8.0 us/op (1 iters)  7812.5 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.5 us/op (40 iters)  42372.9 MiB/s
+Dart Uint8List→JS length first (1048576 B): 105.0 us/op (1 iters)  9523.8 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 25.3 us/op (10 iters)  39525.7 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1081.0 us/op (1 iters)  14801.1 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 608.6 us/op (10 iters)  26289.8 MiB/s
+Dart Int16→JS length: 1.6 us/op (40 iters)  39062.5 MiB/s
+Dart Uint8Clamped→JS length: 1.3 us/op (40 iters)  23584.9 MiB/s
+Dart Float32→JS length: 2.8 us/op (40 iters)  44247.8 MiB/s
+Dart Float64→JS length: 2.6 us/op (40 iters)  48076.9 MiB/s
+Dart Uint8 offset→JS length: 1.1 us/op (40 iters)  27173.9 MiB/s
+Dart Float64List→JS length (10000): 1.8 us/op (40 iters)  41804.9 MiB/s
+eval large array (direct jsToDart): 334.7 us/op (40 iters)
+evalJson large array: 913.2 us/op (40 iters)
+eval large object (direct jsToDart): 350.1 us/op (40 iters)
+evalJson large object: 595.9 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 9.0 us/op (1 iters)  108.5 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.3 us/op (40 iters)  3255.2 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  4882.8 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 24.0 us/op (1 iters)  2604.2 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 8.8 us/op (40 iters)  7062.1 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 9.0 us/op (40 iters)  6925.2 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 135.0 us/op (1 iters)  7407.4 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 95.0 us/op (10 iters)  10526.3 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 117.5 us/op (20 iters)  8507.0 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 1319.0 us/op (1 iters)  12130.4 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1995.6 us/op (10 iters)  8017.6 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1168.1 us/op (20 iters)  13697.5 MiB/s
+JS Float64Array→Dart (10000): 13.8 us/op (40 iters)  5538.6 MiB/s
+fixed JS Int16→Dart (nonzero offset): 3.9 us/op (40 iters)  8116.4 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 4.8 us/op (40 iters)  6443.3 MiB/s
+fixed JS Float32→Dart (nonzero offset): 9.6 us/op (40 iters)  6510.4 MiB/s
+fixed JS Float64→Dart (nonzero offset): 8.3 us/op (40 iters)  7485.0 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 2.5 us/op (40 iters)  12626.3 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  55803.6 MiB/s
+native memcpy (65536 B): 1.1 us/op (800 iters)  57012.5 MiB/s
+native memcpy (1048576 B): 25.1 us/op (20 iters)  39761.4 MiB/s
+native memcpy (16777216 B): 554.6 us/op (20 iters)  28849.6 MiB/s
+--- run 19/32 seed=1019164195 ---
+benchmark env: os=linux processors=22 seed=1019164195 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.9 us/op (200 iters)
+eval tiny (auto jobs off): 1.0 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.2 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.3 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 3.5 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 15.0 us/op (1 iters)  65.1 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.4 us/op (40 iters)  2297.8 MiB/s
+Dart Uint8List→JS length first (65536 B): 13.0 us/op (1 iters)  4807.7 MiB/s
+Dart Uint8List→JS length steady (65536 B): 2.0 us/op (40 iters)  30487.8 MiB/s
+Dart Uint8List→JS length first (1048576 B): 115.0 us/op (1 iters)  8695.7 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 25.5 us/op (10 iters)  39215.7 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1053.0 us/op (1 iters)  15194.7 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 881.9 us/op (10 iters)  18142.6 MiB/s
+Dart Int16→JS length: 1.5 us/op (40 iters)  40983.6 MiB/s
+Dart Uint8Clamped→JS length: 1.1 us/op (40 iters)  28409.1 MiB/s
+Dart Float32→JS length: 2.8 us/op (40 iters)  44642.9 MiB/s
+Dart Float64→JS length: 2.8 us/op (40 iters)  45454.5 MiB/s
+Dart Uint8 offset→JS length: 0.9 us/op (40 iters)  34722.2 MiB/s
+Dart Float64List→JS length (10000): 3.0 us/op (40 iters)  25431.3 MiB/s
+eval large array (direct jsToDart): 331.6 us/op (40 iters)
+evalJson large array: 925.3 us/op (40 iters)
+eval large object (direct jsToDart): 358.7 us/op (40 iters)
+evalJson large object: 605.0 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 11.0 us/op (1 iters)  88.8 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.3 us/op (40 iters)  3004.8 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  4882.8 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 15.0 us/op (1 iters)  4166.7 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.7 us/op (40 iters)  9328.4 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.4 us/op (40 iters)  9727.6 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 99.0 us/op (1 iters)  10101.0 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 93.5 us/op (10 iters)  10695.2 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 120.6 us/op (20 iters)  8291.9 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 554.0 us/op (1 iters)  28880.9 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1851.4 us/op (10 iters)  8642.1 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 997.4 us/op (20 iters)  16041.7 MiB/s
+JS Float64Array→Dart (10000): 11.5 us/op (40 iters)  6619.9 MiB/s
+fixed JS Int16→Dart (nonzero offset): 2.3 us/op (40 iters)  13586.1 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 3.0 us/op (40 iters)  10504.2 MiB/s
+fixed JS Float32→Dart (nonzero offset): 6.2 us/op (40 iters)  10040.2 MiB/s
+fixed JS Float64→Dart (nonzero offset): 6.2 us/op (40 iters)  10080.6 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 1.4 us/op (40 iters)  21929.8 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  55803.6 MiB/s
+native memcpy (65536 B): 1.2 us/op (800 iters)  54171.2 MiB/s
+native memcpy (1048576 B): 26.2 us/op (20 iters)  38167.9 MiB/s
+native memcpy (16777216 B): 630.9 us/op (20 iters)  25360.6 MiB/s
+--- run 20/32 seed=1643833120 ---
+benchmark env: os=linux processors=22 seed=1643833120 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 1.0 us/op (200 iters)
+eval tiny (auto jobs off): 0.9 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 3.4 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 7.0 us/op (1 iters)  139.5 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.3 us/op (40 iters)  3004.8 MiB/s
+Dart Uint8List→JS length first (65536 B): 9.0 us/op (1 iters)  6944.4 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.5 us/op (40 iters)  40983.6 MiB/s
+Dart Uint8List→JS length first (1048576 B): 105.0 us/op (1 iters)  9523.8 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 24.8 us/op (10 iters)  40322.6 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1066.0 us/op (1 iters)  15009.4 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 855.1 us/op (10 iters)  18711.3 MiB/s
+Dart Int16→JS length: 1.5 us/op (40 iters)  42372.9 MiB/s
+Dart Uint8Clamped→JS length: 1.0 us/op (40 iters)  31250.0 MiB/s
+Dart Float32→JS length: 2.5 us/op (40 iters)  50000.0 MiB/s
+Dart Float64→JS length: 2.6 us/op (40 iters)  48543.7 MiB/s
+Dart Uint8 offset→JS length: 0.9 us/op (40 iters)  34722.2 MiB/s
+Dart Float64List→JS length (10000): 1.7 us/op (40 iters)  44228.4 MiB/s
+eval large array (direct jsToDart): 330.6 us/op (40 iters)
+evalJson large array: 898.9 us/op (40 iters)
+eval large object (direct jsToDart): 345.5 us/op (40 iters)
+evalJson large object: 588.2 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 10.0 us/op (1 iters)  97.7 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.3 us/op (40 iters)  3255.2 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  5580.4 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 13.0 us/op (1 iters)  4807.7 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.7 us/op (40 iters)  9398.5 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.0 us/op (40 iters)  10416.7 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 91.0 us/op (1 iters)  10989.0 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 92.8 us/op (10 iters)  10775.9 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 127.9 us/op (20 iters)  7818.6 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 562.0 us/op (1 iters)  28469.8 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1509.3 us/op (10 iters)  10600.9 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1003.3 us/op (20 iters)  15947.4 MiB/s
+JS Float64Array→Dart (10000): 13.1 us/op (40 iters)  5835.1 MiB/s
+fixed JS Int16→Dart (nonzero offset): 3.8 us/op (40 iters)  8223.2 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 3.1 us/op (40 iters)  10000.0 MiB/s
+fixed JS Float32→Dart (nonzero offset): 7.2 us/op (40 iters)  8741.3 MiB/s
+fixed JS Float64→Dart (nonzero offset): 6.5 us/op (40 iters)  9542.0 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 1.6 us/op (40 iters)  20161.3 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  43402.8 MiB/s
+native memcpy (65536 B): 1.4 us/op (800 iters)  45703.8 MiB/s
+native memcpy (1048576 B): 24.4 us/op (20 iters)  41067.8 MiB/s
+native memcpy (16777216 B): 547.6 us/op (20 iters)  29218.4 MiB/s
+--- run 21/32 seed=218126553 ---
+benchmark env: os=linux processors=22 seed=218126553 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.9 us/op (200 iters)
+eval tiny (auto jobs off): 1.0 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 3.3 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 6.0 us/op (1 iters)  162.8 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.4 us/op (40 iters)  2604.2 MiB/s
+Dart Uint8List→JS length first (65536 B): 10.0 us/op (1 iters)  6250.0 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.4 us/op (40 iters)  43859.6 MiB/s
+Dart Uint8List→JS length first (1048576 B): 106.0 us/op (1 iters)  9434.0 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 23.3 us/op (10 iters)  42918.5 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1020.0 us/op (1 iters)  15686.3 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 579.8 us/op (10 iters)  27595.7 MiB/s
+Dart Int16→JS length: 1.6 us/op (40 iters)  39682.5 MiB/s
+Dart Uint8Clamped→JS length: 1.1 us/op (40 iters)  29761.9 MiB/s
+Dart Float32→JS length: 2.7 us/op (40 iters)  45871.6 MiB/s
+Dart Float64→JS length: 2.7 us/op (40 iters)  46729.0 MiB/s
+Dart Uint8 offset→JS length: 1.1 us/op (40 iters)  27173.9 MiB/s
+Dart Float64List→JS length (10000): 1.8 us/op (40 iters)  43596.5 MiB/s
+eval large array (direct jsToDart): 326.2 us/op (40 iters)
+evalJson large array: 915.2 us/op (40 iters)
+eval large object (direct jsToDart): 353.5 us/op (40 iters)
+evalJson large object: 585.5 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 10.0 us/op (1 iters)  97.7 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.3 us/op (40 iters)  2790.2 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.1 us/op (40 iters)  6510.4 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 14.0 us/op (1 iters)  4464.3 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.5 us/op (40 iters)  9652.5 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.0 us/op (40 iters)  10504.2 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 93.0 us/op (1 iters)  10752.7 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 94.7 us/op (10 iters)  10559.7 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 137.3 us/op (20 iters)  7280.7 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 3748.0 us/op (1 iters)  4268.9 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1057.9 us/op (10 iters)  15124.3 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1035.9 us/op (20 iters)  15445.5 MiB/s
+JS Float64Array→Dart (10000): 11.8 us/op (40 iters)  6493.1 MiB/s
+fixed JS Int16→Dart (nonzero offset): 2.5 us/op (40 iters)  12375.5 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 3.0 us/op (40 iters)  10416.7 MiB/s
+fixed JS Float32→Dart (nonzero offset): 13.2 us/op (40 iters)  4752.9 MiB/s
+fixed JS Float64→Dart (nonzero offset): 7.6 us/op (40 iters)  8196.7 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 1.5 us/op (40 iters)  20833.3 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  60096.2 MiB/s
+native memcpy (65536 B): 1.1 us/op (800 iters)  57339.4 MiB/s
+native memcpy (1048576 B): 25.2 us/op (20 iters)  39682.5 MiB/s
+native memcpy (16777216 B): 658.7 us/op (20 iters)  24290.3 MiB/s
+--- run 22/32 seed=1963860638 ---
+benchmark env: os=linux processors=22 seed=1963860638 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.9 us/op (200 iters)
+eval tiny (auto jobs off): 0.8 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 2.5 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 7.0 us/op (1 iters)  139.5 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.5 us/op (40 iters)  2055.9 MiB/s
+Dart Uint8List→JS length first (65536 B): 8.0 us/op (1 iters)  7812.5 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.4 us/op (40 iters)  43103.4 MiB/s
+Dart Uint8List→JS length first (1048576 B): 111.0 us/op (1 iters)  9009.0 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 25.3 us/op (10 iters)  39525.7 MiB/s
+Dart Uint8List→JS length first (16777216 B): 6519.0 us/op (1 iters)  2454.4 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 881.1 us/op (10 iters)  18159.1 MiB/s
+Dart Int16→JS length: 1.9 us/op (40 iters)  33333.3 MiB/s
+Dart Uint8Clamped→JS length: 1.4 us/op (40 iters)  22321.4 MiB/s
+Dart Float32→JS length: 2.8 us/op (40 iters)  45454.5 MiB/s
+Dart Float64→JS length: 2.6 us/op (40 iters)  48543.7 MiB/s
+Dart Uint8 offset→JS length: 0.9 us/op (40 iters)  33783.8 MiB/s
+Dart Float64List→JS length (10000): 1.8 us/op (40 iters)  42385.5 MiB/s
+eval large array (direct jsToDart): 337.0 us/op (40 iters)
+evalJson large array: 903.4 us/op (40 iters)
+eval large object (direct jsToDart): 346.0 us/op (40 iters)
+evalJson large object: 589.8 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 10.0 us/op (1 iters)  97.7 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.3 us/op (40 iters)  3255.2 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.1 us/op (40 iters)  6510.4 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 14.0 us/op (1 iters)  4464.3 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 7.6 us/op (40 iters)  8250.8 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.0 us/op (40 iters)  10330.6 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 92.0 us/op (1 iters)  10869.6 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 91.9 us/op (10 iters)  10881.4 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 115.3 us/op (20 iters)  8669.3 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 1100.0 us/op (1 iters)  14545.5 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1453.1 us/op (10 iters)  11010.9 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1212.9 us/op (20 iters)  13191.5 MiB/s
+JS Float64Array→Dart (10000): 12.0 us/op (40 iters)  6344.6 MiB/s
+fixed JS Int16→Dart (nonzero offset): 3.1 us/op (40 iters)  10162.0 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 3.3 us/op (40 iters)  9542.0 MiB/s
+fixed JS Float32→Dart (nonzero offset): 6.7 us/op (40 iters)  9293.7 MiB/s
+fixed JS Float64→Dart (nonzero offset): 6.4 us/op (40 iters)  9803.9 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 1.5 us/op (40 iters)  20491.8 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  55803.6 MiB/s
+native memcpy (65536 B): 1.1 us/op (800 iters)  56369.8 MiB/s
+native memcpy (1048576 B): 23.6 us/op (20 iters)  42372.9 MiB/s
+native memcpy (16777216 B): 664.5 us/op (20 iters)  24080.1 MiB/s
+--- run 23/32 seed=163910015 ---
+benchmark env: os=linux processors=22 seed=163910015 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.8 us/op (200 iters)
+eval tiny (auto jobs off): 0.9 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 2.9 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 6.0 us/op (1 iters)  162.8 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.3 us/op (40 iters)  2790.2 MiB/s
+Dart Uint8List→JS length first (65536 B): 8.0 us/op (1 iters)  7812.5 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.8 us/op (40 iters)  35211.3 MiB/s
+Dart Uint8List→JS length first (1048576 B): 112.0 us/op (1 iters)  8928.6 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 26.2 us/op (10 iters)  38167.9 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1528.0 us/op (1 iters)  10471.2 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 800.6 us/op (10 iters)  19985.0 MiB/s
+Dart Int16→JS length: 1.4 us/op (40 iters)  43103.4 MiB/s
+Dart Uint8Clamped→JS length: 1.0 us/op (40 iters)  32051.3 MiB/s
+Dart Float32→JS length: 2.5 us/op (40 iters)  51020.4 MiB/s
+Dart Float64→JS length: 2.5 us/op (40 iters)  50000.0 MiB/s
+Dart Uint8 offset→JS length: 0.9 us/op (40 iters)  34722.2 MiB/s
+Dart Float64List→JS length (10000): 1.9 us/op (40 iters)  41240.0 MiB/s
+eval large array (direct jsToDart): 329.5 us/op (40 iters)
+evalJson large array: 921.7 us/op (40 iters)
+eval large object (direct jsToDart): 342.9 us/op (40 iters)
+evalJson large object: 590.3 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 9.0 us/op (1 iters)  108.5 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.3 us/op (40 iters)  2790.2 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  5580.4 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 15.0 us/op (1 iters)  4166.7 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.6 us/op (40 iters)  9469.7 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.3 us/op (40 iters)  9920.6 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 92.0 us/op (1 iters)  10869.6 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 92.8 us/op (10 iters)  10775.9 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 128.2 us/op (20 iters)  7800.3 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 5111.0 us/op (1 iters)  3130.5 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1904.0 us/op (10 iters)  8403.4 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1033.9 us/op (20 iters)  15475.4 MiB/s
+JS Float64Array→Dart (10000): 12.9 us/op (40 iters)  5902.8 MiB/s
+fixed JS Int16→Dart (nonzero offset): 6.8 us/op (40 iters)  4578.5 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 1.8 us/op (40 iters)  17361.1 MiB/s
+fixed JS Float32→Dart (nonzero offset): 10.5 us/op (40 iters)  5938.2 MiB/s
+fixed JS Float64→Dart (nonzero offset): 6.0 us/op (40 iters)  10373.4 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 4.2 us/op (40 iters)  7530.1 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  55803.6 MiB/s
+native memcpy (65536 B): 1.1 us/op (800 iters)  56818.2 MiB/s
+native memcpy (1048576 B): 22.9 us/op (20 iters)  43668.1 MiB/s
+native memcpy (16777216 B): 712.5 us/op (20 iters)  22457.7 MiB/s
+--- run 24/32 seed=2071418188 ---
+benchmark env: os=linux processors=22 seed=2071418188 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.8 us/op (200 iters)
+eval tiny (auto jobs off): 0.9 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 2.5 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 7.0 us/op (1 iters)  139.5 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.3 us/op (40 iters)  3004.8 MiB/s
+Dart Uint8List→JS length first (65536 B): 7.0 us/op (1 iters)  8928.6 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.6 us/op (40 iters)  39682.5 MiB/s
+Dart Uint8List→JS length first (1048576 B): 104.0 us/op (1 iters)  9615.4 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 26.0 us/op (10 iters)  38461.5 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1058.0 us/op (1 iters)  15122.9 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 852.4 us/op (10 iters)  18770.5 MiB/s
+Dart Int16→JS length: 1.6 us/op (40 iters)  39682.5 MiB/s
+Dart Uint8Clamped→JS length: 1.1 us/op (40 iters)  27777.8 MiB/s
+Dart Float32→JS length: 2.6 us/op (40 iters)  48543.7 MiB/s
+Dart Float64→JS length: 2.8 us/op (40 iters)  44247.8 MiB/s
+Dart Uint8 offset→JS length: 0.9 us/op (40 iters)  32894.7 MiB/s
+Dart Float64List→JS length (10000): 1.7 us/op (40 iters)  44878.8 MiB/s
+eval large array (direct jsToDart): 331.6 us/op (40 iters)
+evalJson large array: 904.1 us/op (40 iters)
+eval large object (direct jsToDart): 349.9 us/op (40 iters)
+evalJson large object: 590.0 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 10.0 us/op (1 iters)  97.7 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.3 us/op (40 iters)  3004.8 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  5580.4 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 15.0 us/op (1 iters)  4166.7 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.9 us/op (40 iters)  9090.9 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.2 us/op (40 iters)  10080.6 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 116.0 us/op (1 iters)  8620.7 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 122.2 us/op (10 iters)  8183.3 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 121.1 us/op (20 iters)  8257.6 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 586.0 us/op (1 iters)  27303.8 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1421.3 us/op (10 iters)  11257.3 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1181.8 us/op (20 iters)  13539.2 MiB/s
+JS Float64Array→Dart (10000): 11.9 us/op (40 iters)  6424.8 MiB/s
+fixed JS Int16→Dart (nonzero offset): 2.8 us/op (40 iters)  11260.6 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 2.9 us/op (40 iters)  10775.9 MiB/s
+fixed JS Float32→Dart (nonzero offset): 11.8 us/op (40 iters)  5319.1 MiB/s
+fixed JS Float64→Dart (nonzero offset): 5.3 us/op (40 iters)  11848.3 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 4.4 us/op (40 iters)  7102.3 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  55803.6 MiB/s
+native memcpy (65536 B): 1.0 us/op (800 iters)  61199.5 MiB/s
+native memcpy (1048576 B): 24.4 us/op (20 iters)  40899.8 MiB/s
+native memcpy (16777216 B): 665.2 us/op (20 iters)  24052.9 MiB/s
+--- run 25/32 seed=848603541 ---
+benchmark env: os=linux processors=22 seed=848603541 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 1.0 us/op (200 iters)
+eval tiny (auto jobs off): 0.8 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 2.9 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 7.0 us/op (1 iters)  139.5 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.5 us/op (40 iters)  2055.9 MiB/s
+Dart Uint8List→JS length first (65536 B): 8.0 us/op (1 iters)  7812.5 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.4 us/op (40 iters)  43859.6 MiB/s
+Dart Uint8List→JS length first (1048576 B): 110.0 us/op (1 iters)  9090.9 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 24.6 us/op (10 iters)  40650.4 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1069.0 us/op (1 iters)  14967.3 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 815.7 us/op (10 iters)  19615.1 MiB/s
+Dart Int16→JS length: 1.5 us/op (40 iters)  41666.7 MiB/s
+Dart Uint8Clamped→JS length: 1.0 us/op (40 iters)  32051.3 MiB/s
+Dart Float32→JS length: 2.5 us/op (40 iters)  49505.0 MiB/s
+Dart Float64→JS length: 2.6 us/op (40 iters)  48543.7 MiB/s
+Dart Uint8 offset→JS length: 1.0 us/op (40 iters)  31250.0 MiB/s
+Dart Float64List→JS length (10000): 1.7 us/op (40 iters)  44228.4 MiB/s
+eval large array (direct jsToDart): 329.5 us/op (40 iters)
+evalJson large array: 922.8 us/op (40 iters)
+eval large object (direct jsToDart): 334.0 us/op (40 iters)
+evalJson large object: 588.9 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 10.0 us/op (1 iters)  97.7 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.3 us/op (40 iters)  3255.2 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.1 us/op (40 iters)  6510.4 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 16.0 us/op (1 iters)  3906.3 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.5 us/op (40 iters)  9578.5 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.4 us/op (40 iters)  9727.6 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 103.0 us/op (1 iters)  9708.7 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 93.2 us/op (10 iters)  10729.6 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 119.5 us/op (20 iters)  8371.7 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 6102.0 us/op (1 iters)  2622.1 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1887.8 us/op (10 iters)  8475.5 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1137.9 us/op (20 iters)  14061.0 MiB/s
+JS Float64Array→Dart (10000): 13.7 us/op (40 iters)  5558.8 MiB/s
+fixed JS Int16→Dart (nonzero offset): 2.8 us/op (40 iters)  11160.0 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 2.8 us/op (40 iters)  11261.3 MiB/s
+fixed JS Float32→Dart (nonzero offset): 6.8 us/op (40 iters)  9191.2 MiB/s
+fixed JS Float64→Dart (nonzero offset): 6.3 us/op (40 iters)  10000.0 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 1.5 us/op (40 iters)  21186.4 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  37202.4 MiB/s
+native memcpy (65536 B): 1.1 us/op (800 iters)  54644.8 MiB/s
+native memcpy (1048576 B): 23.4 us/op (20 iters)  42643.9 MiB/s
+native memcpy (16777216 B): 632.1 us/op (20 iters)  25312.5 MiB/s
+--- run 26/32 seed=1396034218 ---
+benchmark env: os=linux processors=22 seed=1396034218 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.9 us/op (200 iters)
+eval tiny (auto jobs off): 0.9 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 3.0 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 8.0 us/op (1 iters)  122.1 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.5 us/op (40 iters)  1953.1 MiB/s
+Dart Uint8List→JS length first (65536 B): 7.0 us/op (1 iters)  8928.6 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.7 us/op (40 iters)  36764.7 MiB/s
+Dart Uint8List→JS length first (1048576 B): 117.0 us/op (1 iters)  8547.0 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 25.6 us/op (10 iters)  39062.5 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1035.0 us/op (1 iters)  15458.9 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 817.4 us/op (10 iters)  19574.3 MiB/s
+Dart Int16→JS length: 1.7 us/op (40 iters)  36231.9 MiB/s
+Dart Uint8Clamped→JS length: 1.3 us/op (40 iters)  24509.8 MiB/s
+Dart Float32→JS length: 2.7 us/op (40 iters)  45871.6 MiB/s
+Dart Float64→JS length: 2.8 us/op (40 iters)  44642.9 MiB/s
+Dart Uint8 offset→JS length: 0.9 us/op (40 iters)  32894.7 MiB/s
+Dart Float64List→JS length (10000): 1.7 us/op (40 iters)  44878.8 MiB/s
+eval large array (direct jsToDart): 326.1 us/op (40 iters)
+evalJson large array: 904.9 us/op (40 iters)
+eval large object (direct jsToDart): 344.9 us/op (40 iters)
+evalJson large object: 594.5 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 9.0 us/op (1 iters)  108.5 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.3 us/op (40 iters)  2790.2 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  5580.4 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 15.0 us/op (1 iters)  4166.7 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.7 us/op (40 iters)  9293.7 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.2 us/op (40 iters)  10080.6 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 96.0 us/op (1 iters)  10416.7 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 92.9 us/op (10 iters)  10764.3 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 129.3 us/op (20 iters)  7731.0 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 667.0 us/op (1 iters)  23988.0 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1433.5 us/op (10 iters)  11161.5 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1296.1 us/op (20 iters)  12344.7 MiB/s
+JS Float64Array→Dart (10000): 12.5 us/op (40 iters)  6115.7 MiB/s
+fixed JS Int16→Dart (nonzero offset): 3.0 us/op (40 iters)  10416.0 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 3.2 us/op (40 iters)  9689.9 MiB/s
+fixed JS Float32→Dart (nonzero offset): 8.4 us/op (40 iters)  7418.4 MiB/s
+fixed JS Float64→Dart (nonzero offset): 8.4 us/op (40 iters)  7418.4 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 1.6 us/op (40 iters)  19841.3 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  33967.4 MiB/s
+native memcpy (65536 B): 1.1 us/op (800 iters)  54347.8 MiB/s
+native memcpy (1048576 B): 24.9 us/op (20 iters)  40160.6 MiB/s
+native memcpy (16777216 B): 675.2 us/op (20 iters)  23696.7 MiB/s
+--- run 27/32 seed=992167579 ---
+benchmark env: os=linux processors=22 seed=992167579 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 1.2 us/op (200 iters)
+eval tiny (auto jobs off): 0.9 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 1.9 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 7.0 us/op (1 iters)  139.5 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.3 us/op (40 iters)  2790.2 MiB/s
+Dart Uint8List→JS length first (65536 B): 9.0 us/op (1 iters)  6944.4 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.5 us/op (40 iters)  41666.7 MiB/s
+Dart Uint8List→JS length first (1048576 B): 117.0 us/op (1 iters)  8547.0 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 29.7 us/op (10 iters)  33670.0 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1428.0 us/op (1 iters)  11204.5 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 592.6 us/op (10 iters)  26999.7 MiB/s
+Dart Int16→JS length: 7.3 us/op (40 iters)  8620.7 MiB/s
+Dart Uint8Clamped→JS length: 1.2 us/op (40 iters)  26595.7 MiB/s
+Dart Float32→JS length: 2.6 us/op (40 iters)  48076.9 MiB/s
+Dart Float64→JS length: 2.5 us/op (40 iters)  49019.6 MiB/s
+Dart Uint8 offset→JS length: 0.9 us/op (40 iters)  33783.8 MiB/s
+Dart Float64List→JS length (10000): 2.0 us/op (40 iters)  38147.0 MiB/s
+eval large array (direct jsToDart): 330.2 us/op (40 iters)
+evalJson large array: 901.9 us/op (40 iters)
+eval large object (direct jsToDart): 342.0 us/op (40 iters)
+evalJson large object: 596.2 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 10.0 us/op (1 iters)  97.7 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.3 us/op (40 iters)  3255.2 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  5580.4 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 19.0 us/op (1 iters)  3289.5 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 9.5 us/op (40 iters)  6578.9 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.9 us/op (40 iters)  9058.0 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 97.0 us/op (1 iters)  10309.3 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 91.9 us/op (10 iters)  10881.4 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 115.5 us/op (20 iters)  8661.8 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 4810.0 us/op (1 iters)  3326.4 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1925.8 us/op (10 iters)  8308.2 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1240.3 us/op (20 iters)  12900.6 MiB/s
+JS Float64Array→Dart (10000): 11.7 us/op (40 iters)  6548.8 MiB/s
+fixed JS Int16→Dart (nonzero offset): 2.4 us/op (40 iters)  13297.1 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 3.1 us/op (40 iters)  9920.6 MiB/s
+fixed JS Float32→Dart (nonzero offset): 6.8 us/op (40 iters)  9259.3 MiB/s
+fixed JS Float64→Dart (nonzero offset): 5.6 us/op (40 iters)  11111.1 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 1.6 us/op (40 iters)  18939.4 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  55803.6 MiB/s
+native memcpy (65536 B): 1.2 us/op (800 iters)  53022.3 MiB/s
+native memcpy (1048576 B): 21.8 us/op (20 iters)  45871.6 MiB/s
+native memcpy (16777216 B): 686.9 us/op (20 iters)  23293.1 MiB/s
+--- run 28/32 seed=1684699704 ---
+benchmark env: os=linux processors=22 seed=1684699704 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.9 us/op (200 iters)
+eval tiny (auto jobs off): 0.9 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 1.9 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 7.0 us/op (1 iters)  139.5 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.3 us/op (40 iters)  3004.8 MiB/s
+Dart Uint8List→JS length first (65536 B): 9.0 us/op (1 iters)  6944.4 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.4 us/op (40 iters)  43859.6 MiB/s
+Dart Uint8List→JS length first (1048576 B): 104.0 us/op (1 iters)  9615.4 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 25.7 us/op (10 iters)  38910.5 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1054.0 us/op (1 iters)  15180.3 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 698.5 us/op (10 iters)  22906.2 MiB/s
+Dart Int16→JS length: 1.6 us/op (40 iters)  38461.5 MiB/s
+Dart Uint8Clamped→JS length: 1.1 us/op (40 iters)  27777.8 MiB/s
+Dart Float32→JS length: 2.7 us/op (40 iters)  45871.6 MiB/s
+Dart Float64→JS length: 2.7 us/op (40 iters)  46729.0 MiB/s
+Dart Uint8 offset→JS length: 1.0 us/op (40 iters)  31250.0 MiB/s
+Dart Float64List→JS length (10000): 1.8 us/op (40 iters)  41804.9 MiB/s
+eval large array (direct jsToDart): 342.9 us/op (40 iters)
+evalJson large array: 941.0 us/op (40 iters)
+eval large object (direct jsToDart): 346.4 us/op (40 iters)
+evalJson large object: 610.2 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 11.0 us/op (1 iters)  88.8 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.4 us/op (40 iters)  2441.4 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  5580.4 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 16.0 us/op (1 iters)  3906.3 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.6 us/op (40 iters)  9469.7 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.2 us/op (40 iters)  10162.6 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 95.0 us/op (1 iters)  10526.3 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 93.7 us/op (10 iters)  10672.4 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 118.5 us/op (20 iters)  8438.8 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 567.0 us/op (1 iters)  28218.7 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1348.3 us/op (10 iters)  11866.8 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1385.3 us/op (20 iters)  11549.8 MiB/s
+JS Float64Array→Dart (10000): 39.0 us/op (40 iters)  1955.0 MiB/s
+fixed JS Int16→Dart (nonzero offset): 10.6 us/op (40 iters)  2941.0 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 7.6 us/op (40 iters)  4098.4 MiB/s
+fixed JS Float32→Dart (nonzero offset): 24.5 us/op (40 iters)  2551.0 MiB/s
+fixed JS Float64→Dart (nonzero offset): 16.7 us/op (40 iters)  3748.1 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 4.5 us/op (40 iters)  7022.5 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  37202.4 MiB/s
+native memcpy (65536 B): 1.4 us/op (800 iters)  44405.0 MiB/s
+native memcpy (1048576 B): 29.2 us/op (20 iters)  34246.6 MiB/s
+native memcpy (16777216 B): 653.6 us/op (20 iters)  24477.9 MiB/s
+--- run 29/32 seed=1910721041 ---
+benchmark env: os=linux processors=22 seed=1910721041 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.9 us/op (200 iters)
+eval tiny (auto jobs off): 0.9 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 2.0 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 6.0 us/op (1 iters)  162.8 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.3 us/op (40 iters)  3255.2 MiB/s
+Dart Uint8List→JS length first (65536 B): 8.0 us/op (1 iters)  7812.5 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.5 us/op (40 iters)  41666.7 MiB/s
+Dart Uint8List→JS length first (1048576 B): 128.0 us/op (1 iters)  7812.5 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 27.9 us/op (10 iters)  35842.3 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1028.0 us/op (1 iters)  15564.2 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 583.8 us/op (10 iters)  27406.6 MiB/s
+Dart Int16→JS length: 1.8 us/op (40 iters)  35211.3 MiB/s
+Dart Uint8Clamped→JS length: 1.1 us/op (40 iters)  29761.9 MiB/s
+Dart Float32→JS length: 2.5 us/op (40 iters)  49505.0 MiB/s
+Dart Float64→JS length: 2.7 us/op (40 iters)  46729.0 MiB/s
+Dart Uint8 offset→JS length: 0.9 us/op (40 iters)  33783.8 MiB/s
+Dart Float64List→JS length (10000): 1.8 us/op (40 iters)  42982.5 MiB/s
+eval large array (direct jsToDart): 327.8 us/op (40 iters)
+evalJson large array: 920.6 us/op (40 iters)
+eval large object (direct jsToDart): 347.1 us/op (40 iters)
+evalJson large object: 603.2 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 11.0 us/op (1 iters)  88.8 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.3 us/op (40 iters)  3004.8 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  4882.8 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 15.0 us/op (1 iters)  4166.7 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.8 us/op (40 iters)  9225.1 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.0 us/op (40 iters)  10416.7 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 104.0 us/op (1 iters)  9615.4 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 93.1 us/op (10 iters)  10741.1 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 158.3 us/op (20 iters)  6315.1 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 6921.0 us/op (1 iters)  2311.8 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1901.9 us/op (10 iters)  8412.6 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1048.4 us/op (20 iters)  15261.4 MiB/s
+JS Float64Array→Dart (10000): 12.9 us/op (40 iters)  5902.8 MiB/s
+fixed JS Int16→Dart (nonzero offset): 3.3 us/op (40 iters)  9541.4 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 3.2 us/op (40 iters)  9689.9 MiB/s
+fixed JS Float32→Dart (nonzero offset): 6.8 us/op (40 iters)  9225.1 MiB/s
+fixed JS Float64→Dart (nonzero offset): 6.2 us/op (40 iters)  10080.6 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 1.7 us/op (40 iters)  18656.7 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  55803.6 MiB/s
+native memcpy (65536 B): 1.6 us/op (800 iters)  39062.5 MiB/s
+native memcpy (1048576 B): 22.1 us/op (20 iters)  45248.9 MiB/s
+native memcpy (16777216 B): 628.9 us/op (20 iters)  25443.3 MiB/s
+--- run 30/32 seed=1484646262 ---
+benchmark env: os=linux processors=22 seed=1484646262 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.8 us/op (200 iters)
+eval tiny (auto jobs off): 0.8 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 2.5 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 6.0 us/op (1 iters)  162.8 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.3 us/op (40 iters)  2790.2 MiB/s
+Dart Uint8List→JS length first (65536 B): 13.0 us/op (1 iters)  4807.7 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.6 us/op (40 iters)  39062.5 MiB/s
+Dart Uint8List→JS length first (1048576 B): 112.0 us/op (1 iters)  8928.6 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 24.3 us/op (10 iters)  41152.3 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1038.0 us/op (1 iters)  15414.3 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 779.6 us/op (10 iters)  20523.3 MiB/s
+Dart Int16→JS length: 1.6 us/op (40 iters)  39062.5 MiB/s
+Dart Uint8Clamped→JS length: 1.1 us/op (40 iters)  29069.8 MiB/s
+Dart Float32→JS length: 2.9 us/op (40 iters)  43859.6 MiB/s
+Dart Float64→JS length: 2.5 us/op (40 iters)  49505.0 MiB/s
+Dart Uint8 offset→JS length: 0.9 us/op (40 iters)  32894.7 MiB/s
+Dart Float64List→JS length (10000): 1.8 us/op (40 iters)  42385.5 MiB/s
+eval large array (direct jsToDart): 342.2 us/op (40 iters)
+evalJson large array: 944.8 us/op (40 iters)
+eval large object (direct jsToDart): 352.5 us/op (40 iters)
+evalJson large object: 601.5 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 11.0 us/op (1 iters)  88.8 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.5 us/op (40 iters)  1953.1 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  5580.4 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 16.0 us/op (1 iters)  3906.3 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.6 us/op (40 iters)  9434.0 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.1 us/op (40 iters)  10245.9 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 96.0 us/op (1 iters)  10416.7 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 94.1 us/op (10 iters)  10627.0 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 139.9 us/op (20 iters)  7145.4 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 788.0 us/op (1 iters)  20304.6 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1739.1 us/op (10 iters)  9200.2 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1175.0 us/op (20 iters)  13617.0 MiB/s
+JS Float64Array→Dart (10000): 11.7 us/op (40 iters)  6506.9 MiB/s
+fixed JS Int16→Dart (nonzero offset): 2.6 us/op (40 iters)  11904.0 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 3.0 us/op (40 iters)  10593.2 MiB/s
+fixed JS Float32→Dart (nonzero offset): 5.6 us/op (40 iters)  11160.7 MiB/s
+fixed JS Float64→Dart (nonzero offset): 6.5 us/op (40 iters)  9578.5 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 1.9 us/op (40 iters)  16891.9 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  55803.6 MiB/s
+native memcpy (65536 B): 1.6 us/op (800 iters)  40032.0 MiB/s
+native memcpy (1048576 B): 24.2 us/op (20 iters)  41322.3 MiB/s
+native memcpy (16777216 B): 669.1 us/op (20 iters)  23910.9 MiB/s
+--- run 31/32 seed=90550647 ---
+benchmark env: os=linux processors=22 seed=90550647 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.8 us/op (200 iters)
+eval tiny (auto jobs off): 0.9 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 2.2 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 7.0 us/op (1 iters)  139.5 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.3 us/op (40 iters)  2790.2 MiB/s
+Dart Uint8List→JS length first (65536 B): 8.0 us/op (1 iters)  7812.5 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.5 us/op (40 iters)  40983.6 MiB/s
+Dart Uint8List→JS length first (1048576 B): 109.0 us/op (1 iters)  9174.3 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 25.3 us/op (10 iters)  39525.7 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1044.0 us/op (1 iters)  15325.7 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 792.6 us/op (10 iters)  20186.7 MiB/s
+Dart Int16→JS length: 1.6 us/op (40 iters)  38461.5 MiB/s
+Dart Uint8Clamped→JS length: 1.1 us/op (40 iters)  28409.1 MiB/s
+Dart Float32→JS length: 2.6 us/op (40 iters)  48076.9 MiB/s
+Dart Float64→JS length: 2.6 us/op (40 iters)  48076.9 MiB/s
+Dart Uint8 offset→JS length: 0.9 us/op (40 iters)  32894.7 MiB/s
+Dart Float64List→JS length (10000): 2.0 us/op (40 iters)  38147.0 MiB/s
+eval large array (direct jsToDart): 344.8 us/op (40 iters)
+evalJson large array: 941.8 us/op (40 iters)
+eval large object (direct jsToDart): 352.3 us/op (40 iters)
+evalJson large object: 606.6 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 12.0 us/op (1 iters)  81.4 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.3 us/op (40 iters)  3255.2 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.1 us/op (40 iters)  6510.4 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 16.0 us/op (1 iters)  3906.3 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.6 us/op (40 iters)  9505.7 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.3 us/op (40 iters)  9960.2 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 94.0 us/op (1 iters)  10638.3 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 91.9 us/op (10 iters)  10881.4 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 118.3 us/op (20 iters)  8453.1 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 1392.0 us/op (1 iters)  11494.3 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1871.0 us/op (10 iters)  8551.6 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1113.3 us/op (20 iters)  14371.0 MiB/s
+JS Float64Array→Dart (10000): 13.0 us/op (40 iters)  5868.8 MiB/s
+fixed JS Int16→Dart (nonzero offset): 3.2 us/op (40 iters)  9765.0 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 3.4 us/op (40 iters)  9328.4 MiB/s
+fixed JS Float32→Dart (nonzero offset): 5.9 us/op (40 iters)  10593.2 MiB/s
+fixed JS Float64→Dart (nonzero offset): 6.4 us/op (40 iters)  9765.6 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 1.5 us/op (40 iters)  20491.8 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  52083.3 MiB/s
+native memcpy (65536 B): 1.1 us/op (800 iters)  58685.4 MiB/s
+native memcpy (1048576 B): 24.4 us/op (20 iters)  40983.6 MiB/s
+native memcpy (16777216 B): 652.8 us/op (20 iters)  24511.7 MiB/s
+--- run 32/32 seed=1097400804 ---
+benchmark env: os=linux processors=22 seed=1097400804 length=10000 iterations=40
+  osVersion=Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Mon, 14 Dec 2026 17:35:41 +0000
+  executable=/home/nancunchild/fvm/versions/stable/bin/cache/artifacts/engine/linux-x64/flutter_tester
+eval tiny (auto jobs on): 0.9 us/op (200 iters)
+eval tiny (auto jobs off): 0.9 us/op (200 iters)
+invoke host (a,b)=>a+b: 0.1 us/op (200 iters)
+string Dart→JS→Dart (identity): 0.2 us/op (40 iters)
+small Map Dart→JS→Dart (identity): 3.3 us/op (40 iters)
+Dart Uint8List→JS length first (1024 B): 6.0 us/op (1 iters)  162.8 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.3 us/op (40 iters)  3004.8 MiB/s
+Dart Uint8List→JS length first (65536 B): 11.0 us/op (1 iters)  5681.8 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.6 us/op (40 iters)  39062.5 MiB/s
+Dart Uint8List→JS length first (1048576 B): 103.0 us/op (1 iters)  9708.7 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 25.5 us/op (10 iters)  39215.7 MiB/s
+Dart Uint8List→JS length first (16777216 B): 1050.0 us/op (1 iters)  15238.1 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 776.2 us/op (10 iters)  20613.2 MiB/s
+Dart Int16→JS length: 1.7 us/op (40 iters)  37313.4 MiB/s
+Dart Uint8Clamped→JS length: 1.1 us/op (40 iters)  27173.9 MiB/s
+Dart Float32→JS length: 2.8 us/op (40 iters)  45045.0 MiB/s
+Dart Float64→JS length: 2.6 us/op (40 iters)  48543.7 MiB/s
+Dart Uint8 offset→JS length: 0.9 us/op (40 iters)  32894.7 MiB/s
+Dart Float64List→JS length (10000): 1.8 us/op (40 iters)  42385.5 MiB/s
+eval large array (direct jsToDart): 341.7 us/op (40 iters)
+evalJson large array: 953.8 us/op (40 iters)
+eval large object (direct jsToDart): 360.9 us/op (40 iters)
+evalJson large object: 629.4 us/op (40 iters)
+JS allocate Uint8Array→Dart first (1024 B): 10.0 us/op (1 iters)  97.7 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.4 us/op (40 iters)  2604.2 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.2 us/op (40 iters)  5580.4 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 16.0 us/op (1 iters)  3906.3 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 6.4 us/op (40 iters)  9803.9 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.5 us/op (40 iters)  9689.9 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 96.0 us/op (1 iters)  10416.7 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 92.9 us/op (10 iters)  10764.3 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 129.2 us/op (20 iters)  7739.9 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 978.0 us/op (1 iters)  16359.9 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1883.8 us/op (10 iters)  8493.5 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1146.7 us/op (20 iters)  13953.1 MiB/s
+JS Float64Array→Dart (10000): 13.3 us/op (40 iters)  5747.2 MiB/s
+fixed JS Int16→Dart (nonzero offset): 2.6 us/op (40 iters)  12018.5 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 3.1 us/op (40 iters)  10080.6 MiB/s
+fixed JS Float32→Dart (nonzero offset): 7.0 us/op (40 iters)  8992.8 MiB/s
+fixed JS Float64→Dart (nonzero offset): 6.0 us/op (40 iters)  10416.7 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 1.5 us/op (40 iters)  20833.3 MiB/s
+native memcpy (1024 B): 0.0 us/op (800 iters)  60096.2 MiB/s
+native memcpy (65536 B): 1.0 us/op (800 iters)  60606.1 MiB/s
+native memcpy (1048576 B): 26.9 us/op (20 iters)  37243.9 MiB/s
+native memcpy (16777216 B): 675.7 us/op (20 iters)  23679.1 MiB/s
+eval tiny (auto jobs on): 1.0 us/op (n=32 σ=0.2, 200 iters/run)
+eval tiny (auto jobs off): 0.9 us/op (n=32 σ=0.1, 200 iters/run)
+invoke host (a,b)=>a+b: 0.2 us/op (n=32 σ=0.2, 200 iters/run)
+string Dart→JS→Dart (identity): 0.3 us/op (n=32 σ=0.4, 40 iters/run)
+small Map Dart→JS→Dart (identity): 4.1 us/op (n=32 σ=2.4, 40 iters/run)
+Dart Uint8List→JS length first (1024 B): 33.4 us/op (n=32 σ=118.6, 1 iters/run)  29.2 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.6 us/op (n=32 σ=0.7, 40 iters/run)  1507.8 MiB/s
+Dart Uint8List→JS length first (65536 B): 10.4 us/op (n=32 σ=3.4, 1 iters/run)  6006.0 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.8 us/op (n=32 σ=0.7, 40 iters/run)  34042.6 MiB/s
+Dart Uint8List→JS length first (1048576 B): 140.5 us/op (n=32 σ=115.2, 1 iters/run)  7117.4 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 27.7 us/op (n=32 σ=4.4, 10 iters/run)  36076.7 MiB/s
+Dart Uint8List→JS length first (16777216 B): 2100.9 us/op (n=32 σ=2079.7, 1 iters/run)  7615.9 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 778.4 us/op (n=32 σ=101.6, 10 iters/run)  20554.0 MiB/s
+Dart Int16→JS length: 2.1 us/op (n=32 σ=1.2, 40 iters/run)  29917.7 MiB/s
+Dart Uint8Clamped→JS length: 1.4 us/op (n=32 σ=0.7, 40 iters/run)  21762.8 MiB/s
+Dart Float32→JS length: 3.0 us/op (n=32 σ=0.8, 40 iters/run)  41851.9 MiB/s
+Dart Float64→JS length: 2.9 us/op (n=32 σ=0.6, 40 iters/run)  43325.2 MiB/s
+Dart Uint8 offset→JS length: 1.3 us/op (n=32 σ=0.6, 40 iters/run)  24968.8 MiB/s
+Dart Float64List→JS length (10000): 2.1 us/op (n=32 σ=0.7, 40 iters/run)  35628.0 MiB/s
+eval large array (direct jsToDart): 339.2 us/op (n=32 σ=36.1, 40 iters/run)
+evalJson large array: 924.0 us/op (n=32 σ=21.3, 40 iters/run)
+eval large object (direct jsToDart): 366.0 us/op (n=32 σ=95.8, 40 iters/run)
+evalJson large object: 607.8 us/op (n=32 σ=40.6, 40 iters/run)
+JS allocate Uint8Array→Dart first (1024 B): 26.3 us/op (n=32 σ=53.6, 1 iters/run)  37.1 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.5 us/op (n=32 σ=0.4, 40 iters/run)  2022.7 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.3 us/op (n=32 σ=0.3, 40 iters/run)  3396.7 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 86.8 us/op (n=32 σ=363.4, 1 iters/run)  720.2 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 7.3 us/op (n=32 σ=1.3, 40 iters/run)  8577.2 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.8 us/op (n=32 σ=1.4, 40 iters/run)  9139.7 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 101.0 us/op (n=32 σ=11.0, 1 iters/run)  9897.9 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 105.5 us/op (n=32 σ=51.8, 10 iters/run)  9480.1 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 171.9 us/op (n=32 σ=100.4, 20 iters/run)  5816.8 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 3296.8 us/op (n=32 σ=2676.2, 1 iters/run)  4853.1 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1696.8 us/op (n=32 σ=363.3, 10 iters/run)  9429.5 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1115.5 us/op (n=32 σ=106.7, 20 iters/run)  14343.5 MiB/s
+JS Float64Array→Dart (10000): 15.0 us/op (n=32 σ=5.6, 40 iters/run)  5069.4 MiB/s
+fixed JS Int16→Dart (nonzero offset): 4.0 us/op (n=32 σ=1.9, 40 iters/run)  7878.2 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 3.8 us/op (n=32 σ=1.3, 40 iters/run)  8203.4 MiB/s
+fixed JS Float32→Dart (nonzero offset): 9.1 us/op (n=32 σ=4.1, 40 iters/run)  6890.0 MiB/s
+fixed JS Float64→Dart (nonzero offset): 8.3 us/op (n=32 σ=3.1, 40 iters/run)  7559.3 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 2.3 us/op (n=32 σ=1.1, 40 iters/run)  13400.3 MiB/s
+native memcpy (1024 B): 0.0 us/op (n=32 σ=0.0, 800 iters/run)  43706.3 MiB/s
+native memcpy (65536 B): 1.2 us/op (n=32 σ=0.2, 800 iters/run)  50774.3 MiB/s
+native memcpy (1048576 B): 24.7 us/op (n=32 σ=2.4, 20 iters/run)  40519.2 MiB/s
+native memcpy (16777216 B): 653.7 us/op (n=32 σ=72.1, 20 iters/run)  24476.9 MiB/s
+benchmark suite: runs=32 seeds=[464037, 1118481, 2236962, 3355443, 11259375, 5613141, 14593470, 12648430, 461712677, 454274810, 1443749035, 1952792328, 813725345, 1818083526, 332109959, 898843572, 1066195933, 602219346, 1019164195, 1643833120, 218126553, 1963860638, 163910015, 2071418188, 848603541, 1396034218, 992167579, 1684699704, 1910721041, 1484646262, 90550647, 1097400804] length=10000 iterations=40
+eval tiny (auto jobs on): 1.0 us/op (n=32 σ=0.2, 200 iters/run)
+eval tiny (auto jobs off): 0.9 us/op (n=32 σ=0.1, 200 iters/run)
+invoke host (a,b)=>a+b: 0.2 us/op (n=32 σ=0.2, 200 iters/run)
+string Dart→JS→Dart (identity): 0.3 us/op (n=32 σ=0.4, 40 iters/run)
+small Map Dart→JS→Dart (identity): 4.1 us/op (n=32 σ=2.4, 40 iters/run)
+Dart Uint8List→JS length first (1024 B): 33.4 us/op (n=32 σ=118.6, 1 iters/run)  29.2 MiB/s
+Dart Uint8List→JS length steady (1024 B): 0.6 us/op (n=32 σ=0.7, 40 iters/run)  1507.8 MiB/s
+Dart Uint8List→JS length first (65536 B): 10.4 us/op (n=32 σ=3.4, 1 iters/run)  6006.0 MiB/s
+Dart Uint8List→JS length steady (65536 B): 1.8 us/op (n=32 σ=0.7, 40 iters/run)  34042.6 MiB/s
+Dart Uint8List→JS length first (1048576 B): 140.5 us/op (n=32 σ=115.2, 1 iters/run)  7117.4 MiB/s
+Dart Uint8List→JS length steady (1048576 B): 27.7 us/op (n=32 σ=4.4, 10 iters/run)  36076.7 MiB/s
+Dart Uint8List→JS length first (16777216 B): 2100.9 us/op (n=32 σ=2079.7, 1 iters/run)  7615.9 MiB/s
+Dart Uint8List→JS length steady (16777216 B): 778.4 us/op (n=32 σ=101.6, 10 iters/run)  20554.0 MiB/s
+Dart Int16→JS length: 2.1 us/op (n=32 σ=1.2, 40 iters/run)  29917.7 MiB/s
+Dart Uint8Clamped→JS length: 1.4 us/op (n=32 σ=0.7, 40 iters/run)  21762.8 MiB/s
+Dart Float32→JS length: 3.0 us/op (n=32 σ=0.8, 40 iters/run)  41851.9 MiB/s
+Dart Float64→JS length: 2.9 us/op (n=32 σ=0.6, 40 iters/run)  43325.2 MiB/s
+Dart Uint8 offset→JS length: 1.3 us/op (n=32 σ=0.6, 40 iters/run)  24968.8 MiB/s
+Dart Float64List→JS length (10000): 2.1 us/op (n=32 σ=0.7, 40 iters/run)  35628.0 MiB/s
+eval large array (direct jsToDart): 339.2 us/op (n=32 σ=36.1, 40 iters/run)
+evalJson large array: 924.0 us/op (n=32 σ=21.3, 40 iters/run)
+eval large object (direct jsToDart): 366.0 us/op (n=32 σ=95.8, 40 iters/run)
+evalJson large object: 607.8 us/op (n=32 σ=40.6, 40 iters/run)
+JS allocate Uint8Array→Dart first (1024 B): 26.3 us/op (n=32 σ=53.6, 1 iters/run)  37.1 MiB/s
+JS allocate Uint8Array→Dart steady (1024 B): 0.5 us/op (n=32 σ=0.4, 40 iters/run)  2022.7 MiB/s
+fixed JS Uint8Array→Dart (1024 B): 0.3 us/op (n=32 σ=0.3, 40 iters/run)  3396.7 MiB/s
+JS allocate Uint8Array→Dart first (65536 B): 86.8 us/op (n=32 σ=363.4, 1 iters/run)  720.2 MiB/s
+JS allocate Uint8Array→Dart steady (65536 B): 7.3 us/op (n=32 σ=1.3, 40 iters/run)  8577.2 MiB/s
+fixed JS Uint8Array→Dart (65536 B): 6.8 us/op (n=32 σ=1.4, 40 iters/run)  9139.7 MiB/s
+JS allocate Uint8Array→Dart first (1048576 B): 101.0 us/op (n=32 σ=11.0, 1 iters/run)  9897.9 MiB/s
+JS allocate Uint8Array→Dart steady (1048576 B): 105.5 us/op (n=32 σ=51.8, 10 iters/run)  9480.1 MiB/s
+fixed JS Uint8Array→Dart (1048576 B): 171.9 us/op (n=32 σ=100.4, 20 iters/run)  5816.8 MiB/s
+JS allocate Uint8Array→Dart first (16777216 B): 3296.8 us/op (n=32 σ=2676.2, 1 iters/run)  4853.1 MiB/s
+JS allocate Uint8Array→Dart steady (16777216 B): 1696.8 us/op (n=32 σ=363.3, 10 iters/run)  9429.5 MiB/s
+fixed JS Uint8Array→Dart (16777216 B): 1115.5 us/op (n=32 σ=106.7, 20 iters/run)  14343.5 MiB/s
+JS Float64Array→Dart (10000): 15.0 us/op (n=32 σ=5.6, 40 iters/run)  5069.4 MiB/s
+fixed JS Int16→Dart (nonzero offset): 4.0 us/op (n=32 σ=1.9, 40 iters/run)  7878.2 MiB/s
+fixed JS Uint8Clamped→Dart (nonzero offset): 3.8 us/op (n=32 σ=1.3, 40 iters/run)  8203.4 MiB/s
+fixed JS Float32→Dart (nonzero offset): 9.1 us/op (n=32 σ=4.1, 40 iters/run)  6890.0 MiB/s
+fixed JS Float64→Dart (nonzero offset): 8.3 us/op (n=32 σ=3.1, 40 iters/run)  7559.3 MiB/s
+fixed JS Uint8 offset→Dart (nonzero offset): 2.3 us/op (n=32 σ=1.1, 40 iters/run)  13400.3 MiB/s
+native memcpy (1024 B): 0.0 us/op (n=32 σ=0.0, 800 iters/run)  43706.3 MiB/s
+native memcpy (65536 B): 1.2 us/op (n=32 σ=0.2, 800 iters/run)  50774.3 MiB/s
+native memcpy (1048576 B): 24.7 us/op (n=32 σ=2.4, 20 iters/run)  40519.2 MiB/s
+native memcpy (16777216 B): 653.7 us/op (n=32 σ=72.1, 20 iters/run)  24476.9 MiB/s
+00:10 +1: All tests passed!
