@@ -379,12 +379,7 @@ void _runJsIsolate(Map spawnMessage) async {
       final encodedFns = msg[#functions];
       if (encodedFns != null) {
         final fns = _decodeData(encodedFns) as Map;
-        final setter = qjs.eval('(k,v)=>{globalThis[k]=v;}');
-        try {
-          fns.forEach((k, v) => (setter as JsInvokable).invoke([k, v]));
-        } finally {
-          if (setter is JsRef) setter.free();
-        }
+        fns.forEach((k, v) => qjs._setGlobalProperty('$k', v));
       }
       switch (type) {
         case #evaluate:

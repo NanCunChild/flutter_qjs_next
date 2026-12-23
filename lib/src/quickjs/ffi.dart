@@ -60,21 +60,35 @@ abstract class JsRef {
   static void _callRecursive(
     dynamic obj,
     void Function(JsRef) cb, [
-    Set? cache,
+    Set<Object>? cache,
   ]) {
-    if (obj == null) return;
-    if (cache == null) cache = Set();
-    if (cache.contains(obj)) return;
-    if (obj is List) {
-      cache.add(obj);
-      List.from(obj).forEach((e) => _callRecursive(e, cb, cache));
-    }
-    if (obj is Map) {
-      cache.add(obj);
-      obj.values.toList().forEach((e) => _callRecursive(e, cb, cache));
+    if (obj == null ||
+        obj is num ||
+        obj is bool ||
+        obj is String ||
+        obj is TypedData) {
+      return;
     }
     if (obj is JsRef) {
+      if (cache != null && !cache.add(obj)) return;
       cb(obj);
+      return;
+    }
+    if (obj is List) {
+      cache ??= Set<Object>.identity();
+      if (!cache.add(obj)) return;
+      final len = obj.length;
+      for (var i = 0; i < len; i++) {
+        _callRecursive(obj[i], cb, cache);
+      }
+      return;
+    }
+    if (obj is Map) {
+      cache ??= Set<Object>.identity();
+      if (!cache.add(obj)) return;
+      for (final value in obj.values) {
+        _callRecursive(value, cb, cache);
+      }
     }
   }
 }
@@ -602,6 +616,9 @@ const List<String> _requiredNativeSymbols = [
   'jsModuleSlotWait',
   'jsFreeModuleSource',
   'jsFreeBuffer',
+  'jsEvalJson',
+  'jsSetGlobalProperty',
+  'jsInspectObject',
 ];
 
 DynamicLibrary _checkNativeAbi(DynamicLibrary library, String origin) {
@@ -911,7 +928,7 @@ final int Function(Pointer<JSRuntime>) jsIsJobPending = _qjsLib
     .lookup<NativeFunction<Int32 Function(Pointer<JSRuntime>)>>(
       'jsIsJobPending',
     )
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 /// DLLEXPORT void jsRunGC(JSRuntime *rt)
 final void Function(Pointer<JSRuntime>) jsRunGC = _qjsLib
@@ -1278,17 +1295,85 @@ final Pointer<JSRuntime> Function(Pointer<JSContext>) jsGetRuntime = _qjsLib
     .lookup<NativeFunction<Pointer<JSRuntime> Function(Pointer<JSContext>)>>(
       'jsGetRuntime',
     )
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 /// void jsBeginCall(JSContext *ctx)
 final void Function(Pointer<JSContext>) jsBeginCall = _qjsLib
     .lookup<NativeFunction<Void Function(Pointer<JSContext>)>>('jsBeginCall')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 /// void jsEndCall(JSContext *ctx)
 final void Function(Pointer<JSContext>) jsEndCall = _qjsLib
     .lookup<NativeFunction<Void Function(Pointer<JSContext>)>>('jsEndCall')
-    .asFunction();
+    .asFunction(isLeaf: true);
+
+/// Isolate-local scratch buffer for short UTF-8 scripts/names and bytecode
+/// buffers. Guarded against re-entrancy via [_evalScratchInUse].
+const int _kEvalScratchBytes = 8192;
+final Pointer<Uint8> _evalScratchPtr = malloc<Uint8>(_kEvalScratchBytes);
+final Uint8List _evalScratchView = _evalScratchPtr.asTypedList(
+  _kEvalScratchBytes,
+);
+bool _evalScratchInUse = false;
+
+/// Encodes [input] into UTF-8 (NUL-terminated) in [_evalScratchPtr] when free
+/// and large enough, otherwise allocates with `malloc`. Returns `(ptr, byteLen,
+/// mustFree)`.
+(Pointer<Uint8>, int, bool) _encodeUtf8ToNative(String input) {
+  final strLen = input.length;
+  // Fast ASCII path directly into scratch buffer without allocating a Dart
+  // Uint8List via utf8.encode().
+  if (!_evalScratchInUse && strLen < _kEvalScratchBytes) {
+    var allAscii = true;
+    for (var i = 0; i < strLen; i++) {
+      final c = input.codeUnitAt(i);
+      if (c >= 0x80) {
+        allAscii = false;
+        break;
+      }
+      _evalScratchView[i] = c;
+    }
+    if (allAscii) {
+      _evalScratchView[strLen] = 0;
+      _evalScratchInUse = true;
+      return (_evalScratchPtr, strLen, false);
+    }
+  }
+  final bytes = utf8.encode(input);
+  final len = bytes.length;
+  if (!_evalScratchInUse && len < _kEvalScratchBytes) {
+    if (len > 0) _evalScratchView.setRange(0, len, bytes);
+    _evalScratchView[len] = 0;
+    _evalScratchInUse = true;
+    return (_evalScratchPtr, len, false);
+  }
+  final ptr = malloc<Uint8>(len + 1);
+  if (len > 0) ptr.asTypedList(len).setRange(0, len, bytes);
+  ptr[len] = 0;
+  return (ptr, len, true);
+}
+
+/// Copies [bytes] into [_evalScratchPtr] when free and large enough, else
+/// allocates with `malloc` (no zero-fill). Returns `(ptr, mustFree)`.
+(Pointer<Uint8>, bool) copyBytesToNativeScratch(Uint8List bytes) {
+  final len = bytes.length;
+  if (!_evalScratchInUse && len <= _kEvalScratchBytes) {
+    if (len > 0) _evalScratchView.setRange(0, len, bytes);
+    _evalScratchInUse = true;
+    return (_evalScratchPtr, false);
+  }
+  final ptr = malloc<Uint8>(len == 0 ? 1 : len);
+  if (len > 0) ptr.asTypedList(len).setRange(0, len, bytes);
+  return (ptr, true);
+}
+
+void releaseNativeScratch(Pointer<Uint8> ptr, bool mustFree) {
+  if (mustFree) {
+    malloc.free(ptr);
+  } else {
+    _evalScratchInUse = false;
+  }
+}
 
 /// JSValue *jsEval(JSContext *ctx, const char *input, size_t input_len, const char *filename, int eval_flags)
 final Pointer<JSValue> Function(
@@ -1312,23 +1397,72 @@ _jsEval = _qjsLib
     >('jsEval')
     .asFunction();
 
+/// JSValue *jsEvalJson(JSContext *ctx, const char *input, size_t input_len, const char *filename)
+final Pointer<JSValue> Function(
+  Pointer<JSContext> ctx,
+  Pointer<Utf8> input,
+  int inputLen,
+  Pointer<Utf8> filename,
+)
+_jsEvalJson = _qjsLib
+    .lookup<
+      NativeFunction<
+        Pointer<JSValue> Function(
+          Pointer<JSContext>,
+          Pointer<Utf8>,
+          IntPtr,
+          Pointer<Utf8>,
+        )
+      >
+    >('jsEvalJson')
+    .asFunction();
+
+/// int32_t jsSetGlobalProperty(JSContext *ctx, const char *name, JSValue *val)
+final int Function(Pointer<JSContext>, Pointer<Utf8>, Pointer<JSValue>)
+_jsSetGlobalProperty = _qjsLib
+    .lookup<
+      NativeFunction<
+        Int32 Function(Pointer<JSContext>, Pointer<Utf8>, Pointer<JSValue>)
+      >
+    >('jsSetGlobalProperty')
+    .asFunction();
+
+int jsSetGlobalProperty(
+  Pointer<JSContext> ctx,
+  String name,
+  Pointer<JSValue> val,
+) {
+  final (namePtr, _, mustFree) = _encodeUtf8ToNative(name);
+  try {
+    return _jsSetGlobalProperty(ctx, namePtr.cast<Utf8>(), val);
+  } finally {
+    releaseNativeScratch(namePtr, mustFree);
+  }
+}
+
 Pointer<JSValue> jsEval(
   Pointer<JSContext> ctx,
   String input,
-  String filename,
+  String? filename,
   int evalFlags,
 ) {
-  final utf8input = input.toNativeUtf8();
-  final utf8filename = filename.toNativeUtf8();
-  final val = _jsEval(
-    ctx,
-    utf8input,
-    utf8input.length,
-    utf8filename,
-    evalFlags,
-  );
-  malloc.free(utf8input);
-  malloc.free(utf8filename);
+  final (inputPtr, inputLen, freeInput) = _encodeUtf8ToNative(input);
+  final Pointer<Utf8> utf8filename = (filename == null || filename == '<eval>')
+      ? nullptr
+      : filename.toNativeUtf8();
+  final Pointer<JSValue> val;
+  try {
+    val = _jsEval(
+      ctx,
+      inputPtr.cast<Utf8>(),
+      inputLen,
+      utf8filename,
+      evalFlags,
+    );
+  } finally {
+    releaseNativeScratch(inputPtr, freeInput);
+    if (utf8filename.address != 0) malloc.free(utf8filename);
+  }
   final opaque = runtimeOpaques[jsGetRuntime(ctx)];
   if (opaque?.eventLoopActive ?? false) {
     opaque!.port?.sendPort.send(#eval);
@@ -1336,20 +1470,80 @@ Pointer<JSValue> jsEval(
   return val;
 }
 
+Pointer<JSValue> jsEvalJson(
+  Pointer<JSContext> ctx,
+  String input,
+  String? filename,
+) {
+  final (inputPtr, inputLen, freeInput) = _encodeUtf8ToNative(input);
+  final Pointer<Utf8> utf8filename = (filename == null || filename == '<eval>')
+      ? nullptr
+      : filename.toNativeUtf8();
+  final Pointer<JSValue> val;
+  try {
+    val = _jsEvalJson(ctx, inputPtr.cast<Utf8>(), inputLen, utf8filename);
+  } finally {
+    releaseNativeScratch(inputPtr, freeInput);
+    if (utf8filename.address != 0) malloc.free(utf8filename);
+  }
+  final opaque = runtimeOpaques[jsGetRuntime(ctx)];
+  if (opaque?.eventLoopActive ?? false) {
+    opaque!.port?.sendPort.send(#eval);
+  }
+  return val;
+}
+
+/// Object classification kinds aligned with `QJS_OBJ_*` in `quickjs.h`.
+abstract final class QjsObjKind {
+  static const int plain = 0;
+  static const int arrayBuffer = 1;
+  static const int typedArray = 2;
+  static const int function = 3;
+  static const int error = 4;
+  static const int promise = 5;
+  static const int array = 6;
+  static const int dartObject = 7;
+}
+
+/// int32_t jsInspectObject(JSContext *ctx, JSValueConst *val, uint32_t dart_class_id, int64_t *out_info)
+final int Function(
+  Pointer<JSContext> ctx,
+  Pointer<JSValue> val,
+  int dartClassId,
+  Pointer<Int64> outInfo,
+)
+jsInspectObject = _qjsLib
+    .lookup<
+      NativeFunction<
+        Int32 Function(
+          Pointer<JSContext>,
+          Pointer<JSValue>,
+          Uint32,
+          Pointer<Int64>,
+        )
+      >
+    >('jsInspectObject')
+    .asFunction();
+
+/// Isolate-local out-buffer for [jsInspectObject] (8 Int64 slots).
+final Pointer<Int64> jsObjectInfoOut = calloc<Int64>(8);
+final Int64List jsObjectInfoView = jsObjectInfoOut.asTypedList(8);
+
 /// DLLEXPORT int32_t jsValueGetTag(JSValue *val)
 final int Function(Pointer<JSValue> val) jsValueGetTag = _qjsLib
     .lookup<NativeFunction<Int32 Function(Pointer<JSValue>)>>('jsValueGetTag')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 /// void *jsValueGetPtr(JSValue *val)
 final int Function(Pointer<JSValue> val) jsValueGetPtr = _qjsLib
     .lookup<NativeFunction<IntPtr Function(Pointer<JSValue>)>>('jsValueGetPtr')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
-/// DLLEXPORT bool jsTagIsFloat64(int32_t tag)
-final int Function(int val) jsTagIsFloat64 = _qjsLib
-    .lookup<NativeFunction<Int32 Function(Int32)>>('jsTagIsFloat64')
-    .asFunction();
+/// Whether [tag] represents a QuickJS float64 (pure Dart, zero FFI).
+final bool _isNanBoxing = sizeOfJSValue == 8;
+bool jsTagIsFloat64(int tag) => _isNanBoxing
+    ? ((tag - JSTag.FIRST) & 0xffffffff) >= (JSTag.FLOAT64 - JSTag.FIRST)
+    : tag == JSTag.FLOAT64;
 
 /// JSValue *jsNewBool(JSContext *ctx, int val)
 final Pointer<JSValue> Function(Pointer<JSContext> ctx, int val) jsNewBool =
@@ -1423,17 +1617,17 @@ jsNewArrayBufferCopy = _qjsLib
 
 final Pointer<Uint8> Function(int len) _jsAllocBuffer = _qjsLib
     .lookup<NativeFunction<Pointer<Uint8> Function(IntPtr)>>('jsAllocBuffer')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 final void Function(Pointer<Uint8> buf) _jsFreeBuffer = _qjsLib
     .lookup<NativeFunction<Void Function(Pointer<Uint8>)>>('jsFreeBuffer')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 final void Function(Pointer<Uint8>, Pointer<Uint8>, int) _jsMemcpy = _qjsLib
     .lookup<
       NativeFunction<Void Function(Pointer<Uint8>, Pointer<Uint8>, IntPtr)>
     >('jsMemcpy')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 /// Allocates [byteLength] bytes on the native C heap tracked by bridge stats.
 ///
@@ -1658,7 +1852,7 @@ jsDupValue = _qjsLib
         Pointer<JSValue> Function(Pointer<JSContext>, Pointer<JSValue>)
       >
     >('jsDupValue')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 /// JSValue *jsDupValueRT(JSRuntime *rt, JSValue *v)
 final Pointer<JSValue> Function(Pointer<JSRuntime> rt, Pointer<JSValue> val)
@@ -1668,7 +1862,7 @@ jsDupValueRT = _qjsLib
         Pointer<JSValue> Function(Pointer<JSRuntime>, Pointer<JSValue>)
       >
     >('jsDupValueRT')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 /// int32_t jsToBool(JSContext *ctx, JSValueConst *val)
 final int Function(Pointer<JSContext> ctx, Pointer<JSValue> val) jsToBool =
@@ -1676,7 +1870,7 @@ final int Function(Pointer<JSContext> ctx, Pointer<JSValue> val) jsToBool =
         .lookup<
           NativeFunction<Int32 Function(Pointer<JSContext>, Pointer<JSValue>)>
         >('jsToBool')
-        .asFunction();
+        .asFunction(isLeaf: true);
 
 /// int64_t jsToFloat64(JSContext *ctx, JSValueConst *val)
 final int Function(Pointer<JSContext> ctx, Pointer<JSValue> val) jsToInt64 =
@@ -1692,7 +1886,7 @@ jsToFloat64 = _qjsLib
     .lookup<
       NativeFunction<Double Function(Pointer<JSContext>, Pointer<JSValue>)>
     >('jsToFloat64')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 /// const char *jsToCString(JSContext *ctx, JSValue *val, size_t *plen)
 final Pointer<Utf8> Function(
@@ -1723,7 +1917,7 @@ jsFreeCString = _qjsLib
     .lookup<NativeFunction<Void Function(Pointer<JSContext>, Pointer<Utf8>)>>(
       'jsFreeCString',
     )
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 String jsToCString(Pointer<JSContext> ctx, Pointer<JSValue> val) {
   final ptr = _jsToCString(ctx, val, _cStringLength);
@@ -1774,7 +1968,7 @@ final int Function(Pointer<JSValue> obj, int classid) jsGetObjectOpaque =
         .lookup<NativeFunction<IntPtr Function(Pointer<JSValue>, Uint32)>>(
           'jsGetObjectOpaque',
         )
-        .asFunction();
+        .asFunction(isLeaf: true);
 
 /// uint8_t *jsGetArrayBuffer(JSContext *ctx, size_t *psize, JSValueConst *obj)
 final Pointer<Uint8> Function(
@@ -2043,7 +2237,7 @@ final void Function(Pointer<JSContext> ctx, int v) jsFreeAtom = _qjsLib
     .lookup<NativeFunction<Void Function(Pointer<JSContext>, Uint32)>>(
       'jsFreeAtom',
     )
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 /// JSValue *jsGetPropertyUint32(JSContext *ctx, JSValueConst *this_obj, uint32_t idx)
 final Pointer<JSValue> Function(
@@ -2127,12 +2321,12 @@ jsPropertyEnumGetAtom = _qjsLib
     .lookup<NativeFunction<Uint32 Function(Pointer<JSPropertyEnum>, Int32)>>(
       'jsPropertyEnumGetAtom',
     )
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 /// uint32_t sizeOfJSValue()
 final int Function() _sizeOfJSValue = _qjsLib
     .lookup<NativeFunction<Uint32 Function()>>('sizeOfJSValue')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 final sizeOfJSValue = _sizeOfJSValue();
 
@@ -2142,7 +2336,7 @@ setJSValueList = _qjsLib
     .lookup<
       NativeFunction<Void Function(Pointer<JSValue>, Uint32, Pointer<JSValue>)>
     >('setJSValueList')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 /// JSValue *jsCall(JSContext *ctx, JSValueConst *func_obj, JSValueConst *this_obj,
 ///                 int argc, JSValueConst *argv)
@@ -2198,7 +2392,7 @@ Pointer<JSValue> jsCall(
 /// int jsIsException(JSValueConst *val)
 final int Function(Pointer<JSValue> val) jsIsException = _qjsLib
     .lookup<NativeFunction<Int32 Function(Pointer<JSValue>)>>('jsIsException')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 /// JSValue *jsGetException(JSContext *ctx)
 final Pointer<JSValue> Function(Pointer<JSContext> ctx) jsGetException = _qjsLib

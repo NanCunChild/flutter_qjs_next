@@ -57645,6 +57645,109 @@ int qjs_get_typed_array_type(JSValueConst obj)
     return -1;
 }
 
+int qjs_inspect_object(JSContext *ctx, JSValueConst obj,
+                       JSClassID dart_class_id, QjsObjectInfo *info)
+{
+    JSObject *p;
+    info->kind = QJS_OBJ_PLAIN;
+    info->ta_type = -1;
+    info->data = NULL;
+    info->byte_length = 0;
+    info->opaque = NULL;
+    info->array_len = 0;
+    info->is_fast_array = 0;
+    info->is_exotic = 0;
+
+    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
+        return 0;
+    p = JS_VALUE_GET_OBJ(obj);
+    info->is_exotic = p->is_exotic;
+
+    if (dart_class_id != 0 && p->class_id == dart_class_id) {
+        info->kind = QJS_OBJ_DART_OBJECT;
+        info->opaque = p->u.opaque;
+        return 0;
+    }
+
+    if (p->class_id == JS_CLASS_ARRAY_BUFFER ||
+        p->class_id == JS_CLASS_SHARED_ARRAY_BUFFER) {
+        JSArrayBuffer *abuf = p->u.array_buffer;
+        if (abuf && !abuf->detached) {
+            info->kind = QJS_OBJ_ARRAY_BUFFER;
+            info->data = abuf->data;
+            info->byte_length = abuf->byte_length;
+        }
+        return 0;
+    }
+
+    if (p->class_id >= JS_CLASS_UINT8C_ARRAY &&
+        p->class_id <= JS_CLASS_FLOAT64_ARRAY) {
+        if (!typed_array_is_oob(p)) {
+            JSTypedArray *ta = p->u.typed_array;
+            JSArrayBuffer *abuf = ta->buffer->u.array_buffer;
+            if (abuf && !abuf->detached) {
+                size_t byte_offset = ta->offset;
+                size_t byte_length =
+                    ((size_t)p->u.array.count) << typed_array_size_log2(p->class_id);
+                if (byte_offset <= abuf->byte_length &&
+                    byte_length <= abuf->byte_length - byte_offset) {
+                    info->kind = QJS_OBJ_TYPED_ARRAY;
+                    info->ta_type = (int32_t)(p->class_id - JS_CLASS_UINT8C_ARRAY);
+                    info->data = abuf->data ? (abuf->data + byte_offset) : NULL;
+                    info->byte_length = byte_length;
+                }
+            }
+        }
+        return 0;
+    }
+
+    if (p->class_id == JS_CLASS_OBJECT) {
+        info->kind = QJS_OBJ_PLAIN;
+        return 0;
+    }
+
+    if (p->class_id == JS_CLASS_ARRAY) {
+        info->kind = QJS_OBJ_ARRAY;
+        if (p->fast_array) {
+            info->is_fast_array = 1;
+            info->array_len = p->u.array.count;
+        }
+        return 0;
+    }
+
+    if (p->class_id == JS_CLASS_ERROR) {
+        info->kind = QJS_OBJ_ERROR;
+        return 0;
+    }
+
+    if (p->class_id == JS_CLASS_PROMISE) {
+        info->kind = QJS_OBJ_PROMISE;
+        return 0;
+    }
+
+    if (JS_IsFunction(ctx, obj)) {
+        info->kind = QJS_OBJ_FUNCTION;
+        return 0;
+    }
+
+    if (p->class_id == JS_CLASS_PROXY) {
+        int is_arr = JS_IsArray(ctx, obj);
+        if (is_arr < 0)
+            return -1;
+        if (is_arr) {
+            info->kind = QJS_OBJ_ARRAY;
+            return 0;
+        }
+    }
+
+    if (JS_IsError(ctx, obj)) {
+        info->kind = QJS_OBJ_ERROR;
+        return 0;
+    }
+
+    return 0;
+}
+
 static JSValue js_typed_array_get_toStringTag(JSContext *ctx,
                                               JSValueConst this_val)
 {

@@ -57,7 +57,6 @@ String _newEngineInstanceId() =>
 class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   Pointer<JSRuntime>? _rt;
   Pointer<JSContext>? _ctx;
-  Pointer<JSValue>? _jsonStringifyFn;
   WebApiHost? _webApiHost;
 
   /// Stable unique id for channel maps (not [identityHashCode]).
@@ -141,19 +140,6 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     }
   }
 
-  void _captureJsonStringify(Pointer<JSContext> ctx) {
-    final fn = jsEval(ctx, 'JSON.stringify', '<json>', kJsEvalFlagGlobal);
-    if (jsIsException(fn) != 0) {
-      jsFreeValue(ctx, fn);
-      // Clear any exception (e.g. OOM on tiny memory limits) so callers see a clean ctx.
-      final exc = jsGetException(ctx);
-      jsFreeValue(ctx, exc);
-      _jsonStringifyFn = null;
-    } else {
-      _jsonStringifyFn = fn;
-    }
-  }
-
   ReceivePort _ensurePort() {
     if (_disposed) {
       throw StateError('QuickJsRuntime is disposed');
@@ -182,22 +168,31 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
             case JSChannelType.METHON:
               final pdata = ptr.cast<Pointer<JSValue>>();
               final argc = (pdata + 1).value.cast<Int32>().value;
-              final pargs = <dynamic>[];
+              final pargs = argc == 0
+                  ? const <dynamic>[]
+                  : List<dynamic>.filled(argc, null, growable: true);
               dynamic thisVal;
-              late final JsInvokable func;
+              final JsInvokable func;
+              final funcOpaque = (pdata + 4).value.address;
+              final directObj = funcOpaque != 0
+                  ? _DartObject.fromAddress(jsGetRuntime(ctx), funcOpaque)
+                  : null;
               try {
+                if (directObj != null && directObj._obj is JsInvokable) {
+                  func = directObj._obj as JsInvokable;
+                } else {
+                  func = _jsToDart(ctx, (pdata + 3).value) as JsInvokable;
+                }
+                final argvBase = (pdata + 2).value.address;
                 for (var i = 0; i < argc; ++i) {
-                  pargs.add(
-                    _jsToDart(
-                      ctx,
-                      Pointer.fromAddress(
-                        (pdata + 2).value.address + sizeOfJSValue * i,
-                      ),
-                    ),
+                  pargs[i] = _jsToDart(
+                    ctx,
+                    Pointer.fromAddress(argvBase + sizeOfJSValue * i),
                   );
                 }
-                func = _jsToDart(ctx, (pdata + 3).value);
-                thisVal = _jsToDart(ctx, (pdata + 0).value);
+                if (func is! _DartFunction || func._passThis) {
+                  thisVal = _jsToDart(ctx, (pdata + 0).value);
+                }
               } catch (_) {
                 JsRef.freeRecursive(pargs);
                 JsRef.freeRecursive(thisVal);
@@ -273,7 +268,6 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
       throw e is JsError ? e : JsError(e);
     }
     _ctx = ctx;
-    _captureJsonStringify(ctx);
     if (_needsInitialization) {
       _needsInitialization = false;
       _runInit();
@@ -312,13 +306,6 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   String? _freeContext(Pointer<JSRuntime> rt) {
     final ctx = _ctx;
     if (ctx == null) return null;
-    final jsonStringifyFn = _jsonStringifyFn;
-    _jsonStringifyFn = null;
-    if (jsonStringifyFn != null) {
-      try {
-        jsFreeValue(ctx, jsonStringifyFn);
-      } catch (_) {}
-    }
     final referenceLeak = jsReleaseRuntimeRefs(rt, ctx);
     _ctx = null;
     try {
@@ -376,7 +363,6 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     jsInterruptHandleDetach(rt);
     final ctx = jsNewContext(rt);
     _ctx = ctx;
-    _captureJsonStringify(ctx);
     try {
       runGC();
     } catch (_) {}
@@ -387,7 +373,9 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   }
 
   void _maybeDrainJobs() {
-    if (!autoExecutePendingJobs || _rt == null || _disposed) return;
+    final rt = _rt;
+    if (!autoExecutePendingJobs || rt == null || _disposed) return;
+    if (jsIsJobPending(rt) == 0) return;
     try {
       executePendingJobs();
     } catch (_) {}
@@ -532,7 +520,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   }) {
     _ensureEngine();
     final ctx = _ctx!;
-    final jsval = jsEval(ctx, code, sourceUrl ?? '<eval>', rawEvalFlags);
+    final jsval = jsEval(ctx, code, sourceUrl, rawEvalFlags);
     if (jsIsException(jsval) != 0) {
       jsFreeValue(ctx, jsval);
       throw _parseJSException(ctx);
@@ -558,30 +546,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   String? _evalJsonString(String code, {String? sourceUrl}) {
     _ensureEngine();
     final ctx = _ctx!;
-    final jsval = jsEval(ctx, code, sourceUrl ?? '<eval>', kJsEvalFlagGlobal);
-    if (jsIsException(jsval) != 0) {
-      jsFreeValue(ctx, jsval);
-      throw _parseJSException(ctx);
-    }
-    var fnStringify = _jsonStringifyFn;
-    if (fnStringify == null) {
-      final resolved = jsEval(
-        ctx,
-        'JSON.stringify',
-        '<json>',
-        kJsEvalFlagGlobal,
-      );
-      if (jsIsException(resolved) != 0) {
-        jsFreeValue(ctx, resolved);
-        jsFreeValue(ctx, jsval);
-        throw _parseJSException(ctx);
-      }
-      _jsonStringifyFn = fnStringify = resolved;
-    }
-    final thisObj = jsUNDEFINED();
-    final jsonVal = jsCall(ctx, fnStringify, thisObj, [jsval]);
-    jsFreeValue(ctx, thisObj);
-    jsFreeValue(ctx, jsval);
+    final jsonVal = jsEvalJson(ctx, code, sourceUrl);
     if (jsIsException(jsonVal) != 0) {
       jsFreeValue(ctx, jsonVal);
       throw _parseJSException(ctx);
@@ -631,16 +596,11 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     Pointer<JSContext> ctx,
     Uint8List bytecode,
   ) {
-    final Pointer<Uint8> pointer = calloc<Uint8>(
-      bytecode.isEmpty ? 1 : bytecode.length,
-    );
+    final (pointer, mustFree) = copyBytesToNativeScratch(bytecode);
     try {
-      if (bytecode.isNotEmpty) {
-        pointer.asTypedList(bytecode.length).setAll(0, bytecode);
-      }
       return evaluateBytecodeFn(ctx, bytecode.length, pointer);
     } finally {
-      calloc.free(pointer);
+      releaseNativeScratch(pointer, mustFree);
     }
   }
 
@@ -664,12 +624,9 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   void registerModuleBytecode(Uint8List bytecode, {bool resolve = false}) {
     _ensureEngine();
     final ctx = _ctx!;
-    final pointer = calloc<Uint8>(bytecode.isEmpty ? 1 : bytecode.length);
+    final (pointer, mustFree) = copyBytesToNativeScratch(bytecode);
     final int status;
     try {
-      if (bytecode.isNotEmpty) {
-        pointer.asTypedList(bytecode.length).setAll(0, bytecode);
-      }
       status = readModuleBytecodeFn(
         ctx,
         bytecode.length,
@@ -677,7 +634,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
         resolve ? 1 : 0,
       );
     } finally {
-      calloc.free(pointer);
+      releaseNativeScratch(pointer, mustFree);
     }
     if (status != 0) throw _parseJSException(ctx);
   }
@@ -791,37 +748,40 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     } catch (_) {}
   }
 
+  void _setGlobalProperty(String name, dynamic value) {
+    _ensureEngine();
+    final ctx = _ctx!;
+    final jsVal = _dartToJs(ctx, value);
+    if (jsSetGlobalProperty(ctx, name, jsVal) < 0) {
+      throw _parseJSException(ctx);
+    }
+  }
+
   void _initChannelFunctions() {
     resetRuntimeChannelRegistry(this);
-    final setup = eval("(key, val) => { this[key] = val; }");
-    if (setup is! JsInvokable) {
-      throw JsError('_initChannelFunctions: bridge setup eval returned $setup');
-    }
-    try {
-      setup.invoke([
-        'sendMessage',
-        (String channelName, dynamic message) {
-          final channelFunctions = runtimeChannelRegistry(this);
+    _ensureEngine();
+    final ctx = _ctx!;
+    final jsSendMessage = _dartToJs(ctx, (String channelName, dynamic message) {
+      final channelFunctions = runtimeChannelRegistry(this);
 
-          if (channelFunctions == null ||
-              !channelFunctions.containsKey(channelName)) {
-            JsLogger.warning('No channel $channelName registered');
-            return null;
-          }
+      if (channelFunctions == null ||
+          !channelFunctions.containsKey(channelName)) {
+        JsLogger.warning('No channel $channelName registered');
+        return null;
+      }
 
-          dynamic payload = message;
-          if (message is String) {
-            try {
-              payload = jsonDecode(message);
-            } catch (_) {
-              payload = message;
-            }
-          }
-          return channelFunctions[channelName]!.call(payload);
-        },
-      ]);
-    } finally {
-      setup.free();
+      dynamic payload = message;
+      if (message is String) {
+        try {
+          payload = jsonDecode(message);
+        } catch (_) {
+          payload = message;
+        }
+      }
+      return channelFunctions[channelName]!.call(payload);
+    });
+    if (jsSetGlobalProperty(ctx, 'sendMessage', jsSendMessage) < 0) {
+      throw _parseJSException(ctx);
     }
   }
 

@@ -142,6 +142,19 @@ extern "C" {
 
   DLLEXPORT JSValue *jsEval(JSContext *ctx, const char *input, size_t input_len, const char *filename, int32_t eval_flags);
 
+  /* Evaluate `input` in global mode and JSON.stringify the result natively
+     without re-entering JS via globalThis.JSON.stringify. */
+  DLLEXPORT JSValue *jsEvalJson(JSContext *ctx, const char *input, size_t input_len, const char *filename);
+
+  /* Set a property on ctx's global object, taking ownership of `val` (deletes `val`). */
+  DLLEXPORT int32_t jsSetGlobalProperty(JSContext *ctx, const char *name, JSValue *val);
+
+  /* Single-call O(1) object classification without throwing on non-ArrayBuffer objects.
+     out_info[0]=kind, [1]=ta_type, [2]=data_ptr, [3]=byte_length,
+     [4]=dart_opaque, [5]=array_len, [6]=is_fast_array, [7]=obj_ptr. */
+  DLLEXPORT int32_t jsInspectObject(JSContext *ctx, JSValueConst *val,
+                                    uint32_t dart_class_id, int64_t *out_info);
+
   DLLEXPORT int32_t jsValueGetTag(JSValue *val);
 
   DLLEXPORT void *jsValueGetPtr(JSValue *val);

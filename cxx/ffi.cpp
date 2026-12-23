@@ -60,6 +60,11 @@ struct RuntimeMetrics {
       peak_malloc_bytes.store(cur, std::memory_order_relaxed);
   }
 
+  void record_free_state(size_t size, size_t count) {
+    malloc_bytes.store(static_cast<int64_t>(size), std::memory_order_relaxed);
+    malloc_count.store(static_cast<int64_t>(count), std::memory_order_relaxed);
+  }
+
   void set_limit(size_t limit) {
     int64_t normalized = (limit == SIZE_MAX) ? 0 : static_cast<int64_t>(limit);
     malloc_limit.store(normalized, std::memory_order_relaxed);
@@ -138,54 +143,56 @@ struct RuntimeMetrics {
 
 struct RuntimeAllocTracker {
   RuntimeMetrics local;
-  RuntimeMetrics *mirror{nullptr}; /* owned by JSInterruptHandle when attached */
+  RuntimeMetrics *active{&local}; /* &local or &handle->metrics when attached */
+
+  void attach(RuntimeMetrics *mirror) {
+    if (!mirror || active == mirror)
+      return;
+    mirror->copy_from(*active);
+    active = mirror;
+  }
+
+  void detach() {
+    if (active != &local) {
+      local.copy_from(*active);
+      active = &local;
+    }
+  }
 
   void record_alloc_state(size_t size, size_t count) {
-    local.record_alloc_state(size, count);
-    if (mirror)
-      mirror->record_alloc_state(size, count);
+    active->record_alloc_state(size, count);
+  }
+
+  void record_free_state(size_t size, size_t count) {
+    active->record_free_state(size, count);
   }
 
   void set_limit(size_t limit) {
-    local.set_limit(limit);
-    if (mirror)
-      mirror->set_limit(limit);
+    active->set_limit(limit);
   }
 
   void add_external(int64_t delta) {
-    local.add_external(delta);
-    if (mirror)
-      mirror->add_external(delta);
+    active->add_external(delta);
   }
 
   void sub_external(int64_t delta) {
-    local.sub_external(delta);
-    if (mirror)
-      mirror->sub_external(delta);
+    active->sub_external(delta);
   }
 
   void add_cpu_us(int64_t delta) {
-    local.add_cpu_us(delta);
-    if (mirror)
-      mirror->add_cpu_us(delta);
+    active->add_cpu_us(delta);
   }
 
   void add_wall_us(int64_t delta) {
-    local.add_wall_us(delta);
-    if (mirror)
-      mirror->add_wall_us(delta);
+    active->add_wall_us(delta);
   }
 
   void inc_eval_count() {
-    local.inc_eval_count();
-    if (mirror)
-      mirror->inc_eval_count();
+    active->inc_eval_count();
   }
 
   void inc_poll_count() {
-    local.inc_poll_count();
-    if (mirror)
-      mirror->inc_poll_count();
+    active->inc_poll_count();
   }
 };
 
@@ -227,31 +234,31 @@ extern "C"
 
   DLLEXPORT void jsBridgeStatsReset(void)
   {
-    bridge_alloc_calls.store(0);
-    bridge_alloc_bytes.store(0);
-    bridge_free_calls.store(0);
-    bridge_memcpy_calls.store(0);
-    bridge_memcpy_bytes.store(0);
-    bridge_copy_calls.store(0);
-    bridge_copy_bytes.store(0);
-    bridge_owned_typed_array_calls.store(0);
-    bridge_typed_array_data_calls.store(0);
+    bridge_alloc_calls.store(0, std::memory_order_relaxed);
+    bridge_alloc_bytes.store(0, std::memory_order_relaxed);
+    bridge_free_calls.store(0, std::memory_order_relaxed);
+    bridge_memcpy_calls.store(0, std::memory_order_relaxed);
+    bridge_memcpy_bytes.store(0, std::memory_order_relaxed);
+    bridge_copy_calls.store(0, std::memory_order_relaxed);
+    bridge_copy_bytes.store(0, std::memory_order_relaxed);
+    bridge_owned_typed_array_calls.store(0, std::memory_order_relaxed);
+    bridge_typed_array_data_calls.store(0, std::memory_order_relaxed);
   }
 
-  DLLEXPORT uint64_t jsBridgeStatsAllocCalls(void) { return bridge_alloc_calls.load(); }
-  DLLEXPORT uint64_t jsBridgeStatsAllocBytes(void) { return bridge_alloc_bytes.load(); }
-  DLLEXPORT uint64_t jsBridgeStatsFreeCalls(void) { return bridge_free_calls.load(); }
-  DLLEXPORT uint64_t jsBridgeStatsMemcpyCalls(void) { return bridge_memcpy_calls.load(); }
-  DLLEXPORT uint64_t jsBridgeStatsMemcpyBytes(void) { return bridge_memcpy_bytes.load(); }
+  DLLEXPORT uint64_t jsBridgeStatsAllocCalls(void) { return bridge_alloc_calls.load(std::memory_order_relaxed); }
+  DLLEXPORT uint64_t jsBridgeStatsAllocBytes(void) { return bridge_alloc_bytes.load(std::memory_order_relaxed); }
+  DLLEXPORT uint64_t jsBridgeStatsFreeCalls(void) { return bridge_free_calls.load(std::memory_order_relaxed); }
+  DLLEXPORT uint64_t jsBridgeStatsMemcpyCalls(void) { return bridge_memcpy_calls.load(std::memory_order_relaxed); }
+  DLLEXPORT uint64_t jsBridgeStatsMemcpyBytes(void) { return bridge_memcpy_bytes.load(std::memory_order_relaxed); }
   DLLEXPORT void jsBridgeStatsRecordCopy(size_t len)
   {
-    bridge_copy_calls.fetch_add(1);
-    bridge_copy_bytes.fetch_add(len);
+    bridge_copy_calls.fetch_add(1, std::memory_order_relaxed);
+    bridge_copy_bytes.fetch_add(len, std::memory_order_relaxed);
   }
-  DLLEXPORT uint64_t jsBridgeStatsCopyCalls(void) { return bridge_copy_calls.load(); }
-  DLLEXPORT uint64_t jsBridgeStatsCopyBytes(void) { return bridge_copy_bytes.load(); }
-  DLLEXPORT uint64_t jsBridgeStatsOwnedTypedArrayCalls(void) { return bridge_owned_typed_array_calls.load(); }
-  DLLEXPORT uint64_t jsBridgeStatsTypedArrayDataCalls(void) { return bridge_typed_array_data_calls.load(); }
+  DLLEXPORT uint64_t jsBridgeStatsCopyCalls(void) { return bridge_copy_calls.load(std::memory_order_relaxed); }
+  DLLEXPORT uint64_t jsBridgeStatsCopyBytes(void) { return bridge_copy_bytes.load(std::memory_order_relaxed); }
+  DLLEXPORT uint64_t jsBridgeStatsOwnedTypedArrayCalls(void) { return bridge_owned_typed_array_calls.load(std::memory_order_relaxed); }
+  DLLEXPORT uint64_t jsBridgeStatsTypedArrayDataCalls(void) { return bridge_typed_array_data_calls.load(std::memory_order_relaxed); }
 
   /* High-resolution monotonic wall-clock in microseconds (all platforms,
      including Windows via QueryPerformanceCounter-backed steady_clock). */
@@ -359,7 +366,7 @@ extern "C"
     s->malloc_count--;
     s->malloc_size = s->malloc_size >= delta ? s->malloc_size - delta : 0;
     if (auto *tracker = static_cast<RuntimeAllocTracker *>(s->opaque))
-      tracker->record_alloc_state(s->malloc_size, s->malloc_count);
+      tracker->record_free_state(s->malloc_size, s->malloc_count);
     free(ptr);
   }
 
@@ -434,7 +441,7 @@ extern "C"
     s->malloc_count--;
     s->malloc_size -= total;
     if (auto *tracker = static_cast<RuntimeAllocTracker *>(s->opaque))
-      tracker->record_alloc_state(s->malloc_size, s->malloc_count);
+      tracker->record_free_state(s->malloc_size, s->malloc_count);
     jsSecureZero(header, total);
     free(header);
   }
@@ -489,6 +496,7 @@ extern "C"
     int64_t local_active_since_us;
     int64_t local_active_cpu_since_us;
     bool local_active;
+    bool cpu_clock_started;
   };
 
   static int32_t js_interrupt_effective_reason_locked(JSInterruptHandle *handle,
@@ -517,16 +525,26 @@ extern "C"
                                       bool end_window) {
     if (!op || !op->local_active)
       return;
-    int64_t cpu_us = js_thread_cpu_us();
     int64_t delta_wall = now_us > op->local_active_since_us
                              ? (now_us - op->local_active_since_us)
                              : 0;
-    int64_t delta_cpu = cpu_us > op->local_active_cpu_since_us
-                            ? (cpu_us - op->local_active_cpu_since_us)
-                            : 0;
-    if (op->tracker) {
-      op->tracker->local.add_wall_us(delta_wall);
-      op->tracker->local.add_cpu_us(delta_cpu);
+    int64_t cpu_us = 0;
+    int64_t delta_cpu = 0;
+    if (op->cpu_clock_started) {
+      cpu_us = js_thread_cpu_us();
+      delta_cpu = cpu_us > op->local_active_cpu_since_us
+                      ? (cpu_us - op->local_active_cpu_since_us)
+                      : 0;
+    } else if (!end_window) {
+      /* Transition lazily to exact OS thread CPU clock on the first poll of a
+         long-running call, crediting the short pre-poll synchronous slice. */
+      cpu_us = js_thread_cpu_us();
+      op->cpu_clock_started = true;
+      delta_cpu = delta_wall;
+    } else {
+      /* Sub-poll synchronous call: avoid two CLOCK_THREAD_CPUTIME_ID syscalls
+         on microsecond calls by attributing the active synchronous wall delta. */
+      delta_cpu = delta_wall;
     }
     if (op->interrupt) {
       std::lock_guard<std::mutex> lock(op->interrupt->mu);
@@ -544,11 +562,15 @@ extern "C"
           op->interrupt->wall_active_since_us = now_us;
         }
       }
+    } else if (op->tracker) {
+      op->tracker->add_wall_us(delta_wall);
+      op->tracker->add_cpu_us(delta_cpu);
     }
     if (end_window) {
       op->local_active = false;
       op->local_active_since_us = 0;
       op->local_active_cpu_since_us = 0;
+      op->cpu_clock_started = false;
     } else {
       op->local_active_since_us = now_us;
       op->local_active_cpu_since_us = cpu_us;
@@ -587,7 +609,8 @@ extern "C"
       }
       op->local_active = true;
       op->local_active_since_us = resume_us;
-      op->local_active_cpu_since_us = js_thread_cpu_us();
+      op->local_active_cpu_since_us = 0;
+      op->cpu_clock_started = false;
       if (op->interrupt) {
         std::lock_guard<std::mutex> lock(op->interrupt->mu);
         op->interrupt->active = true;
@@ -626,11 +649,14 @@ extern "C"
     RuntimeOpaque *opaque = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
     if (!opaque || !opaque->channel)
       return JS_ThrowInternalError(ctx, "host channel closed");
-    void *data[4];
+    void *data[5];
     data[0] = &this_val;
     data[1] = &argc;
     data[2] = argv;
     data[3] = func_data;
+    data[4] = JS_IsObject(*func_data)
+                  ? JS_GetOpaque(*func_data, JS_GetClassID(*func_data))
+                  : nullptr;
     /* The host allocates the reply with `new JSValue` (jsNewString, jsThrow,
        …) and hands over ownership; without this delete every call from JS into
        Dart leaked the cell. A null reply means the Dart callback itself threw. */
@@ -657,11 +683,19 @@ extern "C"
     RuntimeOpaque *op = static_cast<RuntimeOpaque *>(opaque);
     if (!op)
       return 0;
-    int64_t now_us = js_monotonic_us();
     if (op->tracker)
       op->tracker->inc_poll_count();
-    js_flush_active_metrics(op, now_us, false);
+    if (!op->interrupt && op->timeout_us <= 0) {
+      /* No timeout and no cross-thread interrupt handle: transition to exact
+         thread CPU clock once on the first poll of a long call, then stay
+         syscall-free for all remaining polls of this window. */
+      if (!op->cpu_clock_started && op->local_active)
+        js_flush_active_metrics(op, js_monotonic_us(), false);
+      return 0;
+    }
+    int64_t now_us = js_monotonic_us();
     if (op->interrupt) {
+      js_flush_active_metrics(op, now_us, false);
       std::lock_guard<std::mutex> lock(op->interrupt->mu);
       int32_t reason = js_interrupt_effective_reason_locked(
           op->interrupt, now_us, true);
@@ -674,6 +708,8 @@ extern "C"
         op->last_interrupt_reason = reason;
         return 1;
       }
+    } else if (!op->cpu_clock_started && op->local_active) {
+      js_flush_active_metrics(op, now_us, false);
     }
     if (op->timeout_us > 0 && op->start_us > 0 &&
         (now_us - op->start_us) > op->timeout_us) {
@@ -711,8 +747,7 @@ extern "C"
       return;
     if (handle) {
       std::lock_guard<std::mutex> lock(handle->mu);
-      handle->metrics.copy_from(opaque->tracker->local);
-      opaque->tracker->mirror = &handle->metrics;
+      opaque->tracker->attach(&handle->metrics);
       if (opaque->local_active) {
         handle->active = true;
         handle->active_since_us = opaque->local_active_since_us;
@@ -721,7 +756,7 @@ extern "C"
       if (js_interrupt_effective_reason_locked(handle, now_us, true) != 0)
         qjs_force_interrupt_poll_rt(rt);
     } else {
-      opaque->tracker->mirror = nullptr;
+      opaque->tracker->detach();
     }
   }
 
@@ -865,13 +900,17 @@ extern "C"
     if (opaque->local_active) {
       is_executing = 1;
       int64_t now_us = js_monotonic_us();
-      int64_t cpu_us = js_thread_cpu_us();
       if (now_us > opaque->local_active_since_us)
         extra_wall_us = now_us - opaque->local_active_since_us;
-      if (cpu_us > opaque->local_active_cpu_since_us)
-        extra_cpu_us = cpu_us - opaque->local_active_cpu_since_us;
+      if (opaque->cpu_clock_started) {
+        int64_t cpu_us = js_thread_cpu_us();
+        if (cpu_us > opaque->local_active_cpu_since_us)
+          extra_cpu_us = cpu_us - opaque->local_active_cpu_since_us;
+      } else {
+        extra_cpu_us = extra_wall_us;
+      }
     }
-    const RuntimeMetrics &m = opaque->tracker->local;
+    const RuntimeMetrics &m = *opaque->tracker->active;
     out[0] = m.malloc_bytes.load(std::memory_order_relaxed);
     out[1] = m.malloc_limit.load(std::memory_order_relaxed);
     out[2] = m.peak_malloc_bytes.load(std::memory_order_relaxed);
@@ -1009,6 +1048,7 @@ extern "C"
         tracker,
         0,
         0,
+        false,
         false,
     };
     if (!opaque) {
@@ -1197,7 +1237,7 @@ extern "C"
        while DartObject destructors skip calling Dart (channel == nullptr). */
     JS_FreeRuntime(rt);
     if (tracker)
-      tracker->mirror = nullptr;
+      tracker->active = &tracker->local;
     delete opaque;
     delete tracker;
   }
@@ -1236,11 +1276,11 @@ extern "C"
       return;
     if (opaque->call_depth == 0) {
       int64_t now_us = js_monotonic_us();
-      int64_t cpu_us = js_thread_cpu_us();
       opaque->start_us = now_us;
       opaque->local_active = true;
       opaque->local_active_since_us = now_us;
-      opaque->local_active_cpu_since_us = cpu_us;
+      opaque->local_active_cpu_since_us = 0;
+      opaque->cpu_clock_started = false;
       if (opaque->tracker)
         opaque->tracker->inc_eval_count();
       if (opaque->interrupt) {
@@ -1280,13 +1320,62 @@ extern "C"
     js_end_call(JS_GetRuntime(ctx));
   }
 
+  static const char kDefaultEvalFilename[] = "<eval>";
+
   DLLEXPORT JSValue *jsEval(JSContext *ctx, const char *input, size_t input_len, const char *filename, int32_t eval_flags)
   {
     JSRuntime *rt = JS_GetRuntime(ctx);
     js_begin_call(rt);
-    JSValue *ret = new JSValue(JS_Eval(ctx, input, input_len, filename, eval_flags));
+    JSValue *ret = new JSValue(
+        JS_Eval(ctx, input, input_len, filename ? filename : kDefaultEvalFilename, eval_flags));
     js_end_call(rt);
     return ret;
+  }
+
+  DLLEXPORT JSValue *jsEvalJson(JSContext *ctx, const char *input, size_t input_len, const char *filename)
+  {
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    js_begin_call(rt);
+    JSValue val = JS_Eval(ctx, input, input_len,
+                          filename ? filename : kDefaultEvalFilename,
+                          JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(val)) {
+      js_end_call(rt);
+      return new JSValue(val);
+    }
+    JSValue json_val = JS_JSONStringify(ctx, val, JS_UNDEFINED, JS_UNDEFINED);
+    JS_FreeValue(ctx, val);
+    js_end_call(rt);
+    return new JSValue(json_val);
+  }
+
+  DLLEXPORT int32_t jsSetGlobalProperty(JSContext *ctx, const char *name, JSValue *val)
+  {
+    JSValue global = JS_GetGlobalObject(ctx);
+    int32_t ret = JS_SetPropertyStr(ctx, global, name, *val);
+    delete val;
+    JS_FreeValue(ctx, global);
+    return ret;
+  }
+
+  DLLEXPORT int32_t jsInspectObject(JSContext *ctx, JSValueConst *val,
+                                    uint32_t dart_class_id, int64_t *out_info)
+  {
+    QjsObjectInfo info;
+    int ret = qjs_inspect_object(ctx, *val, dart_class_id, &info);
+    if (ret < 0)
+      return ret;
+    if (info.kind == QJS_OBJ_TYPED_ARRAY)
+      bridge_typed_array_data_calls.fetch_add(1, std::memory_order_relaxed);
+    out_info[0] = info.kind;
+    out_info[1] = info.ta_type;
+    out_info[2] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(info.data));
+    out_info[3] = static_cast<int64_t>(info.byte_length);
+    out_info[4] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(info.opaque));
+    out_info[5] = static_cast<int64_t>(info.array_len);
+    out_info[6] = static_cast<int64_t>(info.is_fast_array);
+    out_info[7] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(JS_VALUE_GET_PTR(*val)));
+    return 0;
   }
 
   DLLEXPORT int32_t jsValueGetTag(JSValue *val)
@@ -1336,8 +1425,8 @@ extern "C"
 
   DLLEXPORT uint8_t *jsAllocBuffer(size_t len)
   {
-    bridge_alloc_calls.fetch_add(1);
-    bridge_alloc_bytes.fetch_add(len);
+    bridge_alloc_calls.fetch_add(1, std::memory_order_relaxed);
+    bridge_alloc_bytes.fetch_add(len, std::memory_order_relaxed);
     return (uint8_t *)malloc(len == 0 ? 1 : len);
   }
 
@@ -1345,14 +1434,14 @@ extern "C"
   {
     if (!buf)
       return;
-    bridge_free_calls.fetch_add(1);
+    bridge_free_calls.fetch_add(1, std::memory_order_relaxed);
     free(buf);
   }
 
   DLLEXPORT void jsMemcpy(uint8_t *dst, const uint8_t *src, size_t len)
   {
-    bridge_memcpy_calls.fetch_add(1);
-    bridge_memcpy_bytes.fetch_add(len);
+    bridge_memcpy_calls.fetch_add(1, std::memory_order_relaxed);
+    bridge_memcpy_bytes.fetch_add(len, std::memory_order_relaxed);
     memcpy(dst, src, len);
   }
 
@@ -1364,7 +1453,7 @@ extern "C"
       if (runtime && runtime->tracker)
         runtime->tracker->sub_external(static_cast<int64_t>(len));
     }
-    bridge_free_calls.fetch_add(1);
+    bridge_free_calls.fetch_add(1, std::memory_order_relaxed);
     free(ptr);
   }
 
@@ -1452,6 +1541,9 @@ extern "C"
 
   DLLEXPORT const char *jsToCString(JSContext *ctx, JSValueConst *val, size_t *plen)
   {
+    int32_t tag = JS_VALUE_GET_TAG(*val);
+    if (tag == JS_TAG_STRING || tag == JS_TAG_STRING_ROPE)
+      return JS_ToCStringLen(ctx, plen, *val);
     JSRuntime *rt = JS_GetRuntime(ctx);
     js_begin_call(rt);
     const char *ret = JS_ToCStringLen(ctx, plen, *val);
@@ -1491,7 +1583,7 @@ extern "C"
 
   DLLEXPORT JSValue *jsNewTypedArrayOwned(JSContext *ctx, uint8_t *buf, size_t len, int32_t type)
   {
-    bridge_owned_typed_array_calls.fetch_add(1);
+    bridge_owned_typed_array_calls.fetch_add(1, std::memory_order_relaxed);
     JSValue arrayBuffer = js_new_owned_array_buffer(ctx, buf, len);
     if (JS_IsException(arrayBuffer))
       return new JSValue(arrayBuffer);
@@ -1507,7 +1599,7 @@ extern "C"
   DLLEXPORT uint8_t *jsGetTypedArrayData(JSContext *ctx, JSValueConst *val,
                                          size_t *plength, int32_t *ptype)
   {
-    bridge_typed_array_data_calls.fetch_add(1);
+    bridge_typed_array_data_calls.fetch_add(1, std::memory_order_relaxed);
     int32_t type = qjs_get_typed_array_type(*val);
     if (type < 0)
       return NULL;
@@ -1654,6 +1746,8 @@ extern "C"
 
   DLLEXPORT int32_t jsExecutePendingJob(JSRuntime *rt)
   {
+    if (!JS_IsJobPending(rt))
+      return 0;
     js_begin_call(rt);
     JSContext *ctx;
     int ret = JS_ExecutePendingJob(rt, &ctx);

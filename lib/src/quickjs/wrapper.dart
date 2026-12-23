@@ -115,7 +115,9 @@ Pointer<JSValue>? _typedDataToJs(Pointer<JSContext> ctx, TypedData val) {
   _checkBridgeBufferLimit(ctx, byteLength);
   final ptr = jsAllocBuffer(byteLength);
   if (ptr.address == 0) throw JsError('Out of memory');
-  final bytes = val.buffer.asUint8List(val.offsetInBytes, byteLength);
+  final Uint8List bytes = val is Uint8List
+      ? val
+      : val.buffer.asUint8List(val.offsetInBytes, byteLength);
   jsBridgeStatsRecordCopy(byteLength);
   ptr.asTypedList(byteLength).setAll(0, bytes);
   return jsNewTypedArrayOwned(
@@ -153,23 +155,8 @@ Uint8List _copyNativeBytesToDart(Pointer<Uint8> data, int byteLength) {
   return copy;
 }
 
-/// Fast path: convert a JS TypedArray to the matching Dart typed list via a
-/// single bulk copy. Returns null when [val] is not a typed array.
-TypedData? _jsTypedArrayToDart(Pointer<JSContext> ctx, Pointer<JSValue> val) {
-  final data = jsGetTypedArrayData(
-    ctx,
-    val,
-    jsTypedArrayLengthOut,
-    jsTypedArrayTypeOut,
-  );
-  if (data.address == 0) {
-    return null;
-  }
-  final byteLength = jsTypedArrayLengthOut.value;
-  final type = jsTypedArrayTypeOut.value;
-  // Copy into a Dart-owned buffer (data is owned by the JS engine).
-  jsBridgeStatsRecordCopy(byteLength);
-  final copy = _copyNativeBytesToDart(data, byteLength);
+/// Wraps a Dart-owned byte copy in the typed view matching QuickJS [type].
+TypedData _wrapCopiedBytesAsTypedData(Uint8List copy, int type) {
   final bd = copy.buffer;
   switch (jsTypedArrayKindFromNative(type)) {
     case JsTypedArrayKind.int8:
@@ -388,7 +375,7 @@ dynamic _jsToDart(
   Map<int, dynamic>? cache,
 }) {
   final tag = jsValueGetTag(val);
-  if (jsTagIsFloat64(tag) != 0) {
+  if (jsTagIsFloat64(tag)) {
     return jsToFloat64(ctx, val);
   }
   switch (tag) {
@@ -419,27 +406,47 @@ dynamic _jsToDart(
         }
       }
       final rt = jsGetRuntime(ctx);
-      final dartObjectClassId = runtimeOpaques[rt]?.dartObjectClassId;
-      if (dartObjectClassId != null) {
-        final dartObject = _DartObject.fromAddress(
-          rt,
-          jsGetObjectOpaque(val, dartObjectClassId),
-        );
+      final dartObjectClassId = runtimeOpaques[rt]?.dartObjectClassId ?? 0;
+      if (jsInspectObject(ctx, val, dartObjectClassId, jsObjectInfoOut) < 0) {
+        throw _parseJSException(ctx);
+      }
+      // Snapshot all fields immediately before any recursive call can reuse
+      // the isolate-local [jsObjectInfoOut] buffer.
+      final kind = jsObjectInfoView[0];
+      final taType = jsObjectInfoView[1];
+      final dataAddr = jsObjectInfoView[2];
+      final byteLength = jsObjectInfoView[3];
+      final opaqueId = jsObjectInfoView[4];
+      final fastArrayLen = jsObjectInfoView[5];
+      final isFastArray = jsObjectInfoView[6] != 0;
+      final valptr = jsObjectInfoView[7];
+
+      if (kind == QjsObjKind.dartObject) {
+        final dartObject = _DartObject.fromAddress(rt, opaqueId);
         if (dartObject != null) return dartObject._obj;
+      } else if (kind == QjsObjKind.arrayBuffer) {
+        return byteLength == 0 || dataAddr == 0
+            ? Uint8List(0)
+            : _copyNativeBytesToDart(
+                Pointer<Uint8>.fromAddress(dataAddr),
+                byteLength,
+              );
+      } else if (kind == QjsObjKind.typedArray) {
+        jsBridgeStatsRecordCopy(byteLength);
+        final copy = byteLength == 0 || dataAddr == 0
+            ? Uint8List(0)
+            : _copyNativeBytesToDart(
+                Pointer<Uint8>.fromAddress(dataAddr),
+                byteLength,
+              );
+        return _wrapCopiedBytesAsTypedData(copy, taType);
       }
-      final buf = jsGetArrayBuffer(ctx, jsArrayBufferSizeOut, val);
-      if (buf.address != 0) {
-        return _copyNativeBytesToDart(buf, jsArrayBufferSizeOut.value);
-      }
-      final typedArray = _jsTypedArrayToDart(ctx, val);
-      if (typedArray != null) return typedArray;
-      final valptr = jsValueGetPtr(val);
       if (cache.containsKey(valptr)) {
         return cache[valptr];
       }
-      if (jsIsFunction(ctx, val) != 0) {
+      if (kind == QjsObjKind.function) {
         return _JSFunction(ctx, val);
-      } else if (jsIsError(ctx, val) != 0) {
+      } else if (kind == QjsObjKind.error) {
         final err = jsToCString(ctx, val);
         final pstack = _jsGetPropertyValue(ctx, val, 'stack');
         final String? stack;
@@ -467,7 +474,7 @@ dynamic _jsToDart(
           }
         }
         return JsError(err, stack, code, category, reason);
-      } else if (jsIsPromise(ctx, val) != 0) {
+      } else if (kind == QjsObjKind.promise) {
         final jsPromiseThen = _jsGetPropertyValue(ctx, val, 'then');
         final dynamic thenObj;
         try {
@@ -507,21 +514,25 @@ dynamic _jsToDart(
         jsFreeValue(ctx, jsRet);
         if (isException) throw _parseJSException(ctx);
         return completer.future;
-      } else if (jsIsArray(ctx, val) != 0) {
-        final jslength = _jsGetPropertyValue(ctx, val, 'length');
+      } else if (kind == QjsObjKind.array) {
         final int length;
-        try {
-          if (jsIsException(jslength) != 0) throw _parseJSException(ctx);
-          length = jsToInt64(ctx, jslength);
-        } finally {
-          jsFreeValue(ctx, jslength);
+        if (isFastArray) {
+          length = fastArrayLen;
+        } else {
+          final jslength = _jsGetPropertyValue(ctx, val, 'length');
+          try {
+            if (jsIsException(jslength) != 0) throw _parseJSException(ctx);
+            length = jsToInt64(ctx, jslength);
+          } finally {
+            jsFreeValue(ctx, jslength);
+          }
         }
-        final ret = [];
+        final ret = List<dynamic>.filled(length, null, growable: true);
         cache[valptr] = ret;
         for (var i = 0; i < length; ++i) {
           final jsProp = jsGetPropertyUint32(ctx, val, i);
           try {
-            ret.add(_jsToDart(ctx, jsProp, cache: cache));
+            ret[i] = _jsToDart(ctx, jsProp, cache: cache);
           } finally {
             jsFreeValue(ctx, jsProp);
           }

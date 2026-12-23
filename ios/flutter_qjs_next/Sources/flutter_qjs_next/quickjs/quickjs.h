@@ -1018,10 +1018,37 @@ JSValue JS_EvalFunction(JSContext *ctx, JSValue fun_obj);
 int JS_ResolveModule(JSContext *ctx, JSValueConst obj);
 
 /* Private helpers for flutter_qjs_next, hidden by the native build. */
+enum {
+    QJS_OBJ_PLAIN = 0,
+    QJS_OBJ_ARRAY_BUFFER = 1,
+    QJS_OBJ_TYPED_ARRAY = 2,
+    QJS_OBJ_FUNCTION = 3,
+    QJS_OBJ_ERROR = 4,
+    QJS_OBJ_PROMISE = 5,
+    QJS_OBJ_ARRAY = 6,
+    QJS_OBJ_DART_OBJECT = 7,
+};
+
+typedef struct QjsObjectInfo {
+    int32_t kind;
+    int32_t ta_type;
+    uint8_t *data;
+    size_t byte_length;
+    void *opaque;
+    uint32_t array_len;
+    uint8_t is_fast_array;
+    uint8_t is_exotic;
+} QjsObjectInfo;
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((visibility("hidden")))
 #endif
 int qjs_get_typed_array_type(JSValueConst obj);
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
+int qjs_inspect_object(JSContext *ctx, JSValueConst obj,
+                       JSClassID dart_class_id, QjsObjectInfo *info);
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((visibility("hidden")))
 #endif
