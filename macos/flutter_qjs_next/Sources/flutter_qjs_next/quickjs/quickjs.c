@@ -58815,6 +58815,122 @@ fail:
     return -1;
 }
 
+int qjs_steal_array_buffer(JSContext *ctx, JSValueConst val, size_t min_bytes,
+                           size_t max_slack_bytes,
+                           JSFreeArrayBufferDataFunc *owned_free_func,
+                           QjsStolenBuffer *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->ta_type = -1;
+    if (JS_VALUE_GET_TAG(val) != JS_TAG_OBJECT)
+        return 0;
+
+    JSObject *p = JS_VALUE_GET_OBJ(val);
+    if (js_rc(p)->ref_count != 1 || p->weakref_count != 0)
+        return 0;
+
+    JSArrayBuffer *abuf = NULL;
+    size_t byte_offset = 0;
+    size_t byte_length = 0;
+    size_t elem_align = 1;
+    int32_t ta_type = -1;
+
+    if (p->class_id == JS_CLASS_ARRAY_BUFFER) {
+        abuf = p->u.array_buffer;
+        if (!abuf || abuf->detached || abuf->shared ||
+            array_buffer_is_resizable(abuf) || !list_empty(&abuf->array_list))
+            return 0;
+        byte_offset = 0;
+        byte_length = (size_t)abuf->byte_length;
+    } else if (p->class_id >= JS_CLASS_UINT8C_ARRAY &&
+               p->class_id <= JS_CLASS_FLOAT64_ARRAY) {
+        if (typed_array_is_oob(p))
+            return 0;
+        JSTypedArray *ta = p->u.typed_array;
+        if (!ta || !ta->buffer)
+            return 0;
+        JSObject *abuf_obj = ta->buffer;
+        if (abuf_obj->class_id != JS_CLASS_ARRAY_BUFFER ||
+            js_rc(abuf_obj)->ref_count != 1 || abuf_obj->weakref_count != 0)
+            return 0;
+        abuf = abuf_obj->u.array_buffer;
+        if (!abuf || abuf->detached || abuf->shared ||
+            array_buffer_is_resizable(abuf))
+            return 0;
+        /* Ensure this TypedArray is the sole view attached to abuf. */
+        if (abuf->array_list.next != &ta->link ||
+            abuf->array_list.prev != &ta->link)
+            return 0;
+        int shift = typed_array_size_log2(p->class_id);
+        elem_align = (size_t)1 << shift;
+        byte_offset = ta->offset;
+        byte_length = ((size_t)p->u.array.count) << shift;
+        if (byte_offset > (size_t)abuf->byte_length ||
+            byte_length > (size_t)abuf->byte_length - byte_offset)
+            return 0;
+        ta_type = (int32_t)(p->class_id - JS_CLASS_UINT8C_ARRAY);
+    } else {
+        return 0;
+    }
+
+    if (!abuf->data || byte_length < min_bytes)
+        return 0;
+    if ((size_t)abuf->byte_length - byte_length > max_slack_bytes)
+        return 0;
+
+    uint8_t *view_ptr = abuf->data + byte_offset;
+    if (((uintptr_t)view_ptr & (elem_align - 1)) != 0)
+        return 0;
+
+    if (abuf->free_func == js_array_buffer_free) {
+        JSMallocContext *s = &ctx->rt->malloc_ctx;
+        JSMallocBlockHeader *b =
+            container_of(abuf->data, JSMallocBlockHeader, user_data);
+        if (b->u.block_idx != FREE_NIL || b == get_zero_size_block(s))
+            return 0;
+        JSMallocLargeBlockHeader *lb =
+            container_of(abuf->data, JSMallocLargeBlockHeader, header.user_data);
+#ifdef JS_MALLOC_USE_ITER
+        list_del(&lb->link);
+#endif
+        abuf->free_func = NULL;
+        abuf->opaque = NULL;
+        abuf->data = NULL;
+        abuf->byte_length = 0;
+        abuf->detached = TRUE;
+        js_array_buffer_update_typed_arrays(abuf);
+
+        out->kind = QJS_STEAL_LIBC;
+        out->ta_type = ta_type;
+        out->data = view_ptr;
+        out->token = lb;
+        out->byte_length = byte_length;
+        out->malloc_state = &s->malloc_state;
+        return 1;
+    }
+
+    if (owned_free_func != NULL && abuf->free_func == owned_free_func) {
+        void *orig_ptr = abuf->data;
+        void *orig_opaque = abuf->opaque;
+        abuf->free_func = NULL;
+        abuf->opaque = NULL;
+        abuf->data = NULL;
+        abuf->byte_length = 0;
+        abuf->detached = TRUE;
+        js_array_buffer_update_typed_arrays(abuf);
+
+        out->kind = QJS_STEAL_OWNED;
+        out->ta_type = ta_type;
+        out->data = view_ptr;
+        out->token = orig_ptr;
+        out->byte_length = byte_length;
+        out->orig_opaque = orig_opaque;
+        return 1;
+    }
+
+    return 0;
+}
+
 static JSValue js_typed_array_get_toStringTag(JSContext *ctx,
                                               JSValueConst this_val)
 {

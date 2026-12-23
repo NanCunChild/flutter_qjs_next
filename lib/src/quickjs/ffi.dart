@@ -616,6 +616,7 @@ const List<String> _requiredNativeSymbols = [
   'jsModuleSlotWait',
   'jsFreeModuleSource',
   'jsFreeBuffer',
+  'jsReleaseExternalBuffer',
   'jsEvalJson',
   'jsSetGlobalProperty',
   'jsInspectObject',
@@ -2058,6 +2059,20 @@ final Pointer<Uint8> Function(int len) _jsAllocBuffer = _qjsLib
 
 final void Function(Pointer<Uint8> buf) _jsFreeBuffer = _qjsLib
     .lookup<NativeFunction<Void Function(Pointer<Uint8>)>>('jsFreeBuffer')
+    .asFunction(isLeaf: true);
+
+final Pointer<NativeFinalizerFunction> jsFreeBufferFinalizer = _qjsLib
+    .lookup<NativeFunction<Void Function(Pointer<Void>)>>('jsFreeBuffer');
+
+final Pointer<NativeFinalizerFunction> jsReleaseExternalBufferFinalizer =
+    _qjsLib.lookup<NativeFunction<Void Function(Pointer<Void>)>>(
+      'jsReleaseExternalBuffer',
+    );
+
+final void Function(Pointer<Void> token) jsReleaseExternalBuffer = _qjsLib
+    .lookup<NativeFunction<Void Function(Pointer<Void>)>>(
+      'jsReleaseExternalBuffer',
+    )
     .asFunction(isLeaf: true);
 
 final void Function(Pointer<Uint8>, Pointer<Uint8>, int) _jsMemcpy = _qjsLib

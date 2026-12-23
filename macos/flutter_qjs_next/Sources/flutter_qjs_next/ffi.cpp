@@ -371,6 +371,120 @@ extern "C"
     free(ptr);
   }
 
+  /* Same accounting update as js_tracked_free without calling free(ptr), used
+     when ownership of a QuickJS large ArrayBuffer block transfers to Dart GC. */
+  static void js_tracked_untrack(JSMallocState *s, void *ptr)
+  {
+    if (!s || !ptr)
+      return;
+    size_t delta = js_tracked_malloc_usable_size(ptr) + QJS_MALLOC_OVERHEAD;
+    s->malloc_count--;
+    s->malloc_size = s->malloc_size >= delta ? s->malloc_size - delta : 0;
+    if (auto *tracker = static_cast<RuntimeAllocTracker *>(s->opaque))
+      tracker->record_free_state(s->malloc_size, s->malloc_count);
+  }
+
+  /* ---- Bounded external buffer recycle pool for JS->Dart copies ---- */
+  struct alignas(16) ExtBufHeader {
+    size_t cap;
+    size_t pad;
+  };
+
+  struct ExtBufPoolEntry {
+    ExtBufHeader *hdr;
+    size_t cap;
+  };
+
+  static constexpr size_t kExtPoolMaxEntries = 32;
+  static constexpr size_t kExtPoolMaxBlockBytes = 2 * 1024 * 1024;
+  static constexpr size_t kExtPoolMaxTotalBytes = 8 * 1024 * 1024;
+
+  static std::mutex g_ext_pool_mu;
+  static ExtBufPoolEntry g_ext_pool[kExtPoolMaxEntries];
+  static size_t g_ext_pool_count = 0;
+  static size_t g_ext_pool_bytes = 0;
+  static std::atomic<bool> g_ext_pool_alive{true};
+
+  static bool js_ext_buf_pool_drain()
+  {
+    if (!g_ext_pool_alive.load(std::memory_order_acquire))
+      return false;
+    ExtBufHeader *to_free[kExtPoolMaxEntries];
+    size_t n = 0;
+    {
+      std::lock_guard<std::mutex> lock(g_ext_pool_mu);
+      n = g_ext_pool_count;
+      for (size_t i = 0; i < n; ++i)
+        to_free[i] = g_ext_pool[i].hdr;
+      g_ext_pool_count = 0;
+      g_ext_pool_bytes = 0;
+    }
+    for (size_t i = 0; i < n; ++i)
+      free(to_free[i]);
+    return n > 0;
+  }
+
+  struct ExtBufPoolShutdownGuard {
+    ~ExtBufPoolShutdownGuard()
+    {
+      js_ext_buf_pool_drain();
+      g_ext_pool_alive.store(false, std::memory_order_release);
+    }
+  };
+  static ExtBufPoolShutdownGuard g_ext_pool_guard;
+
+  static uint8_t *js_ext_buf_alloc(size_t size, void **out_token)
+  {
+    if (g_ext_pool_alive.load(std::memory_order_acquire)) {
+      std::lock_guard<std::mutex> lock(g_ext_pool_mu);
+      size_t best = kExtPoolMaxEntries;
+      size_t max_acceptable = size + (size >> 2);
+      for (size_t i = 0; i < g_ext_pool_count; ++i) {
+        size_t cap = g_ext_pool[i].cap;
+        if (cap >= size && cap <= max_acceptable) {
+          if (best == kExtPoolMaxEntries || cap < g_ext_pool[best].cap)
+            best = i;
+        }
+      }
+      if (best != kExtPoolMaxEntries) {
+        ExtBufHeader *hdr = g_ext_pool[best].hdr;
+        g_ext_pool_bytes -= g_ext_pool[best].cap;
+        g_ext_pool[best] = g_ext_pool[--g_ext_pool_count];
+        *out_token = hdr;
+        return reinterpret_cast<uint8_t *>(hdr + 1);
+      }
+    }
+    if (size > SIZE_MAX - sizeof(ExtBufHeader))
+      return nullptr;
+    auto *hdr = static_cast<ExtBufHeader *>(malloc(sizeof(ExtBufHeader) + size));
+    if (!hdr)
+      return nullptr;
+    hdr->cap = size;
+    hdr->pad = 0;
+    *out_token = hdr;
+    return reinterpret_cast<uint8_t *>(hdr + 1);
+  }
+
+  DLLEXPORT void jsReleaseExternalBuffer(void *token)
+  {
+    if (!token)
+      return;
+    auto *hdr = static_cast<ExtBufHeader *>(token);
+    size_t cap = hdr->cap;
+    if (g_ext_pool_alive.load(std::memory_order_acquire) &&
+        cap <= kExtPoolMaxBlockBytes) {
+      std::lock_guard<std::mutex> lock(g_ext_pool_mu);
+      if (g_ext_pool_alive.load(std::memory_order_relaxed) &&
+          g_ext_pool_count < kExtPoolMaxEntries &&
+          g_ext_pool_bytes + cap <= kExtPoolMaxTotalBytes) {
+        g_ext_pool[g_ext_pool_count++] = {hdr, cap};
+        g_ext_pool_bytes += cap;
+        return;
+      }
+    }
+    free(hdr);
+  }
+
   static void *js_tracked_realloc(JSMallocState *s, void *ptr, size_t size)
   {
     if (!ptr) {
@@ -1175,8 +1289,9 @@ extern "C"
 
   DLLEXPORT int32_t jsTrimNativeHeap(void)
   {
+    int32_t drained = js_ext_buf_pool_drain() ? 1 : 0;
 #if defined(__GLIBC__)
-    return malloc_trim(0) ? 1 : 0;
+    return (malloc_trim(0) || drained) ? 1 : 0;
 #elif defined(__ANDROID__)
     // mallopt() is only available since API 26 (M_PURGE since API 28), while this
     // library supports minSdk 21. Resolve it at runtime so that builds targeting
@@ -1184,12 +1299,12 @@ extern "C"
     // and API 28+ devices still get the purge.
     typedef int (*MalloptFn)(int, int);
     static MalloptFn mallopt_fn = (MalloptFn)dlsym(RTLD_DEFAULT, "mallopt");
-    return (mallopt_fn != nullptr && mallopt_fn(M_PURGE, 0)) ? 1 : 0;
+    return ((mallopt_fn != nullptr && mallopt_fn(M_PURGE, 0)) || drained) ? 1 : 0;
 #elif defined(__APPLE__)
     malloc_zone_pressure_relief(NULL, 0);
     return 1;
 #else
-    return 0;
+    return drained;
 #endif
   }
 
@@ -1896,28 +2011,71 @@ extern "C"
           hdr[2] = 0;
           JS_FreeValue(ctx, val);
         } else if (info.byte_length >= kFastExternalCopyThreshold) {
-          uint8_t *dst = static_cast<uint8_t *>(malloc(info.byte_length));
-          if (!dst) {
-            JS_FreeValue(ctx, val);
-            JS_ThrowOutOfMemory(ctx);
-            hdr[0] = FAST_RES_EXCEPTION;
-          } else {
+          JSRuntime *rt = JS_GetRuntime(ctx);
+          auto *runtime = static_cast<RuntimeOpaque *>(JS_GetRuntimeOpaque(rt));
+          QjsStolenBuffer stolen;
+          if (!(runtime && runtime->scrub_memory_on_free) &&
+              qjs_steal_array_buffer(ctx, val, kFastExternalCopyThreshold,
+                                     64 * 1024, js_free_owned_buffer,
+                                     &stolen)) {
             if (is_ta) {
               bridge_typed_array_data_calls.fetch_add(1, std::memory_order_relaxed);
-              bridge_copy_calls.fetch_add(1, std::memory_order_relaxed);
-              bridge_copy_bytes.fetch_add(info.byte_length, std::memory_order_relaxed);
             }
-            bridge_memcpy_calls.fetch_add(1, std::memory_order_relaxed);
-            bridge_memcpy_bytes.fetch_add(info.byte_length,
-                                          std::memory_order_relaxed);
-            memcpy(dst, info.data, info.byte_length);
+            int64_t finalizer_kind = 0;
+            if (stolen.kind == QJS_STEAL_LIBC) {
+              js_tracked_untrack(stolen.malloc_state, stolen.token);
+              finalizer_kind = 0;
+            } else {
+              size_t orig_len = reinterpret_cast<uintptr_t>(stolen.orig_opaque);
+              if (runtime && runtime->tracker && orig_len > 0)
+                runtime->tracker->sub_external(static_cast<int64_t>(orig_len));
+              finalizer_kind = 1;
+            }
             JS_FreeValue(ctx, val);
             hdr[0] = is_ta ? FAST_RES_TYPED_ARRAY_EXTERNAL
                            : FAST_RES_ARRAY_BUFFER_EXTERNAL;
             hdr[1] = info.ta_type;
-            hdr[2] = static_cast<int64_t>(info.byte_length);
-            hdr[3] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(dst));
-            hdr[4] = hdr[3];
+            hdr[2] = static_cast<int64_t>(stolen.byte_length);
+            hdr[3] = static_cast<int64_t>(
+                reinterpret_cast<uintptr_t>(stolen.data));
+            hdr[4] = static_cast<int64_t>(
+                reinterpret_cast<uintptr_t>(stolen.token));
+            hdr[5] = finalizer_kind;
+          } else {
+            uint8_t *dst = nullptr;
+            void *token = nullptr;
+            int64_t finalizer_kind = 0;
+            if (info.byte_length <= kExtPoolMaxBlockBytes) {
+              dst = js_ext_buf_alloc(info.byte_length, &token);
+              finalizer_kind = 2;
+            } else {
+              dst = static_cast<uint8_t *>(malloc(info.byte_length));
+              token = dst;
+              finalizer_kind = 0;
+            }
+            if (!dst) {
+              JS_FreeValue(ctx, val);
+              JS_ThrowOutOfMemory(ctx);
+              hdr[0] = FAST_RES_EXCEPTION;
+            } else {
+              if (is_ta) {
+                bridge_typed_array_data_calls.fetch_add(1, std::memory_order_relaxed);
+                bridge_copy_calls.fetch_add(1, std::memory_order_relaxed);
+                bridge_copy_bytes.fetch_add(info.byte_length, std::memory_order_relaxed);
+              }
+              bridge_memcpy_calls.fetch_add(1, std::memory_order_relaxed);
+              bridge_memcpy_bytes.fetch_add(info.byte_length,
+                                            std::memory_order_relaxed);
+              memcpy(dst, info.data, info.byte_length);
+              JS_FreeValue(ctx, val);
+              hdr[0] = is_ta ? FAST_RES_TYPED_ARRAY_EXTERNAL
+                             : FAST_RES_ARRAY_BUFFER_EXTERNAL;
+              hdr[1] = info.ta_type;
+              hdr[2] = static_cast<int64_t>(info.byte_length);
+              hdr[3] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(dst));
+              hdr[4] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(token));
+              hdr[5] = finalizer_kind;
+            }
           }
         } else if (info.byte_length <= payload_cap) {
           if (is_ta) {

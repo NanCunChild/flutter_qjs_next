@@ -201,6 +201,9 @@ extern "C" {
 
   DLLEXPORT void jsFreeBuffer(uint8_t *buf);
 
+  /* NativeFinalizer callback for pooled JS->Dart external copy buffers. */
+  DLLEXPORT void jsReleaseExternalBuffer(void *token);
+
   DLLEXPORT void jsMemcpy(uint8_t *dst, const uint8_t *src, size_t len);
 
   /* Diagnostic counters for bridge allocation and copy paths. */

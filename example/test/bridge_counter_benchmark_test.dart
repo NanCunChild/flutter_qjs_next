@@ -21,6 +21,11 @@ void main() {
     final dartBytes = Uint8List(size);
     final length = runtime.eval('(x) => x.length') as JsInvokable;
     final factory = runtime.eval('() => new Uint8Array($size)') as JsInvokable;
+    final retained =
+        runtime.eval(
+              '(() => { const b = new Uint8Array($size); return () => b; })()',
+            )
+            as JsInvokable;
     final cases = <String, Map<String, int>>{};
 
     try {
@@ -31,6 +36,11 @@ void main() {
       resetBridgeStats();
       expect(factory.invoke(const []), isA<Uint8List>());
       cases['js_to_dart_typed_array'] = readBridgeStatsReport().toMap();
+
+      resetBridgeStats();
+      expect(retained.invoke(const []), isA<Uint8List>());
+      cases['js_to_dart_typed_array_retained'] = readBridgeStatsReport()
+          .toMap();
 
       resetBridgeStats();
       final jsonResult = runtime.evalJson(
@@ -59,11 +69,18 @@ void main() {
     } finally {
       length.dispose();
       factory.dispose();
+      retained.dispose();
     }
 
-    expect(cases, hasLength(4));
+    expect(cases, hasLength(5));
     expect(cases['dart_to_js_typed_array']!['copyBytes'], size);
-    expect(cases['js_to_dart_typed_array']!['copyBytes'], size);
+    // Ephemeral unaliased JS TypedArray (>= 16 KiB) transfers zero-copy.
+    expect(cases['js_to_dart_typed_array']!['copyBytes'], 0);
+    expect(cases['js_to_dart_typed_array']!['memcpyBytes'], 0);
+    expect(cases['js_to_dart_typed_array']!['typedArrayDataCalls'], 1);
+    // Retained JS TypedArray (ref_count > 1) copies safely without detaching JS.
+    expect(cases['js_to_dart_typed_array_retained']!['copyBytes'], size);
+    expect(cases['js_to_dart_typed_array_retained']!['memcpyBytes'], size);
     expect(cases['native_memcpy']!['memcpyBytes'], size);
   });
 }

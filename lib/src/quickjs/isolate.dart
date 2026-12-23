@@ -14,12 +14,138 @@ abstract class _IsolateEncodable {
   Map _encode();
 }
 
+bool _needsEncode(dynamic data, [Set<Object>? visited]) {
+  if (data == null ||
+      data is num ||
+      data is bool ||
+      data is String ||
+      data is TypedData) {
+    return false;
+  }
+  if (data is _IsolateEncodable ||
+      data is Error ||
+      data is Exception ||
+      data is Future) {
+    return true;
+  }
+  if (data is List) {
+    final len = data.length;
+    if (len == 0) return false;
+    final seen = visited ?? Set<Object>.identity();
+    if (!seen.add(data)) return false;
+    for (var i = 0; i < len; i++) {
+      final item = data[i];
+      if (item == null ||
+          item is num ||
+          item is bool ||
+          item is String ||
+          item is TypedData) {
+        continue;
+      }
+      if (_needsEncode(item, seen)) return true;
+    }
+    return false;
+  }
+  if (data is Map) {
+    if (data.isEmpty) return false;
+    final seen = visited ?? Set<Object>.identity();
+    if (!seen.add(data)) return false;
+    for (final entry in data.entries) {
+      final k = entry.key;
+      if (k != null &&
+          k is! num &&
+          k is! bool &&
+          k is! String &&
+          k is! TypedData &&
+          _needsEncode(k, seen)) {
+        return true;
+      }
+      final v = entry.value;
+      if (v != null &&
+          v is! num &&
+          v is! bool &&
+          v is! String &&
+          v is! TypedData &&
+          _needsEncode(v, seen)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return false;
+}
+
+bool _needsDecode(dynamic data, [Set<Object>? visited]) {
+  if (data == null ||
+      data is num ||
+      data is bool ||
+      data is String ||
+      data is TypedData) {
+    return false;
+  }
+  if (data is List) {
+    final len = data.length;
+    if (len == 0) return false;
+    final seen = visited ?? Set<Object>.identity();
+    if (!seen.add(data)) return false;
+    for (var i = 0; i < len; i++) {
+      final item = data[i];
+      if (item == null ||
+          item is num ||
+          item is bool ||
+          item is String ||
+          item is TypedData) {
+        continue;
+      }
+      if (_needsDecode(item, seen)) return true;
+    }
+    return false;
+  }
+  if (data is Map) {
+    if (data.isEmpty) return false;
+    if (data.containsKey(#jsError) ||
+        data.containsKey(#jsFunctionPort) ||
+        data.containsKey(#jsFuturePort)) {
+      return true;
+    }
+    final seen = visited ?? Set<Object>.identity();
+    if (!seen.add(data)) return false;
+    for (final entry in data.entries) {
+      final k = entry.key;
+      if (k != null &&
+          k is! num &&
+          k is! bool &&
+          k is! String &&
+          k is! TypedData &&
+          _needsDecode(k, seen)) {
+        return true;
+      }
+      final v = entry.value;
+      if (v != null &&
+          v is! num &&
+          v is! bool &&
+          v is! String &&
+          v is! TypedData &&
+          _needsDecode(v, seen)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return false;
+}
+
 dynamic _encodeData(dynamic data, {Map<dynamic, dynamic>? cache}) {
   if (data == null ||
       data is num ||
       data is bool ||
       data is String ||
       data is TypedData) {
+    return data;
+  }
+  // Copy-on-write fast path: return plain Lists/Maps untouched without
+  // deep-cloning when no nested value requires cross-isolate wrapping.
+  if (cache == null && (data is List || data is Map) && !_needsEncode(data)) {
     return data;
   }
   // Check _IsolateEncodable before Exception/Error: JsError implements
@@ -78,6 +204,11 @@ dynamic _decodeData(dynamic data, {Map<dynamic, dynamic>? cache}) {
       data is bool ||
       data is String ||
       data is TypedData) {
+    return data;
+  }
+  // Copy-on-write fast path: plain Lists/Maps without wire sentinels need no
+  // deep clone after crossing Isolate SendPort.
+  if (cache == null && (data is List || data is Map) && !_needsDecode(data)) {
     return data;
   }
   if (data is List) {
@@ -358,6 +489,7 @@ void _runJsIsolate(Map spawnMessage) async {
 
   Future<void> processMessage(dynamic msg) async {
     dynamic data;
+    final reqId = msg[#id];
     SendPort? msgPort = msg[#port];
     try {
       final type = msg[#type];
@@ -431,13 +563,21 @@ void _runJsIsolate(Map spawnMessage) async {
           data = true;
           break;
       }
-      if (msgPort != null) msgPort.send(_encodeData(data));
+      if (reqId != null) {
+        sendPort.send({#type: #reply, #id: reqId, #value: _encodeData(data)});
+      } else if (msgPort != null) {
+        msgPort.send(_encodeData(data));
+      }
     } catch (e) {
       final err = _normalizeIsolateError(
         e,
         reason: cancelError?.interruptReason ?? interruptHandle?.reason,
       );
-      if (msgPort != null) msgPort.send({#error: _encodeData(err)});
+      if (reqId != null) {
+        sendPort.send({#type: #reply, #id: reqId, #error: _encodeData(err)});
+      } else if (msgPort != null) {
+        msgPort.send({#error: _encodeData(err)});
+      }
     }
   }
 
@@ -447,12 +587,23 @@ void _runJsIsolate(Map spawnMessage) async {
     // worker's Dart event loop is free (e.g. while an evaluate awaits a
     // Promise), without queueing behind long-running async evaluations.
     if (type == #memory) {
+      final reqId = msg[#id];
       final SendPort? msgPort = msg[#port];
-      if (msgPort != null) {
+      if (reqId != null || msgPort != null) {
         try {
-          msgPort.send(closed ? null : qjs.getMemoryUsage()?.toMap());
+          final snap = closed ? null : qjs.getMemoryUsage()?.toMap();
+          if (reqId != null) {
+            sendPort.send({#type: #reply, #id: reqId, #value: snap});
+          } else {
+            msgPort!.send(snap);
+          }
         } catch (e) {
-          msgPort.send({#error: _encodeData(_normalizeIsolateError(e))});
+          final encodedErr = _encodeData(_normalizeIsolateError(e));
+          if (reqId != null) {
+            sendPort.send({#type: #reply, #id: reqId, #error: encodedErr});
+          } else {
+            msgPort!.send({#error: encodedErr});
+          }
         }
       }
       return;
@@ -498,7 +649,8 @@ class JsIsolateRuntime {
   Completer<void>? _exitCompleter;
   JsInterruptHandle? _interruptHandle;
   _IsolateHostSession _hostSession = _IsolateHostSession();
-  final Map<ReceivePort, Completer<dynamic>> _pendingRequests = {};
+  final Map<int, Completer<dynamic>> _pendingRequests = {};
+  int _nextRequestId = 1;
   Future<void>? _closeFuture;
   Future<void>? _terminatedFuture;
   Timer? _wallTimer;
@@ -733,7 +885,9 @@ class JsIsolateRuntime {
     if (completer != null && !completer.isCompleted) {
       completer.completeError(error);
     }
-    for (final req in List<Completer<dynamic>>.from(_pendingRequests.values)) {
+    final snapshot = List<Completer<dynamic>>.of(_pendingRequests.values);
+    _pendingRequests.clear();
+    for (final req in snapshot) {
       if (!req.isCompleted) {
         req.completeError(error);
       }
@@ -762,24 +916,16 @@ class JsIsolateRuntime {
     return error;
   }
 
-  Future<dynamic> _sendRequest(SendPort sendPort, Map msg) async {
-    final receivePort = ReceivePort();
+  Future<dynamic> _sendRequest(SendPort sendPort, Map<dynamic, dynamic> msg) async {
+    final id = _nextRequestId++;
     final completer = Completer<dynamic>();
-    _pendingRequests[receivePort] = completer;
-    receivePort.listen((result) {
-      if (completer.isCompleted) return;
-      if (result is Map && result.containsKey(#error)) {
-        completer.completeError(_decorateError(_decodeData(result[#error])));
-      } else {
-        completer.complete(_decodeData(result));
-      }
-    });
-    sendPort.send({...msg, #port: receivePort.sendPort});
+    _pendingRequests[id] = completer;
+    msg[#id] = id;
+    sendPort.send(msg);
     try {
       return await completer.future;
     } finally {
-      _pendingRequests.remove(receivePort);
-      receivePort.close();
+      _pendingRequests.remove(id);
     }
   }
 
@@ -1013,6 +1159,17 @@ class JsIsolateRuntime {
       }
       if (msg is! Map) return;
       switch (msg[#type]) {
+        case #reply:
+          if (generation != _engineGeneration) return;
+          final reqId = msg[#id] as int?;
+          final req = reqId == null ? null : _pendingRequests.remove(reqId);
+          if (req == null || req.isCompleted) return;
+          if (msg.containsKey(#error)) {
+            req.completeError(_decorateError(_decodeData(msg[#error])));
+          } else {
+            req.complete(_decodeData(msg[#value]));
+          }
+          break;
         case #initError:
           if (generation != _engineGeneration) return;
           final rawErr = _decodeData(msg[#error]);

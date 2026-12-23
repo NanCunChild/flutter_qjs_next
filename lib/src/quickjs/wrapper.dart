@@ -1420,17 +1420,29 @@ dynamic _unpackFastResult(
         final byteLen = hdr[2];
         final dataPtr = Pointer<Uint8>.fromAddress(hdr[3]);
         final tokenPtr = Pointer<Void>.fromAddress(hdr[4]);
+        final finalizerKind = hdr[5];
         releaseOnce();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+        final Pointer<NativeFinalizerFunction> finalizer = switch (finalizerKind) {
+          1 => jsFreeBufferFinalizer,
+          2 => jsReleaseExternalBufferFinalizer,
+          _ => malloc.nativeFree,
+        };
         final Uint8List bytes;
         try {
           bytes = dataPtr.asTypedList(
             byteLen,
-            finalizer: malloc.nativeFree,
+            finalizer: finalizer,
             token: tokenPtr,
           );
         } catch (_) {
-          malloc.free(tokenPtr);
+          if (finalizerKind == 1) {
+            jsFreeBuffer(tokenPtr.cast<Uint8>());
+          } else if (finalizerKind == 2) {
+            jsReleaseExternalBuffer(tokenPtr);
+          } else {
+            malloc.free(tokenPtr);
+          }
           rethrow;
         }
         return kind == FastResKind.typedArrayExternal
