@@ -1052,6 +1052,20 @@ int qjs_inspect_object(JSContext *ctx, JSValueConst obj,
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((visibility("hidden")))
 #endif
+int qjs_string_get_raw(JSContext *ctx, JSValueConst val,
+                       const void **out_ptr, uint32_t *out_len,
+                       uint8_t *out_is_wide, JSValue *out_owned_val);
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
+JSValue qjs_new_string_latin1(JSContext *ctx, const uint8_t *buf, uint32_t len);
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
+JSValue qjs_new_string_utf16(JSContext *ctx, const uint16_t *buf, uint32_t len);
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
 void qjs_force_interrupt_poll_rt(JSRuntime *rt);
 
 #ifdef QJS_CUSTOM_CODEC_HEADER

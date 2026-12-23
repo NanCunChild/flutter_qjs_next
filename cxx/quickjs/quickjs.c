@@ -57748,6 +57748,47 @@ int qjs_inspect_object(JSContext *ctx, JSValueConst obj,
     return 0;
 }
 
+int qjs_string_get_raw(JSContext *ctx, JSValueConst val,
+                       const void **out_ptr, uint32_t *out_len,
+                       uint8_t *out_is_wide, JSValue *out_owned_val)
+{
+    JSString *str;
+    int tag = JS_VALUE_GET_TAG(val);
+    *out_owned_val = JS_UNDEFINED;
+    if (tag == JS_TAG_STRING) {
+        str = JS_VALUE_GET_STRING(val);
+    } else if (tag == JS_TAG_STRING_ROPE) {
+        JSValue flat = JS_ToString(ctx, val);
+        if (JS_IsException(flat))
+            return -1;
+        *out_owned_val = flat;
+        str = JS_VALUE_GET_STRING(flat);
+    } else {
+        return -1;
+    }
+    *out_len = str->len;
+    *out_is_wide = str->is_wide_char;
+    *out_ptr = str->is_wide_char ? (const void *)str->u.str16
+                                 : (const void *)str->u.str8;
+    return 0;
+}
+
+JSValue qjs_new_string_latin1(JSContext *ctx, const uint8_t *buf, uint32_t len)
+{
+    if (len > JS_STRING_LEN_MAX)
+        return JS_ThrowInternalError(ctx, "string too long");
+    return js_new_string8_len(ctx, (const char *)buf, (int)len);
+}
+
+JSValue qjs_new_string_utf16(JSContext *ctx, const uint16_t *buf, uint32_t len)
+{
+    if (len == 0)
+        return JS_AtomToString(ctx, JS_ATOM_empty_string);
+    if (len > JS_STRING_LEN_MAX)
+        return JS_ThrowInternalError(ctx, "string too long");
+    return js_new_string16_len(ctx, buf, (int)len);
+}
+
 static JSValue js_typed_array_get_toStringTag(JSContext *ctx,
                                               JSValueConst this_val)
 {

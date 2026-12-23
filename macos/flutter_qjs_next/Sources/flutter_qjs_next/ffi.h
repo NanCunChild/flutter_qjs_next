@@ -155,6 +155,30 @@ extern "C" {
   DLLEXPORT int32_t jsInspectObject(JSContext *ctx, JSValueConst *val,
                                     uint32_t dart_class_id, int64_t *out_info);
 
+  /* Deferred DartObject destructor queue: returns a pointer to the runtime's
+     pending-free counter so Dart can check in O(1) without an FFI call. */
+  DLLEXPORT int32_t *jsRuntimeFreedCountPtr(JSRuntime *rt);
+  DLLEXPORT size_t jsDrainFreedDartObjects(JSRuntime *rt, uintptr_t *out, size_t cap);
+
+  /* Direct Latin-1 / UTF-16 string bridge without UTF-8 transcoding. */
+  DLLEXPORT JSValue *jsNewStringLatin1(JSContext *ctx, const uint8_t *buf, uint32_t len);
+  DLLEXPORT JSValue *jsNewStringUtf16(JSContext *ctx, const uint16_t *buf, uint32_t len);
+  DLLEXPORT const void *jsGetStringRaw(JSContext *ctx, JSValueConst *val,
+                                       uint32_t *out_len, int32_t *out_is_wide,
+                                       JSValue **out_owned_val);
+
+  /* Fused single-FFI eval and call entry points using caller-owned binary
+     arg/result scratch buffers (avoids per-value heap JSValue allocations). */
+  DLLEXPORT void jsEvalFast(JSContext *ctx, const char *input, size_t input_len,
+                            const char *filename, int32_t eval_flags,
+                            uint32_t dart_class_id, uint8_t *res_buf,
+                            size_t res_cap);
+  DLLEXPORT void jsCallFast(JSContext *ctx, JSValueConst *func_obj,
+                            JSValueConst *this_obj, const uint8_t *arg_buf,
+                            size_t arg_bytes, int32_t argc,
+                            uint32_t dart_class_id, uint8_t *res_buf,
+                            size_t res_cap);
+
   DLLEXPORT int32_t jsValueGetTag(JSValue *val);
 
   DLLEXPORT void *jsValueGetPtr(JSValue *val);

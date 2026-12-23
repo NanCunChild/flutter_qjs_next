@@ -42,7 +42,7 @@ String? _readOptionalStringProperty(
     final tag = jsValueGetTag(prop);
     if (tag == JSTag.UNDEFINED || tag == JSTag.NULL) return null;
     if (tag != JSTag.STRING && tag != JSTag.STRING_ROPE) return null;
-    return jsToCString(ctx, prop);
+    return jsReadRawString(ctx, prop);
   } finally {
     jsFreeValue(ctx, prop);
   }
@@ -81,36 +81,27 @@ Pointer<JSValue> _jsGetPropertyValue(
   return jsProp;
 }
 
+JsTypedArrayKind? _typedDataKind(TypedData val) {
+  if (val is Uint8List) return JsTypedArrayKind.uint8;
+  if (val is Int8List) return JsTypedArrayKind.int8;
+  if (val is Uint8ClampedList) return JsTypedArrayKind.uint8Clamped;
+  if (val is Int16List) return JsTypedArrayKind.int16;
+  if (val is Uint16List) return JsTypedArrayKind.uint16;
+  if (val is Int32List) return JsTypedArrayKind.int32;
+  if (val is Uint32List) return JsTypedArrayKind.uint32;
+  if (val is Int64List) return JsTypedArrayKind.bigInt64;
+  if (val is Uint64List) return JsTypedArrayKind.bigUint64;
+  if (val is Float32List) return JsTypedArrayKind.float32;
+  if (val is Float64List) return JsTypedArrayKind.float64;
+  return null;
+}
+
 /// Fast path: copy a Dart [TypedData] view directly into a JS TypedArray via a
 /// single memcpy, bypassing per-element marshaling. Returns null for typed data
 /// kinds without a matching JS TypedArray (falls back to the generic path).
 Pointer<JSValue>? _typedDataToJs(Pointer<JSContext> ctx, TypedData val) {
-  final JsTypedArrayKind kind;
-  if (val is Int8List) {
-    kind = JsTypedArrayKind.int8;
-  } else if (val is Uint8ClampedList) {
-    kind = JsTypedArrayKind.uint8Clamped;
-  } else if (val is Uint8List) {
-    kind = JsTypedArrayKind.uint8;
-  } else if (val is Int16List) {
-    kind = JsTypedArrayKind.int16;
-  } else if (val is Uint16List) {
-    kind = JsTypedArrayKind.uint16;
-  } else if (val is Int32List) {
-    kind = JsTypedArrayKind.int32;
-  } else if (val is Uint32List) {
-    kind = JsTypedArrayKind.uint32;
-  } else if (val is Int64List) {
-    kind = JsTypedArrayKind.bigInt64;
-  } else if (val is Uint64List) {
-    kind = JsTypedArrayKind.bigUint64;
-  } else if (val is Float32List) {
-    kind = JsTypedArrayKind.float32;
-  } else if (val is Float64List) {
-    kind = JsTypedArrayKind.float64;
-  } else {
-    return null;
-  }
+  final kind = _typedDataKind(val);
+  if (kind == null) return null;
   final byteLength = val.lengthInBytes;
   _checkBridgeBufferLimit(ctx, byteLength);
   final ptr = jsAllocBuffer(byteLength);
@@ -369,11 +360,21 @@ Pointer<JSValue> _dartToJs(
   return dartObject;
 }
 
+/// Maximum recursion depth for fallback Dart-side [_jsToDart] traversal so
+/// deeply nested exotic objects/Proxies fail cleanly with [JsError] well before
+/// Dart's native call stack overflows inside a `finally { jsFreeValue(...); }`
+/// cleanup block.
+const int _kMaxJsToDartDepth = 512;
+
 dynamic _jsToDart(
   Pointer<JSContext> ctx,
   Pointer<JSValue> val, {
   Map<int, dynamic>? cache,
+  int depth = 0,
 }) {
+  if (depth > _kMaxJsToDartDepth) {
+    throw JsError('RangeError: Maximum object conversion depth exceeded');
+  }
   final tag = jsValueGetTag(val);
   if (jsTagIsFloat64(tag)) {
     return jsToFloat64(ctx, val);
@@ -389,9 +390,9 @@ dynamic _jsToDart(
       return BigInt.parse(bigIntStr);
     case JSTag.STRING:
     // Concatenation with a right operand over 512 chars yields a rope;
-    // JS_ToCString flattens it.
+    // jsReadRawString flattens it without UTF-8 transcoding.
     case JSTag.STRING_ROPE:
-      return jsToCString(ctx, val);
+      return jsReadRawString(ctx, val);
     case JSTag.EXCEPTION:
       throw _parseJSException(ctx);
     case JSTag.OBJECT:
@@ -400,7 +401,7 @@ dynamic _jsToDart(
         // top-level conversion inside one timeout window.
         jsBeginCall(ctx);
         try {
-          return _jsToDart(ctx, val, cache: {});
+          return _jsToDart(ctx, val, cache: {}, depth: depth);
         } finally {
           jsEndCall(ctx);
         }
@@ -532,7 +533,7 @@ dynamic _jsToDart(
         for (var i = 0; i < length; ++i) {
           final jsProp = jsGetPropertyUint32(ctx, val, i);
           try {
-            ret[i] = _jsToDart(ctx, jsProp, cache: cache);
+            ret[i] = _jsToDart(ctx, jsProp, cache: cache, depth: depth + 1);
           } finally {
             jsFreeValue(ctx, jsProp);
           }
@@ -557,17 +558,16 @@ dynamic _jsToDart(
         try {
           for (; i < len; ++i) {
             final jsAtom = jsPropertyEnumGetAtom(ptab.value, i);
-            final jsAtomValue = jsAtomToValue(ctx, jsAtom);
-            final jsProp = jsGetProperty(ctx, val, jsAtom);
+            Pointer<JSValue>? jsAtomValue;
+            Pointer<JSValue>? jsProp;
             try {
-              ret[_jsToDart(ctx, jsAtomValue, cache: cache)] = _jsToDart(
-                ctx,
-                jsProp,
-                cache: cache,
-              );
+              jsAtomValue = jsAtomToValue(ctx, jsAtom);
+              jsProp = jsGetProperty(ctx, val, jsAtom);
+              final key = jsReadRawString(ctx, jsAtomValue);
+              ret[key] = _jsToDart(ctx, jsProp, cache: cache, depth: depth + 1);
             } finally {
-              jsFreeValue(ctx, jsAtomValue);
-              jsFreeValue(ctx, jsProp);
+              if (jsAtomValue != null) jsFreeValue(ctx, jsAtomValue);
+              if (jsProp != null) jsFreeValue(ctx, jsProp);
               jsFreeAtom(ctx, jsAtom);
             }
           }
@@ -584,4 +584,294 @@ dynamic _jsToDart(
     default:
   }
   return null;
+}
+
+/// Encodes one Dart argument into [frame]'s native argument buffer for
+/// [jsCallFast]. Complex values fall back to [_dartToJs] and record their
+/// temporary native handle in [addTempHandle]. Owned byte buffers allocated
+/// before [jsCallFast] are recorded via [addOwnedBuffer] so pre-call errors
+/// never leak native memory.
+int _encodeFastArg(
+  Pointer<JSContext> ctx,
+  FastBridgeFrame frame,
+  int offset,
+  dynamic val,
+  void Function(Pointer<JSValue>) addTempHandle,
+  void Function(Pointer<Uint8>) addOwnedBuffer,
+) {
+  if (val == null) {
+    frame.ensureArgCapacity(offset + 1, offset);
+    frame.argBytes[offset] = FastArgTag.undefined;
+    return offset + 1;
+  }
+  if (val is int) {
+    frame.ensureArgCapacity(offset + 9, offset);
+    frame.argBytes[offset] = FastArgTag.int64;
+    frame.argData.setInt64(offset + 1, val, Endian.host);
+    return offset + 9;
+  }
+  if (val is String) {
+    final len = val.length;
+    frame.ensureArgCapacity(offset + 5 + len, offset);
+    final bytes = frame.argBytes;
+    var wide = false;
+    final payloadStart = offset + 5;
+    for (var i = 0; i < len; i++) {
+      final c = val.codeUnitAt(i);
+      if (c > 0xFF) {
+        wide = true;
+        break;
+      }
+      bytes[payloadStart + i] = c;
+    }
+    if (!wide) {
+      bytes[offset] = FastArgTag.str8;
+      frame.argData.setUint32(offset + 1, len, Endian.host);
+      return payloadStart + len;
+    }
+    final byteLen = len * 2;
+    frame.ensureArgCapacity(payloadStart + byteLen, offset);
+    frame.argBytes[offset] = FastArgTag.str16;
+    final data = frame.argData;
+    data.setUint32(offset + 1, len, Endian.host);
+    for (var i = 0; i < len; i++) {
+      data.setUint16(payloadStart + i * 2, val.codeUnitAt(i), Endian.host);
+    }
+    return payloadStart + byteLen;
+  }
+  if (val is double) {
+    frame.ensureArgCapacity(offset + 9, offset);
+    frame.argBytes[offset] = FastArgTag.float64;
+    frame.argData.setFloat64(offset + 1, val, Endian.host);
+    return offset + 9;
+  }
+  if (val is bool) {
+    frame.ensureArgCapacity(offset + 1, offset);
+    frame.argBytes[offset] = val ? FastArgTag.boolTrue : FastArgTag.boolFalse;
+    return offset + 1;
+  }
+  if (val is _JSObject) {
+    final handle = val._val;
+    if (handle == null) throw JsError('InternalError: JSValue released');
+    frame.ensureArgCapacity(offset + 9, offset);
+    frame.argBytes[offset] = FastArgTag.jsValueHandle;
+    frame.argData.setUint64(offset + 1, handle.address, Endian.host);
+    return offset + 9;
+  }
+  if (val is TypedData) {
+    final kind = _typedDataKind(val);
+    if (kind != null) {
+      final byteLength = val.lengthInBytes;
+      _checkBridgeBufferLimit(ctx, byteLength);
+      final ptr = jsAllocBuffer(byteLength);
+      if (ptr.address == 0) throw JsError('Out of memory');
+      addOwnedBuffer(ptr);
+      if (byteLength > 0) {
+        final Uint8List bytes = val is Uint8List
+            ? val
+            : val.buffer.asUint8List(val.offsetInBytes, byteLength);
+        ptr.asTypedList(byteLength).setAll(0, bytes);
+      }
+      frame.ensureArgCapacity(offset + 21, offset);
+      frame.argBytes[offset] = FastArgTag.typedArrayOwned;
+      final data = frame.argData;
+      data.setInt32(offset + 1, jsTypedArrayKindNativeValue(kind), Endian.host);
+      data.setUint64(offset + 5, byteLength, Endian.host);
+      data.setUint64(offset + 13, ptr.address, Endian.host);
+      return offset + 21;
+    }
+  }
+  if (val is JsTypedArrayTransfer) {
+    _checkBridgeBufferLimit(ctx, val.byteLength);
+    final ptr = val.takeOwnership();
+    addOwnedBuffer(ptr);
+    frame.ensureArgCapacity(offset + 21, offset);
+    frame.argBytes[offset] = FastArgTag.typedArrayTransfer;
+    final data = frame.argData;
+    data.setInt32(
+      offset + 1,
+      jsTypedArrayTransferNativeType(val),
+      Endian.host,
+    );
+    data.setUint64(offset + 5, val.byteLength, Endian.host);
+    data.setUint64(offset + 13, ptr.address, Endian.host);
+    return offset + 21;
+  }
+  if (val is ByteBuffer) {
+    final bytes = val.asUint8List();
+    _checkBridgeBufferLimit(ctx, bytes.length);
+    final ptr = jsAllocBuffer(bytes.length);
+    if (ptr.address == 0) throw JsError('Out of memory');
+    addOwnedBuffer(ptr);
+    if (bytes.isNotEmpty) {
+      ptr.asTypedList(bytes.length).setAll(0, bytes);
+    }
+    frame.ensureArgCapacity(offset + 17, offset);
+    frame.argBytes[offset] = FastArgTag.arrayBufferOwned;
+    final data = frame.argData;
+    data.setUint64(offset + 1, bytes.length, Endian.host);
+    data.setUint64(offset + 9, ptr.address, Endian.host);
+    return offset + 17;
+  }
+  if (val is BigInt && val.bitLength <= 63) {
+    frame.ensureArgCapacity(offset + 9, offset);
+    frame.argBytes[offset] = FastArgTag.bigInt64;
+    frame.argData.setInt64(offset + 1, val.toInt(), Endian.host);
+    return offset + 9;
+  }
+  final jsVal = _dartToJs(ctx, val);
+  addTempHandle(jsVal);
+  frame.ensureArgCapacity(offset + 9, offset);
+  frame.argBytes[offset] = FastArgTag.jsValueHandle;
+  frame.argData.setUint64(offset + 1, jsVal.address, Endian.host);
+  return offset + 9;
+}
+
+/// Unpacks the packed result from [frame] produced by [jsEvalFast] or
+/// [jsCallFast] and ALWAYS releases [frame] before returning or throwing.
+dynamic _unpackFastResult(
+  Pointer<JSContext> ctx,
+  Pointer<JSRuntime> rt,
+  RuntimeOpaque? opaque,
+  FastBridgeFrame frame,
+  int flags,
+) {
+  final hdr = frame.resHeader;
+  final kind = hdr[0];
+  var frameReleased = false;
+  void releaseOnce() {
+    if (!frameReleased) {
+      frameReleased = true;
+      releaseFastBridgeFrame();
+    }
+  }
+
+  try {
+    switch (kind) {
+      case FastResKind.nullOrUndef:
+        releaseOnce();
+        if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+        return null;
+      case FastResKind.boolean:
+        final b = hdr[1] != 0;
+        releaseOnce();
+        if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+        return b;
+      case FastResKind.int64:
+        final i = hdr[1];
+        releaseOnce();
+        if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+        return i;
+      case FastResKind.float64:
+        final d = frame.resFloat64[1];
+        releaseOnce();
+        if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+        return d;
+      case FastResKind.bigInt64:
+        final b = BigInt.from(hdr[1]);
+        releaseOnce();
+        if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+        return b;
+      case FastResKind.str8Inline:
+        final len = hdr[1];
+        final s = len == 0
+            ? ''
+            : String.fromCharCodes(frame.resPayloadBytes, 0, len);
+        releaseOnce();
+        if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+        return s;
+      case FastResKind.str16Inline:
+        final len = hdr[1];
+        final s = len == 0
+            ? ''
+            : String.fromCharCodes(frame.resPayloadU16, 0, len);
+        releaseOnce();
+        if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+        return s;
+      case FastResKind.strLong:
+        final len = hdr[1];
+        final isWide = hdr[2] != 0;
+        final sptrAddr = hdr[3];
+        final ownedPtr = Pointer<JSValue>.fromAddress(hdr[4]);
+        releaseOnce();
+        try {
+          if (len == 0) return '';
+          return isWide
+              ? String.fromCharCodes(
+                  Pointer<Uint16>.fromAddress(sptrAddr).asTypedList(len),
+                )
+              : String.fromCharCodes(
+                  Pointer<Uint8>.fromAddress(sptrAddr).asTypedList(len),
+                );
+        } finally {
+          jsFreeValue(ctx, ownedPtr);
+          if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+        }
+      case FastResKind.typedArrayInline:
+      case FastResKind.arrayBufferInline:
+        final taType = hdr[1];
+        final byteLen = hdr[2];
+        final copy = Uint8List(byteLen);
+        if (byteLen > 0) {
+          copy.setRange(0, byteLen, frame.resPayloadBytes);
+        }
+        releaseOnce();
+        if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+        return kind == FastResKind.typedArrayInline
+            ? _wrapCopiedBytesAsTypedData(copy, taType)
+            : copy;
+      case FastResKind.typedArrayExternal:
+      case FastResKind.arrayBufferExternal:
+        final taType = hdr[1];
+        final byteLen = hdr[2];
+        final dataPtr = Pointer<Uint8>.fromAddress(hdr[3]);
+        final tokenPtr = Pointer<Void>.fromAddress(hdr[4]);
+        releaseOnce();
+        if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+        final Uint8List bytes;
+        try {
+          bytes = dataPtr.asTypedList(
+            byteLen,
+            finalizer: malloc.nativeFree,
+            token: tokenPtr,
+          );
+        } catch (_) {
+          malloc.free(tokenPtr);
+          rethrow;
+        }
+        return kind == FastResKind.typedArrayExternal
+            ? _wrapCopiedBytesAsTypedData(bytes, taType)
+            : bytes;
+      case FastResKind.dartObject:
+        final opaqueId = hdr[1];
+        // Read before draining deferred destructors in case JS just released
+        // the wrapper's last reference.
+        final ref = opaque?.refById(opaqueId);
+        final obj = ref is _DartObject ? ref._obj : null;
+        releaseOnce();
+        if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+        return obj;
+      case FastResKind.exception:
+        releaseOnce();
+        if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+        throw _parseJSException(ctx);
+      case FastResKind.handle:
+        final handlePtr = Pointer<JSValue>.fromAddress(hdr[1]);
+        releaseOnce();
+        try {
+          return _jsToDart(ctx, handlePtr);
+        } catch (e) {
+          throw e is JsError ? e : JsError(e);
+        } finally {
+          jsFreeValue(ctx, handlePtr);
+          drainFreedDartObjects(rt, opaque);
+        }
+      default:
+        releaseOnce();
+        if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+        return null;
+    }
+  } finally {
+    releaseOnce();
+  }
 }

@@ -231,24 +231,31 @@ final class JsError extends _IsolateEncodable implements Exception {
 class _JSObject extends JsRef implements JSRefLeakable {
   Pointer<JSValue>? _val;
   Pointer<JSContext>? _ctx;
+  Pointer<JSRuntime>? _rt;
+  RuntimeOpaque? _opaque;
 
   /// Create
   _JSObject(Pointer<JSContext> ctx, Pointer<JSValue> val) {
     this._ctx = ctx;
     final rt = jsGetRuntime(ctx);
+    this._rt = rt;
+    final opaque = runtimeOpaques[rt];
+    this._opaque = opaque;
     this._val = jsDupValue(ctx, val);
-    runtimeOpaques[rt]?.addRef(this);
+    opaque?.addRef(this);
   }
 
   @override
   void destroy() {
     final ctx = _ctx;
     final val = _val;
+    final opaque = _opaque;
     _val = null;
     _ctx = null;
+    _rt = null;
+    _opaque = null;
     if (ctx == null || val == null) return;
-    final rt = jsGetRuntime(ctx);
-    runtimeOpaques[rt]?.removeRef(this);
+    opaque?.removeRef(this);
     jsFreeValue(ctx, val);
   }
 
@@ -269,22 +276,74 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
   @override
   dynamic invoke(List<dynamic> args, [dynamic thisVal]) {
     final ctx = _ctx;
-    if (ctx == null || _val == null) {
+    final val = _val;
+    final rt = _rt;
+    if (ctx == null || val == null || rt == null) {
       throw JsError("InternalError: JSValue released");
     }
-    final jsRet = _invoke(args, thisVal);
-    final isException = jsIsException(jsRet) != 0;
-    if (isException) {
-      jsFreeValue(ctx, jsRet);
-      throw _parseJSException(ctx);
-    }
+    final opaque = _opaque;
+    final frame = acquireFastBridgeFrame();
+    List<Pointer<JSValue>>? tempHandles;
+    List<Pointer<Uint8>>? ownedBuffers;
+    Pointer<JSValue>? tempThis;
+    var calledNative = false;
     try {
-      return _jsToDart(ctx, jsRet);
-    } catch (e) {
-      throw e is JsError ? e : JsError(e);
+      var offset = 0;
+      final argc = args.length;
+      for (var i = 0; i < argc; i++) {
+        offset = _encodeFastArg(
+          ctx,
+          frame,
+          offset,
+          args[i],
+          (h) => (tempHandles ??= <Pointer<JSValue>>[]).add(h),
+          (b) => (ownedBuffers ??= <Pointer<Uint8>>[]).add(b),
+        );
+      }
+      final Pointer<JSValue> thisPtr;
+      if (thisVal == null) {
+        thisPtr = nullptr;
+      } else if (thisVal is _JSObject) {
+        final h = thisVal._val;
+        if (h == null) throw JsError("InternalError: JSValue released");
+        thisPtr = h;
+      } else {
+        tempThis = _dartToJs(ctx, thisVal);
+        thisPtr = tempThis;
+      }
+      calledNative = true;
+      jsCallFast(
+        ctx,
+        val,
+        thisPtr,
+        frame.argPtr,
+        offset,
+        argc,
+        opaque?.dartObjectClassId ?? 0,
+        frame.resPtr,
+        kFastResBufBytes,
+      );
+    } catch (_) {
+      if (!calledNative && ownedBuffers != null) {
+        for (final buf in ownedBuffers!) {
+          jsFreeBuffer(buf);
+        }
+      }
+      releaseFastBridgeFrame();
+      rethrow;
     } finally {
-      jsFreeValue(ctx, jsRet);
+      if (tempThis != null) jsFreeValue(ctx, tempThis);
+      if (tempHandles != null) {
+        for (final h in tempHandles!) {
+          jsFreeValue(ctx, h);
+        }
+      }
     }
+    if (opaque != null && opaque.eventLoopActive) {
+      opaque.port?.sendPort.send(#call);
+    }
+    final flags = frame.resHeader[7];
+    return _unpackFastResult(ctx, rt, opaque, frame, flags);
   }
 
   Pointer<JSValue> _invoke(List<dynamic> args, [dynamic thisVal]) {

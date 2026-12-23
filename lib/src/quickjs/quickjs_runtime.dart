@@ -57,6 +57,7 @@ String _newEngineInstanceId() =>
 class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   Pointer<JSRuntime>? _rt;
   Pointer<JSContext>? _ctx;
+  RuntimeOpaque? _opaque;
   WebApiHost? _webApiHost;
 
   /// Stable unique id for channel maps (not [identityHashCode]).
@@ -253,15 +254,18 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     if (resolvedMemoryLimit > 0) {
       jsSetMemoryLimit(rt, resolvedMemoryLimit);
     }
+    final opaque = runtimeOpaques[rt];
     if (_dispatching) {
-      runtimeOpaques[rt]?.eventLoopActive = true;
+      opaque?.eventLoopActive = true;
     }
     _rt = rt;
+    _opaque = opaque;
     final Pointer<JSContext> ctx;
     try {
       ctx = jsNewContext(rt);
     } catch (e) {
       _rt = null;
+      _opaque = null;
       try {
         jsFreeRuntime(rt);
       } catch (_) {}
@@ -292,6 +296,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     } catch (_) {}
     final referenceLeak = _freeContext(rt);
     _rt = null;
+    _opaque = null;
     _needsInitialization = true;
     try {
       jsFreeRuntime(rt);
@@ -397,6 +402,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
         break;
       }
     }
+    drainFreedDartObjects(rt, _opaque);
   }
 
   /// Stops an active [dispatch] event loop cleanly without disposing the
@@ -470,6 +476,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     final rt = _rt;
     if (rt == null || _disposed) return;
     jsRunGC(rt);
+    drainFreedDartObjects(rt, _opaque);
   }
 
   @override
@@ -508,6 +515,8 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
       throw e is JsError ? e : JsError(e);
     } finally {
       jsFreeValue(ctx, jsval);
+      final rt = _rt;
+      if (rt != null) drainFreedDartObjects(rt, _opaque);
     }
     _maybeDrainJobs();
     return result;
@@ -520,12 +529,81 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   }) {
     _ensureEngine();
     final ctx = _ctx!;
-    final jsval = jsEval(ctx, code, sourceUrl, rawEvalFlags);
-    if (jsIsException(jsval) != 0) {
-      jsFreeValue(ctx, jsval);
-      throw _parseJSException(ctx);
+    final rt = _rt!;
+    final opaque = _opaque;
+    final frame = acquireFastBridgeFrame();
+    try {
+      final hasCustomUrl = sourceUrl != null && sourceUrl != '<eval>';
+      final codeLen = code.length;
+      var inputLen = codeLen;
+      var asciiOk = !hasCustomUrl && codeLen < frame.argCap;
+      if (asciiOk) {
+        final bytes = frame.argBytes;
+        for (var i = 0; i < codeLen; i++) {
+          final c = code.codeUnitAt(i);
+          if (c >= 0x80) {
+            asciiOk = false;
+            break;
+          }
+          bytes[i] = c;
+        }
+        if (asciiOk) {
+          bytes[codeLen] = 0;
+        }
+      }
+      Pointer<Utf8> filenamePtr = nullptr;
+      if (!asciiOk) {
+        final codeBytes = utf8.encode(code);
+        inputLen = codeBytes.length;
+        if (hasCustomUrl) {
+          final urlBytes = utf8.encode(sourceUrl);
+          final total = inputLen + 1 + urlBytes.length + 1;
+          frame.ensureArgCapacity(total, 0);
+          final bytes = frame.argBytes;
+          if (inputLen > 0) bytes.setRange(0, inputLen, codeBytes);
+          bytes[inputLen] = 0;
+          final urlOff = inputLen + 1;
+          if (urlBytes.isNotEmpty) {
+            bytes.setRange(urlOff, urlOff + urlBytes.length, urlBytes);
+          }
+          bytes[urlOff + urlBytes.length] = 0;
+          filenamePtr = (frame.argPtr + urlOff).cast<Utf8>();
+        } else {
+          frame.ensureArgCapacity(inputLen + 1, 0);
+          final bytes = frame.argBytes;
+          if (inputLen > 0) bytes.setRange(0, inputLen, codeBytes);
+          bytes[inputLen] = 0;
+        }
+      }
+      jsEvalFast(
+        ctx,
+        frame.argPtr.cast<Utf8>(),
+        inputLen,
+        filenamePtr,
+        rawEvalFlags,
+        opaque?.dartObjectClassId ?? 0,
+        frame.resPtr,
+        kFastResBufBytes,
+      );
+    } catch (_) {
+      releaseFastBridgeFrame();
+      rethrow;
     }
-    return _unwrapEvalValue(ctx, jsval);
+    final kind = frame.resHeader[0];
+    final flags = frame.resHeader[7];
+    if (opaque != null && opaque.eventLoopActive) {
+      opaque.port?.sendPort.send(#eval);
+    }
+    final result = _unpackFastResult(ctx, rt, opaque, frame, flags);
+    if (autoExecutePendingJobs && !_disposed) {
+      if ((flags & 1) != 0 ||
+          (kind == FastResKind.handle && jsIsJobPending(rt) != 0)) {
+        try {
+          executePendingJobs();
+        } catch (_) {}
+      }
+    }
+    return result;
   }
 
   /// Evaluates [code] and returns the converted Dart value directly.
@@ -557,7 +635,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
       if (jsonTag != JSTag.STRING && jsonTag != JSTag.STRING_ROPE) {
         jsonStr = null;
       } else {
-        jsonStr = jsToCString(ctx, jsonVal);
+        jsonStr = jsReadRawString(ctx, jsonVal);
       }
     } catch (e) {
       if (e is JsError) rethrow;
@@ -574,6 +652,8 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
       throw JsError(e);
     } finally {
       jsFreeValue(ctx, jsonVal);
+      final rt = _rt;
+      if (rt != null) drainFreedDartObjects(rt, _opaque);
     }
     _maybeDrainJobs();
     return jsonStr;
@@ -720,6 +800,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     if (err < 0 && _ctx != null) {
       JsLogger.error('Pending JavaScript job failed', _parseJSException(_ctx!));
     }
+    drainFreedDartObjects(rt, _opaque);
     return err;
   }
 
