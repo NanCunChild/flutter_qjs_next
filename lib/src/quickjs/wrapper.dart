@@ -586,18 +586,48 @@ dynamic _jsToDart(
   return null;
 }
 
+final Map<Object, int> _reusableArgContainerIds = Map<Object, int>.identity();
+bool _reusableArgContainerIdsInUse = false;
+
+int _encodeFastStringPayload(FastBridgeFrame frame, int offset, String val) {
+  final len = val.length;
+  frame.ensureArgCapacity(offset + 5 + len, offset);
+  final bytes = frame.argBytes;
+  var wide = false;
+  final payloadStart = offset + 5;
+  for (var i = 0; i < len; i++) {
+    final c = val.codeUnitAt(i);
+    if (c > 0xFF) {
+      wide = true;
+      break;
+    }
+    bytes[payloadStart + i] = c;
+  }
+  if (!wide) {
+    bytes[offset] = FastArgTag.str8;
+    frame.argData.setUint32(offset + 1, len, Endian.host);
+    return payloadStart + len;
+  }
+  final byteLen = len * 2;
+  frame.ensureArgCapacity(payloadStart + byteLen, offset);
+  frame.argBytes[offset] = FastArgTag.str16;
+  final data = frame.argData;
+  data.setUint32(offset + 1, len, Endian.host);
+  for (var i = 0; i < len; i++) {
+    data.setUint16(payloadStart + i * 2, val.codeUnitAt(i), Endian.host);
+  }
+  return payloadStart + byteLen;
+}
+
 /// Encodes one Dart argument into [frame]'s native argument buffer for
-/// [jsCallFast]. Complex values fall back to [_dartToJs] and record their
-/// temporary native handle in [addTempHandle]. Owned byte buffers allocated
-/// before [jsCallFast] are recorded via [addOwnedBuffer] so pre-call errors
-/// never leak native memory.
+/// [jsCallFast]. Lists and Maps are encoded directly as binary wire graphs
+/// (supporting shared & cyclic references); other complex values fall back to
+/// [_dartToJs].
 int _encodeFastArg(
   Pointer<JSContext> ctx,
   FastBridgeFrame frame,
   int offset,
   dynamic val,
-  void Function(Pointer<JSValue>) addTempHandle,
-  void Function(Pointer<Uint8>) addOwnedBuffer,
 ) {
   if (val == null) {
     frame.ensureArgCapacity(offset + 1, offset);
@@ -611,33 +641,7 @@ int _encodeFastArg(
     return offset + 9;
   }
   if (val is String) {
-    final len = val.length;
-    frame.ensureArgCapacity(offset + 5 + len, offset);
-    final bytes = frame.argBytes;
-    var wide = false;
-    final payloadStart = offset + 5;
-    for (var i = 0; i < len; i++) {
-      final c = val.codeUnitAt(i);
-      if (c > 0xFF) {
-        wide = true;
-        break;
-      }
-      bytes[payloadStart + i] = c;
-    }
-    if (!wide) {
-      bytes[offset] = FastArgTag.str8;
-      frame.argData.setUint32(offset + 1, len, Endian.host);
-      return payloadStart + len;
-    }
-    final byteLen = len * 2;
-    frame.ensureArgCapacity(payloadStart + byteLen, offset);
-    frame.argBytes[offset] = FastArgTag.str16;
-    final data = frame.argData;
-    data.setUint32(offset + 1, len, Endian.host);
-    for (var i = 0; i < len; i++) {
-      data.setUint16(payloadStart + i * 2, val.codeUnitAt(i), Endian.host);
-    }
-    return payloadStart + byteLen;
+    return _encodeFastStringPayload(frame, offset, val);
   }
   if (val is double) {
     frame.ensureArgCapacity(offset + 9, offset);
@@ -658,6 +662,7 @@ int _encodeFastArg(
     frame.argData.setUint64(offset + 1, handle.address, Endian.host);
     return offset + 9;
   }
+  // Check TypedData BEFORE List because TypedData lists implement List<num>.
   if (val is TypedData) {
     final kind = _typedDataKind(val);
     if (kind != null) {
@@ -665,7 +670,7 @@ int _encodeFastArg(
       _checkBridgeBufferLimit(ctx, byteLength);
       final ptr = jsAllocBuffer(byteLength);
       if (ptr.address == 0) throw JsError('Out of memory');
-      addOwnedBuffer(ptr);
+      frame.ownedBuffers.add(ptr);
       if (byteLength > 0) {
         final Uint8List bytes = val is Uint8List
             ? val
@@ -684,7 +689,7 @@ int _encodeFastArg(
   if (val is JsTypedArrayTransfer) {
     _checkBridgeBufferLimit(ctx, val.byteLength);
     final ptr = val.takeOwnership();
-    addOwnedBuffer(ptr);
+    frame.ownedBuffers.add(ptr);
     frame.ensureArgCapacity(offset + 21, offset);
     frame.argBytes[offset] = FastArgTag.typedArrayTransfer;
     final data = frame.argData;
@@ -702,7 +707,7 @@ int _encodeFastArg(
     _checkBridgeBufferLimit(ctx, bytes.length);
     final ptr = jsAllocBuffer(bytes.length);
     if (ptr.address == 0) throw JsError('Out of memory');
-    addOwnedBuffer(ptr);
+    frame.ownedBuffers.add(ptr);
     if (bytes.isNotEmpty) {
       ptr.asTypedList(bytes.length).setAll(0, bytes);
     }
@@ -719,12 +724,601 @@ int _encodeFastArg(
     frame.argData.setInt64(offset + 1, val.toInt(), Endian.host);
     return offset + 9;
   }
+  if (val is List || val is Map) {
+    final useReusable = !_reusableArgContainerIdsInUse;
+    final Map<Object, int> seen;
+    if (useReusable) {
+      _reusableArgContainerIdsInUse = true;
+      seen = _reusableArgContainerIds;
+    } else {
+      seen = Map<Object, int>.identity();
+    }
+    try {
+      return _encodeFastGraph(ctx, frame, offset, val, seen, 0);
+    } finally {
+      if (useReusable) {
+        _reusableArgContainerIds.clear();
+        _reusableArgContainerIdsInUse = false;
+      }
+    }
+  }
   final jsVal = _dartToJs(ctx, val);
-  addTempHandle(jsVal);
+  frame.tempHandles.add(jsVal);
   frame.ensureArgCapacity(offset + 9, offset);
   frame.argBytes[offset] = FastArgTag.jsValueHandle;
   frame.argData.setUint64(offset + 1, jsVal.address, Endian.host);
   return offset + 9;
+}
+
+const int _kFastEncodeRecLimit = 64;
+
+int _encodeFastGraph(
+  Pointer<JSContext> ctx,
+  FastBridgeFrame frame,
+  int offset,
+  dynamic val,
+  Map<Object, int> seen,
+  int depth,
+) {
+  if (val == null ||
+      val is int ||
+      val is String ||
+      val is double ||
+      val is bool ||
+      val is _JSObject ||
+      val is TypedData ||
+      val is JsTypedArrayTransfer ||
+      val is ByteBuffer ||
+      (val is BigInt && val.bitLength <= 63)) {
+    return _encodeFastArg(ctx, frame, offset, val);
+  }
+  if (val is List) {
+    final existing = seen[val];
+    if (existing != null) {
+      frame.ensureArgCapacity(offset + 5, offset);
+      frame.argBytes[offset] = FastArgTag.backref;
+      frame.argData.setUint32(offset + 1, existing, Endian.host);
+      return offset + 5;
+    }
+    if (depth >= _kFastEncodeRecLimit) {
+      return _encodeFastGraphIterative(ctx, frame, offset, val, seen);
+    }
+    seen[val] = seen.length;
+    final len = val.length;
+    frame.ensureArgCapacity(offset + 5, offset);
+    frame.argBytes[offset] = FastArgTag.list;
+    frame.argData.setUint32(offset + 1, len, Endian.host);
+    offset += 5;
+    for (var i = 0; i < len; i++) {
+      offset = _encodeFastGraph(ctx, frame, offset, val[i], seen, depth + 1);
+    }
+    return offset;
+  }
+  if (val is Map) {
+    final existing = seen[val];
+    if (existing != null) {
+      frame.ensureArgCapacity(offset + 5, offset);
+      frame.argBytes[offset] = FastArgTag.backref;
+      frame.argData.setUint32(offset + 1, existing, Endian.host);
+      return offset + 5;
+    }
+    if (depth >= _kFastEncodeRecLimit) {
+      return _encodeFastGraphIterative(ctx, frame, offset, val, seen);
+    }
+    seen[val] = seen.length;
+    final len = val.length;
+    frame.ensureArgCapacity(offset + 5, offset);
+    frame.argBytes[offset] = FastArgTag.map;
+    frame.argData.setUint32(offset + 1, len, Endian.host);
+    offset += 5;
+    for (final entry in val.entries) {
+      final k = entry.key;
+      if (k is String) {
+        offset = _encodeFastStringPayload(frame, offset, k);
+      } else {
+        offset = _encodeFastGraph(ctx, frame, offset, k, seen, depth + 1);
+      }
+      offset = _encodeFastGraph(
+        ctx,
+        frame,
+        offset,
+        entry.value,
+        seen,
+        depth + 1,
+      );
+    }
+    return offset;
+  }
+  final jsVal = _dartToJs(ctx, val);
+  frame.tempHandles.add(jsVal);
+  frame.ensureArgCapacity(offset + 9, offset);
+  frame.argBytes[offset] = FastArgTag.jsValueHandle;
+  frame.argData.setUint64(offset + 1, jsVal.address, Endian.host);
+  return offset + 9;
+}
+
+/// Iterative fallback when Dart List/Map nesting exceeds [_kFastEncodeRecLimit].
+int _encodeFastGraphIterative(
+  Pointer<JSContext> ctx,
+  FastBridgeFrame frame,
+  int offset,
+  Object root,
+  Map<Object, int> seen,
+) {
+  final work = <dynamic>[root];
+  while (work.isNotEmpty) {
+    final val = work.removeLast();
+    if (val is TypedData ||
+        val == null ||
+        val is int ||
+        val is String ||
+        val is double ||
+        val is bool ||
+        val is _JSObject ||
+        val is JsTypedArrayTransfer ||
+        val is ByteBuffer ||
+        (val is BigInt && val.bitLength <= 63)) {
+      offset = _encodeFastArg(ctx, frame, offset, val);
+    } else if (val is List) {
+      final existing = seen[val];
+      if (existing != null) {
+        frame.ensureArgCapacity(offset + 5, offset);
+        frame.argBytes[offset] = FastArgTag.backref;
+        frame.argData.setUint32(offset + 1, existing, Endian.host);
+        offset += 5;
+      } else {
+        seen[val] = seen.length;
+        final len = val.length;
+        frame.ensureArgCapacity(offset + 5, offset);
+        frame.argBytes[offset] = FastArgTag.list;
+        frame.argData.setUint32(offset + 1, len, Endian.host);
+        offset += 5;
+        for (var i = len - 1; i >= 0; i--) {
+          work.add(val[i]);
+        }
+      }
+    } else if (val is Map) {
+      final existing = seen[val];
+      if (existing != null) {
+        frame.ensureArgCapacity(offset + 5, offset);
+        frame.argBytes[offset] = FastArgTag.backref;
+        frame.argData.setUint32(offset + 1, existing, Endian.host);
+        offset += 5;
+      } else {
+        seen[val] = seen.length;
+        final entries = val.entries.toList(growable: false);
+        frame.ensureArgCapacity(offset + 5, offset);
+        frame.argBytes[offset] = FastArgTag.map;
+        frame.argData.setUint32(offset + 1, entries.length, Endian.host);
+        offset += 5;
+        for (var i = entries.length - 1; i >= 0; i--) {
+          work.add(entries[i].value);
+          work.add(entries[i].key);
+        }
+      }
+    } else {
+      final jsVal = _dartToJs(ctx, val);
+      frame.tempHandles.add(jsVal);
+      frame.ensureArgCapacity(offset + 9, offset);
+      frame.argBytes[offset] = FastArgTag.jsValueHandle;
+      frame.argData.setUint64(offset + 1, jsVal.address, Endian.host);
+      offset += 9;
+    }
+  }
+  return offset;
+}
+
+final class _DeferredWireHandle {
+  final Object? container; // List or Map (null if root itself)
+  final Object? keyOrIndex; // int index for List, String key for Map
+  final int handleIndex;
+  const _DeferredWireHandle(this.container, this.keyOrIndex, this.handleIndex);
+}
+
+// Reusable non-reentrant scratch stacks for [_decodeWireStream] (zero
+// per-call list/closure allocations; cleared in `finally`).
+final List<Object> _wireObjs = <Object>[];
+final List<String> _wireKeys = <String>[];
+final List<Object> _wireStackObj = <Object>[];
+final List<int> _wireStackKind = <int>[];
+final List<int> _wireStackIdx = <int>[];
+final List<int> _wireStackCount = <int>[];
+
+String _readWireUtf16(ByteData data, int pos, int charLen) {
+  if (charLen == 0) return '';
+  final units = Uint16List(charLen);
+  for (var i = 0; i < charLen; i++) {
+    units[i] = data.getUint16(pos + (i << 1), Endian.host);
+  }
+  return String.fromCharCodes(units);
+}
+
+/// Decodes a binary wire payload produced by `qjs_encode_wire` iteratively
+/// (zero Dart recursion, zero per-call list/closure allocations, zero FFI).
+dynamic _decodeWireStream(
+  Uint8List buf,
+  ByteData data,
+  int wireLen,
+  RuntimeOpaque? opaque,
+  List<_DeferredWireHandle>? deferredHandles,
+) {
+  if (wireLen == 0) return null;
+  var pos = 0;
+
+  // Fast path for top-level homogeneous numeric arrays.
+  final rootTag = buf[0];
+  if (rootTag == QjsWireTag.int32Array) {
+    final len = data.getUint32(1, Endian.host);
+    final list = List<dynamic>.filled(len, null, growable: true);
+    pos = 5;
+    for (var i = 0; i < len; i++) {
+      list[i] = data.getInt32(pos, Endian.host);
+      pos += 4;
+    }
+    return list;
+  }
+  if (rootTag == QjsWireTag.float64Array) {
+    final len = data.getUint32(1, Endian.host);
+    final list = List<dynamic>.filled(len, null, growable: true);
+    pos = 5;
+    for (var i = 0; i < len; i++) {
+      list[i] = data.getFloat64(pos, Endian.host);
+      pos += 8;
+    }
+    return list;
+  }
+
+  final objs = _wireObjs;
+  final keys = _wireKeys;
+  final stackObj = _wireStackObj;
+  final stackKind = _wireStackKind;
+  final stackIdx = _wireStackIdx;
+  final stackCount = _wireStackCount;
+  try {
+    dynamic rootResult;
+    Object? parent;
+    Object? keyOrIndex;
+    var isListParent = false;
+    var listIdx = 0;
+
+    while (true) {
+      final tag = buf[pos++];
+      dynamic val;
+      var opened = false;
+      switch (tag) {
+        case QjsWireTag.int32:
+          val = data.getInt32(pos, Endian.host);
+          pos += 4;
+          break;
+        case QjsWireTag.str8Tiny:
+          final len = buf[pos++];
+          if (len == 0) {
+            val = '';
+          } else if (len == 1) {
+            val = String.fromCharCode(buf[pos++]);
+          } else {
+            val = String.fromCharCodes(buf, pos, pos + len);
+            pos += len;
+          }
+          break;
+        case QjsWireTag.object:
+          final count = data.getUint32(pos, Endian.host);
+          pos += 4;
+          final map = <dynamic, dynamic>{};
+          objs.add(map);
+          val = map;
+          if (count > 0) {
+            opened = true;
+            if (parent != null) {
+              if (isListParent) {
+                (parent as List)[listIdx] = map;
+              } else {
+                (parent as Map)[keyOrIndex] = map;
+              }
+            } else {
+              rootResult = map;
+            }
+            stackObj.add(map);
+            stackKind.add(1);
+            stackIdx.add(0);
+            stackCount.add(count);
+          }
+          break;
+        case QjsWireTag.array:
+          final len = data.getUint32(pos, Endian.host);
+          pos += 4;
+          final list = List<dynamic>.filled(len, null, growable: true);
+          objs.add(list);
+          val = list;
+          if (len > 0) {
+            opened = true;
+            if (parent != null) {
+              if (isListParent) {
+                (parent as List)[listIdx] = list;
+              } else {
+                (parent as Map)[keyOrIndex] = list;
+              }
+            } else {
+              rootResult = list;
+            }
+            stackObj.add(list);
+            stackKind.add(0);
+            stackIdx.add(0);
+            stackCount.add(len);
+          }
+          break;
+        case QjsWireTag.float64:
+          val = data.getFloat64(pos, Endian.host);
+          pos += 8;
+          break;
+        case QjsWireTag.nullVal:
+          val = null;
+          break;
+        case QjsWireTag.boolFalse:
+          val = false;
+          break;
+        case QjsWireTag.boolTrue:
+          val = true;
+          break;
+        case QjsWireTag.str8:
+          final len = data.getUint32(pos, Endian.host);
+          pos += 4;
+          if (len == 0) {
+            val = '';
+          } else {
+            val = String.fromCharCodes(buf, pos, pos + len);
+            pos += len;
+          }
+          break;
+        case QjsWireTag.str16:
+          final len = data.getUint32(pos, Endian.host);
+          pos += 4;
+          val = _readWireUtf16(data, pos, len);
+          pos += len << 1;
+          break;
+        case QjsWireTag.int32Array:
+          final len = data.getUint32(pos, Endian.host);
+          pos += 4;
+          final list = List<dynamic>.filled(len, null, growable: true);
+          objs.add(list);
+          for (var i = 0; i < len; i++) {
+            list[i] = data.getInt32(pos, Endian.host);
+            pos += 4;
+          }
+          val = list;
+          break;
+        case QjsWireTag.float64Array:
+          final len = data.getUint32(pos, Endian.host);
+          pos += 4;
+          final list = List<dynamic>.filled(len, null, growable: true);
+          objs.add(list);
+          for (var i = 0; i < len; i++) {
+            list[i] = data.getFloat64(pos, Endian.host);
+            pos += 8;
+          }
+          val = list;
+          break;
+        case QjsWireTag.backref:
+          final id = data.getUint32(pos, Endian.host);
+          pos += 4;
+          val = objs[id];
+          break;
+        case QjsWireTag.bigInt64:
+          val = BigInt.from(data.getInt64(pos, Endian.host));
+          pos += 8;
+          break;
+        case QjsWireTag.dartObject:
+          final opaqueId = data.getUint64(pos, Endian.host);
+          pos += 8;
+          final ref = opaque?.refById(opaqueId);
+          val = ref is _DartObject ? ref._obj : null;
+          break;
+        case QjsWireTag.typedArrayInline:
+          final taType = data.getInt32(pos, Endian.host);
+          final byteLen = data.getUint32(pos + 4, Endian.host);
+          pos += 8;
+          final copy = Uint8List(byteLen);
+          if (byteLen > 0) {
+            copy.setRange(0, byteLen, buf, pos);
+            pos += byteLen;
+          }
+          val = _wrapCopiedBytesAsTypedData(copy, taType);
+          break;
+        case QjsWireTag.arrayBufferInline:
+          final byteLen = data.getUint32(pos, Endian.host);
+          pos += 4;
+          final copy = Uint8List(byteLen);
+          if (byteLen > 0) {
+            copy.setRange(0, byteLen, buf, pos);
+            pos += byteLen;
+          }
+          val = copy;
+          break;
+        case QjsWireTag.typedArrayExternal:
+          final taType = data.getInt32(pos, Endian.host);
+          final byteLen = data.getUint64(pos + 4, Endian.host);
+          final dataPtr = Pointer<Uint8>.fromAddress(
+            data.getUint64(pos + 12, Endian.host),
+          );
+          final tokenPtr = Pointer<Void>.fromAddress(
+            data.getUint64(pos + 20, Endian.host),
+          );
+          pos += 28;
+          final bytes = dataPtr.asTypedList(
+            byteLen,
+            finalizer: malloc.nativeFree,
+            token: tokenPtr,
+          );
+          val = _wrapCopiedBytesAsTypedData(bytes, taType);
+          break;
+        case QjsWireTag.arrayBufferExternal:
+          final byteLen = data.getUint64(pos, Endian.host);
+          final dataPtr = Pointer<Uint8>.fromAddress(
+            data.getUint64(pos + 8, Endian.host),
+          );
+          final tokenPtr = Pointer<Void>.fromAddress(
+            data.getUint64(pos + 16, Endian.host),
+          );
+          pos += 24;
+          val = dataPtr.asTypedList(
+            byteLen,
+            finalizer: malloc.nativeFree,
+            token: tokenPtr,
+          );
+          break;
+        case QjsWireTag.handle:
+          final hidx = data.getUint32(pos, Endian.host);
+          pos += 4;
+          deferredHandles?.add(
+            _DeferredWireHandle(parent, isListParent ? listIdx : keyOrIndex, hidx),
+          );
+          val = null;
+          break;
+        default:
+          throw JsError('InternalError: unknown wire tag $tag');
+      }
+
+      if (!opened) {
+        if (parent == null) {
+          return val;
+        }
+        if (isListParent) {
+          (parent as List)[listIdx] = val;
+        } else {
+          (parent as Map)[keyOrIndex] = val;
+        }
+      }
+
+      if (stackObj.isEmpty) {
+        return rootResult;
+      }
+
+      final top = stackObj.length - 1;
+      parent = stackObj[top];
+      final idx = stackIdx[top];
+      final count = stackCount[top];
+      final kind = stackKind[top];
+      final nextIdx = idx + 1;
+      if (nextIdx == count) {
+        stackObj.removeLast();
+        stackKind.removeLast();
+        stackIdx.removeLast();
+        stackCount.removeLast();
+      } else {
+        stackIdx[top] = nextIdx;
+      }
+      if (kind == 0) {
+        isListParent = true;
+        listIdx = idx;
+      } else {
+        isListParent = false;
+        final ktag = buf[pos++];
+        switch (ktag) {
+          case QjsWireTag.keyRefU8:
+            keyOrIndex = keys[buf[pos++]];
+            break;
+          case QjsWireTag.keyDef8Tiny:
+            final len = buf[pos++];
+            final String s;
+            if (len == 0) {
+              s = '';
+            } else if (len == 1) {
+              s = String.fromCharCode(buf[pos++]);
+            } else {
+              s = String.fromCharCodes(buf, pos, pos + len);
+              pos += len;
+            }
+            keys.add(s);
+            keyOrIndex = s;
+            break;
+          case QjsWireTag.keyDef8:
+            final len = data.getUint32(pos, Endian.host);
+            pos += 4;
+            final s = len == 0 ? '' : String.fromCharCodes(buf, pos, pos + len);
+            pos += len;
+            keys.add(s);
+            keyOrIndex = s;
+            break;
+          case QjsWireTag.keyDef16:
+            final len = data.getUint32(pos, Endian.host);
+            pos += 4;
+            final s = _readWireUtf16(data, pos, len);
+            pos += len << 1;
+            keys.add(s);
+            keyOrIndex = s;
+            break;
+          case QjsWireTag.keyRefU32:
+            final id = data.getUint32(pos, Endian.host);
+            pos += 4;
+            keyOrIndex = keys[id];
+            break;
+          default:
+            throw JsError('InternalError: unknown wire key tag $ktag');
+        }
+      }
+    }
+  } finally {
+    objs.clear();
+    keys.clear();
+    stackObj.clear();
+    stackKind.clear();
+    stackIdx.clear();
+    stackCount.clear();
+  }
+}
+
+/// Resolves deferred `QJS_WIRE_HANDLE` slots AFTER the wire stream has finished
+/// and `FastBridgeFrame` has been released. Always frees every native handle
+/// and the handle array itself, even on error.
+dynamic _resolveDeferredWireHandles(
+  Pointer<JSContext> ctx,
+  dynamic root,
+  int handleCount,
+  int handlesAddr,
+  List<_DeferredWireHandle> deferred,
+) {
+  final handlesBase = handlesAddr;
+  final resolved = <dynamic>[];
+  try {
+    final cache = <int, dynamic>{};
+    jsBeginCall(ctx);
+    try {
+      for (final slot in deferred) {
+        final hPtr = Pointer<JSValue>.fromAddress(
+          handlesBase + slot.handleIndex * sizeOfJSValue,
+        );
+        final v = _jsToDart(ctx, hPtr, cache: cache);
+        resolved.add(v);
+        final c = slot.container;
+        if (c == null) {
+          root = v;
+        } else if (c is List) {
+          c[slot.keyOrIndex as int] = v;
+        } else {
+          (c as Map)[slot.keyOrIndex] = v;
+        }
+      }
+    } finally {
+      jsEndCall(ctx);
+    }
+    return root;
+  } catch (e) {
+    for (final v in resolved) {
+      JsRef.freeRecursive(v);
+    }
+    throw e is JsError ? e : JsError(e);
+  } finally {
+    for (var i = 0; i < handleCount; i++) {
+      jsFreeValue(
+        ctx,
+        Pointer<JSValue>.fromAddress(handlesBase + i * sizeOfJSValue),
+        free: false,
+      );
+    }
+    if (handlesBase != 0) {
+      malloc.free(Pointer<Void>.fromAddress(handlesBase));
+    }
+  }
 }
 
 /// Unpacks the packed result from [frame] produced by [jsEvalFast] or
@@ -851,6 +1445,91 @@ dynamic _unpackFastResult(
         releaseOnce();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
         return obj;
+      case FastResKind.wireInline:
+        final wireLen = hdr[1];
+        final handleCount = hdr[2];
+        final handlesAddr = hdr[3];
+        final deferred = handleCount > 0 ? <_DeferredWireHandle>[] : null;
+        dynamic root;
+        try {
+          root = _decodeWireStream(
+            frame.resPayloadBytes,
+            frame.resPayloadData,
+            wireLen,
+            opaque,
+            deferred,
+          );
+        } catch (_) {
+          releaseOnce();
+          if (handleCount > 0) {
+            for (var i = 0; i < handleCount; i++) {
+              jsFreeValue(
+                ctx,
+                Pointer<JSValue>.fromAddress(handlesAddr + i * sizeOfJSValue),
+                free: false,
+              );
+            }
+            malloc.free(Pointer<Void>.fromAddress(handlesAddr));
+          }
+          if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+          rethrow;
+        }
+        releaseOnce();
+        if (handleCount > 0) {
+          root = _resolveDeferredWireHandles(
+            ctx,
+            root,
+            handleCount,
+            handlesAddr,
+            deferred!,
+          );
+        }
+        if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+        return root;
+      case FastResKind.wireAlloc:
+        final wireLen = hdr[1];
+        final handleCount = hdr[2];
+        final handlesAddr = hdr[3];
+        final wirePtr = Pointer<Uint8>.fromAddress(hdr[4]);
+        releaseOnce();
+        final deferred = handleCount > 0 ? <_DeferredWireHandle>[] : null;
+        dynamic root;
+        try {
+          final wireBytes = wirePtr.asTypedList(wireLen);
+          root = _decodeWireStream(
+            wireBytes,
+            ByteData.sublistView(wireBytes),
+            wireLen,
+            opaque,
+            deferred,
+          );
+        } catch (_) {
+          if (handleCount > 0) {
+            for (var i = 0; i < handleCount; i++) {
+              jsFreeValue(
+                ctx,
+                Pointer<JSValue>.fromAddress(handlesAddr + i * sizeOfJSValue),
+                free: false,
+              );
+            }
+            malloc.free(Pointer<Void>.fromAddress(handlesAddr));
+          }
+          if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+          rethrow;
+        } finally {
+          malloc.free(wirePtr);
+        }
+        if (handleCount > 0) {
+          root = _resolveDeferredWireHandles(
+            ctx,
+            root,
+            handleCount,
+            handlesAddr,
+            deferred!,
+          );
+        }
+        if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+        return root;
       case FastResKind.exception:
         releaseOnce();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);

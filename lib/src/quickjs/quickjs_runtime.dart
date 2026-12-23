@@ -590,6 +590,9 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
       rethrow;
     }
     final kind = frame.resHeader[0];
+    final hasWireHandles =
+        (kind == FastResKind.wireInline || kind == FastResKind.wireAlloc) &&
+        frame.resHeader[2] != 0;
     final flags = frame.resHeader[7];
     if (opaque != null && opaque.eventLoopActive) {
       opaque.port?.sendPort.send(#eval);
@@ -597,7 +600,8 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     final result = _unpackFastResult(ctx, rt, opaque, frame, flags);
     if (autoExecutePendingJobs && !_disposed) {
       if ((flags & 1) != 0 ||
-          (kind == FastResKind.handle && jsIsJobPending(rt) != 0)) {
+          ((kind == FastResKind.handle || hasWireHandles) &&
+              jsIsJobPending(rt) != 0)) {
         try {
           executePendingJobs();
         } catch (_) {}

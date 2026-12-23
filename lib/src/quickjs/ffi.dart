@@ -1832,6 +1832,9 @@ abstract final class FastArgTag {
   static const int jsValueHandle = 9;
   static const int bigInt64 = 10;
   static const int typedArrayTransfer = 11;
+  static const int list = 12;
+  static const int map = 13;
+  static const int backref = 14;
 }
 
 /// Result kinds aligned with `FastResKind` in `cxx/ffi.cpp`.
@@ -1851,10 +1854,41 @@ abstract final class FastResKind {
   static const int handle = 12;
   static const int bigInt64 = 13;
   static const int dartObject = 14;
+  static const int wireInline = 15;
+  static const int wireAlloc = 16;
+}
+
+/// Wire opcodes aligned with `QJS_WIRE_*` in `cxx/quickjs/quickjs.h`.
+abstract final class QjsWireTag {
+  static const int nullVal = 0;
+  static const int boolFalse = 1;
+  static const int boolTrue = 2;
+  static const int int32 = 3;
+  static const int float64 = 4;
+  static const int str8Tiny = 5;
+  static const int str8 = 6;
+  static const int str16 = 7;
+  static const int bigInt64 = 8;
+  static const int backref = 9;
+  static const int array = 10;
+  static const int int32Array = 11;
+  static const int float64Array = 12;
+  static const int object = 13;
+  static const int keyDef8Tiny = 14;
+  static const int keyDef8 = 15;
+  static const int keyDef16 = 16;
+  static const int keyRefU8 = 17;
+  static const int keyRefU32 = 18;
+  static const int dartObject = 19;
+  static const int typedArrayInline = 20;
+  static const int typedArrayExternal = 21;
+  static const int arrayBufferInline = 22;
+  static const int arrayBufferExternal = 23;
+  static const int handle = 24;
 }
 
 const int kFastResHeaderBytes = 64;
-const int kFastResPayloadBytes = 16384;
+const int kFastResPayloadBytes = 65536;
 const int kFastResBufBytes = kFastResHeaderBytes + kFastResPayloadBytes;
 const int _kFastArgInitialCap = 16384;
 
@@ -1869,7 +1903,10 @@ final class FastBridgeFrame {
   final Int64List resHeader;
   final Float64List resFloat64;
   final Uint8List resPayloadBytes;
+  final ByteData resPayloadData;
   final Uint16List resPayloadU16;
+  final List<Pointer<JSValue>> tempHandles = <Pointer<JSValue>>[];
+  final List<Pointer<Uint8>> ownedBuffers = <Pointer<Uint8>>[];
 
   FastBridgeFrame._(
     this.argPtr,
@@ -1880,6 +1917,7 @@ final class FastBridgeFrame {
     this.resHeader,
     this.resFloat64,
     this.resPayloadBytes,
+    this.resPayloadData,
     this.resPayloadU16,
   );
 
@@ -1888,6 +1926,7 @@ final class FastBridgeFrame {
     final argBytes = argPtr.asTypedList(_kFastArgInitialCap);
     final resPtr = malloc<Uint8>(kFastResBufBytes);
     final payloadPtr = resPtr + kFastResHeaderBytes;
+    final payloadBytes = payloadPtr.asTypedList(kFastResPayloadBytes);
     return FastBridgeFrame._(
       argPtr,
       _kFastArgInitialCap,
@@ -1896,7 +1935,8 @@ final class FastBridgeFrame {
       resPtr,
       resPtr.cast<Int64>().asTypedList(8),
       resPtr.cast<Double>().asTypedList(8),
-      payloadPtr.asTypedList(kFastResPayloadBytes),
+      payloadBytes,
+      ByteData.sublistView(payloadBytes),
       payloadPtr.cast<Uint16>().asTypedList(kFastResPayloadBytes ~/ 2),
     );
   }

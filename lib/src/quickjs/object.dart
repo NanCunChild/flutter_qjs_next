@@ -283,22 +283,15 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
     }
     final opaque = _opaque;
     final frame = acquireFastBridgeFrame();
-    List<Pointer<JSValue>>? tempHandles;
-    List<Pointer<Uint8>>? ownedBuffers;
+    final tempHandles = frame.tempHandles;
+    final ownedBuffers = frame.ownedBuffers;
     Pointer<JSValue>? tempThis;
     var calledNative = false;
     try {
       var offset = 0;
       final argc = args.length;
       for (var i = 0; i < argc; i++) {
-        offset = _encodeFastArg(
-          ctx,
-          frame,
-          offset,
-          args[i],
-          (h) => (tempHandles ??= <Pointer<JSValue>>[]).add(h),
-          (b) => (ownedBuffers ??= <Pointer<Uint8>>[]).add(b),
-        );
+        offset = _encodeFastArg(ctx, frame, offset, args[i]);
       }
       final Pointer<JSValue> thisPtr;
       if (thisVal == null) {
@@ -324,19 +317,22 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
         kFastResBufBytes,
       );
     } catch (_) {
-      if (!calledNative && ownedBuffers != null) {
-        for (final buf in ownedBuffers!) {
-          jsFreeBuffer(buf);
+      if (!calledNative && ownedBuffers.isNotEmpty) {
+        for (var i = 0; i < ownedBuffers.length; i++) {
+          jsFreeBuffer(ownedBuffers[i]);
         }
       }
+      ownedBuffers.clear();
       releaseFastBridgeFrame();
       rethrow;
     } finally {
+      ownedBuffers.clear();
       if (tempThis != null) jsFreeValue(ctx, tempThis);
-      if (tempHandles != null) {
-        for (final h in tempHandles!) {
-          jsFreeValue(ctx, h);
+      if (tempHandles.isNotEmpty) {
+        for (var i = 0; i < tempHandles.length; i++) {
+          jsFreeValue(ctx, tempHandles[i]);
         }
+        tempHandles.clear();
       }
     }
     if (opaque != null && opaque.eventLoopActive) {

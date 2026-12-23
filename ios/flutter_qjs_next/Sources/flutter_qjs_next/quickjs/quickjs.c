@@ -57708,7 +57708,10 @@ int qjs_inspect_object(JSContext *ctx, JSValueConst obj,
 
     if (p->class_id == JS_CLASS_ARRAY) {
         info->kind = QJS_OBJ_ARRAY;
-        if (p->fast_array) {
+        if (p->fast_array && p->shape && p->shape->prop_count > 0 &&
+            get_shape_prop(p->shape)[0].atom == JS_ATOM_length &&
+            JS_VALUE_GET_TAG(p->prop[0].u.value) == JS_TAG_INT &&
+            (uint32_t)JS_VALUE_GET_INT(p->prop[0].u.value) == p->u.array.count) {
             info->is_fast_array = 1;
             info->array_len = p->u.array.count;
         }
@@ -57787,6 +57790,1029 @@ JSValue qjs_new_string_utf16(JSContext *ctx, const uint16_t *buf, uint32_t len)
     if (len > JS_STRING_LEN_MAX)
         return JS_ThrowInternalError(ctx, "string too long");
     return js_new_string16_len(ctx, buf, (int)len);
+}
+
+JSAtom qjs_new_atom_latin1(JSContext *ctx, const uint8_t *buf, uint32_t len)
+{
+    if (len == 0 || !is_digit(buf[0])) {
+        JSAtom atom = __JS_FindAtom(ctx->rt, (const char *)buf, len,
+                                    JS_ATOM_TYPE_STRING);
+        if (atom)
+            return atom;
+    }
+    JSValue val = qjs_new_string_latin1(ctx, buf, len);
+    if (JS_IsException(val))
+        return JS_ATOM_NULL;
+    return JS_NewAtomStr(ctx, JS_VALUE_GET_STRING(val));
+}
+
+JSAtom qjs_new_atom_utf16(JSContext *ctx, const uint16_t *buf, uint32_t len)
+{
+    JSValue val = qjs_new_string_utf16(ctx, buf, len);
+    if (JS_IsException(val))
+        return JS_ATOM_NULL;
+    return JS_NewAtomStr(ctx, JS_VALUE_GET_STRING(val));
+}
+
+/* ---- Iterative single-FFI binary wire encoder (JS -> Dart) ---- */
+
+/* Wire buffers, handle arrays, and external TypedArray copies are owned by the
+   host / Dart GC (freed via libc free), so allocate them on the host libc heap
+   rather than QuickJS's runtime-limited allocator. */
+static inline void *qjs_wire_libc_malloc(size_t s) { return (malloc)(s); }
+static inline void *qjs_wire_libc_realloc(void *p, size_t s) { return (realloc)(p, s); }
+static inline void qjs_wire_libc_free(void *p) { (free)(p); }
+
+typedef struct QjsWireBuf {
+    uint8_t *data;
+    size_t len;
+    size_t cap;
+    int is_heap;
+} QjsWireBuf;
+
+static inline int qjs_wire_buf_reserve(QjsWireBuf *b, size_t need)
+{
+    if (likely(need <= b->cap - b->len))
+        return 0;
+    if (need > SIZE_MAX - b->len)
+        return -1;
+    size_t required = b->len + need;
+    size_t new_cap = b->cap ? b->cap : 256;
+    while (new_cap < required) {
+        if (new_cap > SIZE_MAX / 2) {
+            new_cap = required;
+            break;
+        }
+        new_cap *= 2;
+    }
+    uint8_t *next;
+    if (!b->is_heap) {
+        next = (uint8_t *)qjs_wire_libc_malloc(new_cap);
+        if (!next)
+            return -1;
+        if (b->len > 0)
+            memcpy(next, b->data, b->len);
+        b->is_heap = 1;
+    } else {
+        next = (uint8_t *)qjs_wire_libc_realloc(b->data, new_cap);
+        if (!next)
+            return -1;
+    }
+    b->data = next;
+    b->cap = new_cap;
+    return 0;
+}
+
+static inline void qjs_wire_put_u8(QjsWireBuf *b, uint8_t v)
+{
+    b->data[b->len++] = v;
+}
+
+static inline void qjs_wire_put_u32(QjsWireBuf *b, uint32_t v)
+{
+    memcpy(b->data + b->len, &v, 4);
+    b->len += 4;
+}
+
+static inline void qjs_wire_put_i32(QjsWireBuf *b, int32_t v)
+{
+    memcpy(b->data + b->len, &v, 4);
+    b->len += 4;
+}
+
+static inline void qjs_wire_put_u64(QjsWireBuf *b, uint64_t v)
+{
+    memcpy(b->data + b->len, &v, 8);
+    b->len += 8;
+}
+
+static inline void qjs_wire_put_i64(QjsWireBuf *b, int64_t v)
+{
+    memcpy(b->data + b->len, &v, 8);
+    b->len += 8;
+}
+
+static inline void qjs_wire_put_f64(QjsWireBuf *b, double v)
+{
+    memcpy(b->data + b->len, &v, 8);
+    b->len += 8;
+}
+
+typedef struct QjsWireObjEntry {
+    JSObject *key;
+    uint32_t id;
+} QjsWireObjEntry;
+
+typedef struct QjsWireObjMap {
+    QjsWireObjEntry inline_tab[32];
+    QjsWireObjEntry *tab;
+    uint32_t cap;
+    uint32_t count;
+    int is_heap;
+} QjsWireObjMap;
+
+static inline uint32_t qjs_wire_hash_ptr(JSObject *p)
+{
+    uintptr_t x = (uintptr_t)p;
+    x >>= 3;
+    x ^= x >> 16;
+    x *= (uintptr_t)0x45d9f3bu;
+    x ^= x >> 16;
+    return (uint32_t)x;
+}
+
+static int qjs_wire_obj_map_grow(QjsWireObjMap *m)
+{
+    uint32_t new_cap = m->cap * 2;
+    if (new_cap < m->cap)
+        return -1;
+    QjsWireObjEntry *next = (QjsWireObjEntry *)calloc(new_cap, sizeof(QjsWireObjEntry));
+    if (!next)
+        return -1;
+    uint32_t mask = new_cap - 1;
+    for (uint32_t i = 0; i < m->cap; i++) {
+        if (m->tab[i].key) {
+            uint32_t h = qjs_wire_hash_ptr(m->tab[i].key) & mask;
+            while (next[h].key)
+                h = (h + 1) & mask;
+            next[h] = m->tab[i];
+        }
+    }
+    if (m->is_heap)
+        qjs_wire_libc_free(m->tab);
+    m->tab = next;
+    m->cap = new_cap;
+    m->is_heap = 1;
+    return 0;
+}
+
+/* Returns 1 if already present (setting *out_id), 0 if newly inserted, -1 on OOM. */
+static inline int qjs_wire_obj_map_get_or_add(QjsWireObjMap *m, JSObject *key,
+                                              uint32_t *out_id)
+{
+    if (unlikely(m->count * 2 >= m->cap)) {
+        if (qjs_wire_obj_map_grow(m) < 0)
+            return -1;
+    }
+    uint32_t mask = m->cap - 1;
+    uint32_t h = qjs_wire_hash_ptr(key) & mask;
+    while (m->tab[h].key) {
+        if (m->tab[h].key == key) {
+            *out_id = m->tab[h].id;
+            return 1;
+        }
+        h = (h + 1) & mask;
+    }
+    uint32_t id = m->count++;
+    m->tab[h].key = key;
+    m->tab[h].id = id;
+    *out_id = id;
+    return 0;
+}
+
+typedef struct QjsWireAtomEntry {
+    JSAtom atom;
+    uint32_t key_id;
+} QjsWireAtomEntry;
+
+typedef struct QjsWireAtomMap {
+    QjsWireAtomEntry inline_tab[32];
+    QjsWireAtomEntry *tab;
+    uint32_t cap;
+    uint32_t count;
+    int is_heap;
+} QjsWireAtomMap;
+
+static inline uint32_t qjs_wire_hash_atom(JSAtom a)
+{
+    uint32_t x = (uint32_t)a;
+    x ^= x >> 16;
+    x *= 0x45d9f3bu;
+    x ^= x >> 16;
+    return x;
+}
+
+static int qjs_wire_atom_map_grow(QjsWireAtomMap *m)
+{
+    uint32_t new_cap = m->cap * 2;
+    if (new_cap < m->cap)
+        return -1;
+    QjsWireAtomEntry *next = (QjsWireAtomEntry *)calloc(new_cap, sizeof(QjsWireAtomEntry));
+    if (!next)
+        return -1;
+    uint32_t mask = new_cap - 1;
+    for (uint32_t i = 0; i < m->cap; i++) {
+        if (m->tab[i].atom != JS_ATOM_NULL) {
+            uint32_t h = qjs_wire_hash_atom(m->tab[i].atom) & mask;
+            while (next[h].atom != JS_ATOM_NULL)
+                h = (h + 1) & mask;
+            next[h] = m->tab[i];
+        }
+    }
+    if (m->is_heap)
+        qjs_wire_libc_free(m->tab);
+    m->tab = next;
+    m->cap = new_cap;
+    m->is_heap = 1;
+    return 0;
+}
+
+/* Returns 1 if already present (*out_id), 0 if newly inserted, -1 on OOM. */
+static inline int qjs_wire_atom_map_get_or_add(QjsWireAtomMap *m, JSAtom atom,
+                                               uint32_t *out_id)
+{
+    if (unlikely(m->count * 2 >= m->cap)) {
+        if (qjs_wire_atom_map_grow(m) < 0)
+            return -1;
+    }
+    uint32_t mask = m->cap - 1;
+    uint32_t h = qjs_wire_hash_atom(atom) & mask;
+    while (m->tab[h].atom != JS_ATOM_NULL) {
+        if (m->tab[h].atom == atom) {
+            *out_id = m->tab[h].key_id;
+            return 1;
+        }
+        h = (h + 1) & mask;
+    }
+    uint32_t id = m->count++;
+    m->tab[h].atom = atom;
+    m->tab[h].key_id = id;
+    *out_id = id;
+    return 0;
+}
+
+enum {
+    QJS_WFRAME_FAST_ARRAY = 0,
+    QJS_WFRAME_SLOW_ARRAY = 1,
+    QJS_WFRAME_FAST_OBJ = 2,
+    QJS_WFRAME_SLOW_OBJ = 3,
+};
+
+typedef struct QjsWireFrame {
+    uint8_t kind;
+    JSValue obj;
+    uint32_t index;
+    uint32_t count;
+    JSShape *shape;        /* for QJS_WFRAME_FAST_OBJ (duped) */
+    JSPropertyEnum *props; /* for QJS_WFRAME_SLOW_OBJ (owned) */
+} QjsWireFrame;
+
+typedef struct QjsWireEncoder {
+    JSContext *ctx;
+    JSClassID dart_class_id;
+    size_t external_copy_threshold;
+    QjsWireBuf buf;
+    QjsWireObjMap obj_map;
+    QjsWireAtomMap atom_map;
+    QjsWireFrame inline_frames[32];
+    QjsWireFrame *frames;
+    uint32_t frame_len;
+    uint32_t frame_cap;
+    int frames_is_heap;
+    JSValue *handles;
+    uint32_t handle_count;
+    uint32_t handle_cap;
+    void **ext_ptrs;
+    uint32_t ext_count;
+    uint32_t ext_cap;
+    uint64_t ta_data_calls;
+    uint64_t ta_copy_calls;
+    uint64_t ta_copy_bytes;
+    uint64_t memcpy_calls;
+    uint64_t memcpy_bytes;
+} QjsWireEncoder;
+
+static int qjs_wire_push_frame(QjsWireEncoder *enc, QjsWireFrame frame)
+{
+    if (unlikely(enc->frame_len >= enc->frame_cap)) {
+        uint32_t new_cap = enc->frame_cap * 2;
+        if (new_cap < enc->frame_cap)
+            return -1;
+        QjsWireFrame *next;
+        if (!enc->frames_is_heap) {
+            next = (QjsWireFrame *)qjs_wire_libc_malloc(new_cap * sizeof(QjsWireFrame));
+            if (!next)
+                return -1;
+            memcpy(next, enc->frames, enc->frame_len * sizeof(QjsWireFrame));
+            enc->frames_is_heap = 1;
+        } else {
+            next = (QjsWireFrame *)qjs_wire_libc_realloc(enc->frames, new_cap * sizeof(QjsWireFrame));
+            if (!next)
+                return -1;
+        }
+        enc->frames = next;
+        enc->frame_cap = new_cap;
+    }
+    enc->frames[enc->frame_len++] = frame;
+    return 0;
+}
+
+static int qjs_wire_add_handle(QjsWireEncoder *enc, JSValueConst v, uint32_t *out_idx)
+{
+    if (enc->handle_count >= enc->handle_cap) {
+        uint32_t new_cap = enc->handle_cap ? enc->handle_cap * 2 : 8;
+        JSValue *next = (JSValue *)qjs_wire_libc_realloc(enc->handles, new_cap * sizeof(JSValue));
+        if (!next)
+            return -1;
+        enc->handles = next;
+        enc->handle_cap = new_cap;
+    }
+    uint32_t idx = enc->handle_count++;
+    enc->handles[idx] = JS_DupValue(enc->ctx, v);
+    *out_idx = idx;
+    return 0;
+}
+
+static int qjs_wire_track_ext(QjsWireEncoder *enc, void *ptr)
+{
+    if (enc->ext_count >= enc->ext_cap) {
+        uint32_t new_cap = enc->ext_cap ? enc->ext_cap * 2 : 8;
+        void **next = (void **)qjs_wire_libc_realloc(enc->ext_ptrs, new_cap * sizeof(void *));
+        if (!next)
+            return -1;
+        enc->ext_ptrs = next;
+        enc->ext_cap = new_cap;
+    }
+    enc->ext_ptrs[enc->ext_count++] = ptr;
+    return 0;
+}
+
+static int qjs_wire_emit_key(QjsWireEncoder *enc, JSAtom atom)
+{
+    uint32_t key_id = 0;
+    int found = qjs_wire_atom_map_get_or_add(&enc->atom_map, atom, &key_id);
+    if (unlikely(found < 0)) {
+        JS_ThrowOutOfMemory(enc->ctx);
+        return -1;
+    }
+    if (found) {
+        if (key_id < 256) {
+            if (unlikely(qjs_wire_buf_reserve(&enc->buf, 2) < 0))
+                goto oom;
+            qjs_wire_put_u8(&enc->buf, QJS_WIRE_KEY_REF_U8);
+            qjs_wire_put_u8(&enc->buf, (uint8_t)key_id);
+        } else {
+            if (unlikely(qjs_wire_buf_reserve(&enc->buf, 5) < 0))
+                goto oom;
+            qjs_wire_put_u8(&enc->buf, QJS_WIRE_KEY_REF_U32);
+            qjs_wire_put_u32(&enc->buf, key_id);
+        }
+        return 0;
+    }
+    if (__JS_AtomIsTaggedInt(atom)) {
+        char num_buf[16];
+        size_t len = u32toa(num_buf, __JS_AtomToUInt32(atom));
+        if (unlikely(qjs_wire_buf_reserve(&enc->buf, 2 + len) < 0))
+            goto oom;
+        qjs_wire_put_u8(&enc->buf, QJS_WIRE_KEY_DEF8_TINY);
+        qjs_wire_put_u8(&enc->buf, (uint8_t)len);
+        memcpy(enc->buf.data + enc->buf.len, num_buf, len);
+        enc->buf.len += len;
+        return 0;
+    }
+    JSAtomStruct *p = enc->ctx->rt->atom_array[atom];
+    uint32_t len = p->len;
+    if (!p->is_wide_char) {
+        if (len <= 255) {
+            if (unlikely(qjs_wire_buf_reserve(&enc->buf, 2 + len) < 0))
+                goto oom;
+            qjs_wire_put_u8(&enc->buf, QJS_WIRE_KEY_DEF8_TINY);
+            qjs_wire_put_u8(&enc->buf, (uint8_t)len);
+        } else {
+            if (unlikely(qjs_wire_buf_reserve(&enc->buf, 5 + (size_t)len) < 0))
+                goto oom;
+            qjs_wire_put_u8(&enc->buf, QJS_WIRE_KEY_DEF8);
+            qjs_wire_put_u32(&enc->buf, len);
+        }
+        if (len > 0) {
+            memcpy(enc->buf.data + enc->buf.len, p->u.str8, len);
+            enc->buf.len += len;
+        }
+        return 0;
+    } else {
+        size_t byte_len = (size_t)len * 2;
+        if (unlikely(qjs_wire_buf_reserve(&enc->buf, 5 + byte_len) < 0))
+            goto oom;
+        qjs_wire_put_u8(&enc->buf, QJS_WIRE_KEY_DEF16);
+        qjs_wire_put_u32(&enc->buf, len);
+        if (byte_len > 0) {
+            memcpy(enc->buf.data + enc->buf.len, p->u.str16, byte_len);
+            enc->buf.len += byte_len;
+        }
+        return 0;
+    }
+oom:
+    JS_ThrowOutOfMemory(enc->ctx);
+    return -1;
+}
+
+static inline int qjs_wire_emit_leaf(QjsWireEncoder *enc, JSValueConst val)
+{
+    int32_t tag = JS_VALUE_GET_TAG(val);
+    if (tag == JS_TAG_INT) {
+        if (unlikely(qjs_wire_buf_reserve(&enc->buf, 5) < 0))
+            goto oom;
+        qjs_wire_put_u8(&enc->buf, QJS_WIRE_INT32);
+        qjs_wire_put_i32(&enc->buf, JS_VALUE_GET_INT(val));
+        return 0;
+    }
+    if (JS_TAG_IS_FLOAT64(tag)) {
+        if (unlikely(qjs_wire_buf_reserve(&enc->buf, 9) < 0))
+            goto oom;
+        qjs_wire_put_u8(&enc->buf, QJS_WIRE_FLOAT64);
+        qjs_wire_put_f64(&enc->buf, JS_VALUE_GET_FLOAT64(val));
+        return 0;
+    }
+    if (tag == JS_TAG_STRING || tag == JS_TAG_STRING_ROPE) {
+        const void *sptr = NULL;
+        uint32_t slen = 0;
+        uint8_t is_wide = 0;
+        JSValue owned = JS_UNDEFINED;
+        if (unlikely(qjs_string_get_raw(enc->ctx, val, &sptr, &slen,
+                                        &is_wide, &owned) < 0))
+            return -1;
+        if (!is_wide) {
+            if (slen <= 255) {
+                if (unlikely(qjs_wire_buf_reserve(&enc->buf, 2 + slen) < 0)) {
+                    JS_FreeValue(enc->ctx, owned);
+                    goto oom;
+                }
+                qjs_wire_put_u8(&enc->buf, QJS_WIRE_STR8_TINY);
+                qjs_wire_put_u8(&enc->buf, (uint8_t)slen);
+            } else {
+                if (unlikely(qjs_wire_buf_reserve(&enc->buf, 5 + (size_t)slen) < 0)) {
+                    JS_FreeValue(enc->ctx, owned);
+                    goto oom;
+                }
+                qjs_wire_put_u8(&enc->buf, QJS_WIRE_STR8);
+                qjs_wire_put_u32(&enc->buf, slen);
+            }
+            if (slen > 0) {
+                memcpy(enc->buf.data + enc->buf.len, sptr, slen);
+                enc->buf.len += slen;
+            }
+        } else {
+            size_t byte_len = (size_t)slen * 2;
+            if (unlikely(qjs_wire_buf_reserve(&enc->buf, 5 + byte_len) < 0)) {
+                JS_FreeValue(enc->ctx, owned);
+                goto oom;
+            }
+            qjs_wire_put_u8(&enc->buf, QJS_WIRE_STR16);
+            qjs_wire_put_u32(&enc->buf, slen);
+            if (byte_len > 0) {
+                memcpy(enc->buf.data + enc->buf.len, sptr, byte_len);
+                enc->buf.len += byte_len;
+            }
+        }
+        JS_FreeValue(enc->ctx, owned);
+        return 0;
+    }
+    if (tag == JS_TAG_BOOL) {
+        if (unlikely(qjs_wire_buf_reserve(&enc->buf, 1) < 0))
+            goto oom;
+        qjs_wire_put_u8(&enc->buf,
+                        JS_VALUE_GET_BOOL(val) ? QJS_WIRE_TRUE : QJS_WIRE_FALSE);
+        return 0;
+    }
+    if (tag == JS_TAG_NULL || tag == JS_TAG_UNDEFINED || tag == JS_TAG_SYMBOL) {
+        if (unlikely(qjs_wire_buf_reserve(&enc->buf, 1) < 0))
+            goto oom;
+        qjs_wire_put_u8(&enc->buf, QJS_WIRE_NULL);
+        return 0;
+    }
+    if (tag == JS_TAG_SHORT_BIG_INT) {
+        if (unlikely(qjs_wire_buf_reserve(&enc->buf, 9) < 0))
+            goto oom;
+        qjs_wire_put_u8(&enc->buf, QJS_WIRE_BIGINT64);
+        qjs_wire_put_i64(&enc->buf, (int64_t)JS_VALUE_GET_SHORT_BIG_INT(val));
+        return 0;
+    }
+    if (tag == JS_TAG_EXCEPTION)
+        return -1;
+    {
+        uint32_t hidx = 0;
+        if (unlikely(qjs_wire_add_handle(enc, val, &hidx) < 0))
+            goto oom;
+        if (unlikely(qjs_wire_buf_reserve(&enc->buf, 5) < 0))
+            goto oom;
+        qjs_wire_put_u8(&enc->buf, QJS_WIRE_HANDLE);
+        qjs_wire_put_u32(&enc->buf, hidx);
+        return 0;
+    }
+oom:
+    JS_ThrowOutOfMemory(enc->ctx);
+    return -1;
+}
+
+/* Returns 1 if a new container frame was pushed onto enc->frames, 0 if handled
+   inline, or -1 on exception / OOM. */
+static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val)
+{
+    JSContext *ctx = enc->ctx;
+    int32_t tag = JS_VALUE_GET_TAG(val);
+    if (tag != JS_TAG_OBJECT)
+        return qjs_wire_emit_leaf(enc, val);
+
+    QjsObjectInfo info;
+    if (unlikely(qjs_inspect_object(ctx, val, enc->dart_class_id, &info) < 0))
+        return -1;
+
+    if (info.kind == QJS_OBJ_DART_OBJECT && info.opaque != NULL) {
+        if (unlikely(qjs_wire_buf_reserve(&enc->buf, 9) < 0))
+            goto oom;
+        qjs_wire_put_u8(&enc->buf, QJS_WIRE_DART_OBJECT);
+        qjs_wire_put_u64(&enc->buf, (uint64_t)(uintptr_t)info.opaque);
+        return 0;
+    }
+
+    if (info.kind == QJS_OBJ_TYPED_ARRAY || info.kind == QJS_OBJ_ARRAY_BUFFER) {
+        const int is_ta = (info.kind == QJS_OBJ_TYPED_ARRAY);
+        if (is_ta) {
+            enc->ta_data_calls++;
+            enc->ta_copy_calls++;
+            enc->ta_copy_bytes += info.byte_length;
+        }
+        if (info.byte_length == 0 || info.data == NULL) {
+            if (is_ta) {
+                if (unlikely(qjs_wire_buf_reserve(&enc->buf, 9) < 0))
+                    goto oom;
+                qjs_wire_put_u8(&enc->buf, QJS_WIRE_TYPED_ARRAY_INLINE);
+                qjs_wire_put_i32(&enc->buf, info.ta_type);
+                qjs_wire_put_u32(&enc->buf, 0);
+            } else {
+                if (unlikely(qjs_wire_buf_reserve(&enc->buf, 5) < 0))
+                    goto oom;
+                qjs_wire_put_u8(&enc->buf, QJS_WIRE_ARRAY_BUFFER_INLINE);
+                qjs_wire_put_u32(&enc->buf, 0);
+            }
+            return 0;
+        }
+        if (info.byte_length >= enc->external_copy_threshold) {
+            uint8_t *dst = (uint8_t *)qjs_wire_libc_malloc(info.byte_length);
+            if (!dst)
+                goto oom;
+            if (unlikely(qjs_wire_track_ext(enc, dst) < 0)) {
+                qjs_wire_libc_free(dst);
+                goto oom;
+            }
+            enc->memcpy_calls++;
+            enc->memcpy_bytes += info.byte_length;
+            memcpy(dst, info.data, info.byte_length);
+            if (is_ta) {
+                if (unlikely(qjs_wire_buf_reserve(&enc->buf, 29) < 0))
+                    goto oom;
+                qjs_wire_put_u8(&enc->buf, QJS_WIRE_TYPED_ARRAY_EXTERNAL);
+                qjs_wire_put_i32(&enc->buf, info.ta_type);
+                qjs_wire_put_u64(&enc->buf, (uint64_t)info.byte_length);
+                qjs_wire_put_u64(&enc->buf, (uint64_t)(uintptr_t)dst);
+                qjs_wire_put_u64(&enc->buf, (uint64_t)(uintptr_t)dst);
+            } else {
+                if (unlikely(qjs_wire_buf_reserve(&enc->buf, 25) < 0))
+                    goto oom;
+                qjs_wire_put_u8(&enc->buf, QJS_WIRE_ARRAY_BUFFER_EXTERNAL);
+                qjs_wire_put_u64(&enc->buf, (uint64_t)info.byte_length);
+                qjs_wire_put_u64(&enc->buf, (uint64_t)(uintptr_t)dst);
+                qjs_wire_put_u64(&enc->buf, (uint64_t)(uintptr_t)dst);
+            }
+            return 0;
+        }
+        if (is_ta) {
+            if (unlikely(qjs_wire_buf_reserve(&enc->buf, 9 + info.byte_length) < 0))
+                goto oom;
+            qjs_wire_put_u8(&enc->buf, QJS_WIRE_TYPED_ARRAY_INLINE);
+            qjs_wire_put_i32(&enc->buf, info.ta_type);
+            qjs_wire_put_u32(&enc->buf, (uint32_t)info.byte_length);
+        } else {
+            if (unlikely(qjs_wire_buf_reserve(&enc->buf, 5 + info.byte_length) < 0))
+                goto oom;
+            qjs_wire_put_u8(&enc->buf, QJS_WIRE_ARRAY_BUFFER_INLINE);
+            qjs_wire_put_u32(&enc->buf, (uint32_t)info.byte_length);
+        }
+        memcpy(enc->buf.data + enc->buf.len, info.data, info.byte_length);
+        enc->buf.len += info.byte_length;
+        return 0;
+    }
+
+    if (info.kind == QJS_OBJ_FUNCTION || info.kind == QJS_OBJ_ERROR ||
+        info.kind == QJS_OBJ_PROMISE) {
+        uint32_t hidx = 0;
+        if (unlikely(qjs_wire_add_handle(enc, val, &hidx) < 0))
+            goto oom;
+        if (unlikely(qjs_wire_buf_reserve(&enc->buf, 5) < 0))
+            goto oom;
+        qjs_wire_put_u8(&enc->buf, QJS_WIRE_HANDLE);
+        qjs_wire_put_u32(&enc->buf, hidx);
+        return 0;
+    }
+
+    JSObject *p = JS_VALUE_GET_OBJ(val);
+    uint32_t obj_id = 0;
+    int seen = qjs_wire_obj_map_get_or_add(&enc->obj_map, p, &obj_id);
+    if (unlikely(seen < 0))
+        goto oom;
+    if (seen) {
+        if (unlikely(qjs_wire_buf_reserve(&enc->buf, 5) < 0))
+            goto oom;
+        qjs_wire_put_u8(&enc->buf, QJS_WIRE_BACKREF);
+        qjs_wire_put_u32(&enc->buf, obj_id);
+        return 0;
+    }
+
+    if (info.kind == QJS_OBJ_ARRAY) {
+        if (info.is_fast_array) {
+            uint32_t count = info.array_len;
+            JSValue *vals = p->u.array.u.values;
+            if (count > 0) {
+                int32_t tag0 = JS_VALUE_GET_TAG(vals[0]);
+                if (tag0 == JS_TAG_INT) {
+                    uint32_t k = 1;
+                    while (k < count && JS_VALUE_GET_TAG(vals[k]) == JS_TAG_INT)
+                        k++;
+                    if (k == count) {
+                        size_t need = 5 + (size_t)count * 4;
+                        if (unlikely(qjs_wire_buf_reserve(&enc->buf, need) < 0))
+                            goto oom;
+                        qjs_wire_put_u8(&enc->buf, QJS_WIRE_INT32_ARRAY);
+                        qjs_wire_put_u32(&enc->buf, count);
+                        uint8_t *dst = enc->buf.data + enc->buf.len;
+                        for (uint32_t i = 0; i < count; i++) {
+                            int32_t iv = JS_VALUE_GET_INT(vals[i]);
+                            memcpy(dst + (size_t)i * 4, &iv, 4);
+                        }
+                        enc->buf.len += (size_t)count * 4;
+                        return 0;
+                    }
+                } else if (JS_TAG_IS_FLOAT64(tag0)) {
+                    uint32_t k = 1;
+                    while (k < count && JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(vals[k])))
+                        k++;
+                    if (k == count) {
+                        size_t need = 5 + (size_t)count * 8;
+                        if (unlikely(qjs_wire_buf_reserve(&enc->buf, need) < 0))
+                            goto oom;
+                        qjs_wire_put_u8(&enc->buf, QJS_WIRE_FLOAT64_ARRAY);
+                        qjs_wire_put_u32(&enc->buf, count);
+                        uint8_t *dst = enc->buf.data + enc->buf.len;
+                        for (uint32_t i = 0; i < count; i++) {
+                            double dv = JS_VALUE_GET_FLOAT64(vals[i]);
+                            memcpy(dst + (size_t)i * 8, &dv, 8);
+                        }
+                        enc->buf.len += (size_t)count * 8;
+                        return 0;
+                    }
+                }
+            }
+            if (unlikely(qjs_wire_buf_reserve(&enc->buf, 5) < 0))
+                goto oom;
+            qjs_wire_put_u8(&enc->buf, QJS_WIRE_ARRAY);
+            qjs_wire_put_u32(&enc->buf, count);
+            if (count == 0)
+                return 0;
+            QjsWireFrame frame;
+            memset(&frame, 0, sizeof(frame));
+            frame.kind = QJS_WFRAME_FAST_ARRAY;
+            frame.obj = JS_DupValue(ctx, val);
+            frame.index = 0;
+            frame.count = count;
+            if (unlikely(qjs_wire_push_frame(enc, frame) < 0)) {
+                JS_FreeValue(ctx, frame.obj);
+                goto oom;
+            }
+            return 1;
+        }
+        /* Slow array / sparse array / Proxy wrapping Array */
+        JSValue len_val = JS_GetProperty(ctx, val, JS_ATOM_length);
+        if (JS_IsException(len_val))
+            return -1;
+        int64_t alen = 0;
+        int rc = JS_ToInt64(ctx, &alen, len_val);
+        JS_FreeValue(ctx, len_val);
+        if (rc < 0)
+            return -1;
+        if (alen < 0 || alen > (int64_t)UINT32_MAX) {
+            JS_ThrowRangeError(ctx, "invalid array length");
+            return -1;
+        }
+        uint32_t count = (uint32_t)alen;
+        if (unlikely(qjs_wire_buf_reserve(&enc->buf, 5) < 0))
+            goto oom;
+        qjs_wire_put_u8(&enc->buf, QJS_WIRE_ARRAY);
+        qjs_wire_put_u32(&enc->buf, count);
+        if (count == 0)
+            return 0;
+        QjsWireFrame frame;
+        memset(&frame, 0, sizeof(frame));
+        frame.kind = QJS_WFRAME_SLOW_ARRAY;
+        frame.obj = JS_DupValue(ctx, val);
+        frame.index = 0;
+        frame.count = count;
+        if (unlikely(qjs_wire_push_frame(enc, frame) < 0)) {
+            JS_FreeValue(ctx, frame.obj);
+            goto oom;
+        }
+        return 1;
+    }
+
+    /* Plain / exotic object */
+    if (!p->is_exotic && p->class_id == JS_CLASS_OBJECT && p->shape != NULL) {
+        JSShape *sh = p->shape;
+        JSShapeProperty *prs = get_shape_prop(sh);
+        uint32_t enum_count = 0;
+        int can_fast = 1;
+        int all_leaves = 1;
+        for (int i = 0; i < sh->prop_count; i++) {
+            JSAtom atom = prs[i].atom;
+            if (atom == JS_ATOM_NULL || !(prs[i].flags & JS_PROP_ENUMERABLE))
+                continue;
+            if (JS_AtomGetKind(ctx, atom) != JS_ATOM_KIND_STRING)
+                continue;
+            uint32_t num_key;
+            if ((prs[i].flags & JS_PROP_TMASK) != JS_PROP_NORMAL ||
+                JS_AtomIsArrayIndex(ctx, &num_key, atom)) {
+                can_fast = 0;
+                break;
+            }
+            enum_count++;
+            int32_t vtag = JS_VALUE_GET_TAG(p->prop[i].u.value);
+            if (vtag == JS_TAG_OBJECT || vtag == JS_TAG_BIG_INT)
+                all_leaves = 0;
+        }
+        if (can_fast) {
+            if (unlikely(qjs_wire_buf_reserve(&enc->buf, 5) < 0))
+                goto oom;
+            qjs_wire_put_u8(&enc->buf, QJS_WIRE_OBJECT);
+            qjs_wire_put_u32(&enc->buf, enum_count);
+            if (enum_count == 0)
+                return 0;
+            if (all_leaves) {
+                for (int i = 0; i < sh->prop_count; i++) {
+                    JSAtom atom = prs[i].atom;
+                    if (atom == JS_ATOM_NULL ||
+                        !(prs[i].flags & JS_PROP_ENUMERABLE) ||
+                        JS_AtomGetKind(ctx, atom) != JS_ATOM_KIND_STRING)
+                        continue;
+                    if (unlikely(qjs_wire_emit_key(enc, atom) < 0))
+                        return -1;
+                    if (unlikely(qjs_wire_emit_leaf(enc, p->prop[i].u.value) < 0))
+                        return -1;
+                }
+                return 0;
+            }
+            QjsWireFrame frame;
+            memset(&frame, 0, sizeof(frame));
+            frame.kind = QJS_WFRAME_FAST_OBJ;
+            frame.obj = JS_DupValue(ctx, val);
+            frame.index = 0;
+            frame.count = (uint32_t)sh->prop_count;
+            frame.shape = js_dup_shape(sh);
+            if (unlikely(qjs_wire_push_frame(enc, frame) < 0)) {
+                js_free_shape(ctx->rt, frame.shape);
+                JS_FreeValue(ctx, frame.obj);
+                goto oom;
+            }
+            return 1;
+        }
+    }
+
+    /* Slow object / exotic / Proxy / array-index keys / getters */
+    JSPropertyEnum *tab = NULL;
+    uint32_t len = 0;
+    if (JS_GetOwnPropertyNames(ctx, &tab, &len, val,
+                               JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0)
+        return -1;
+    if (unlikely(qjs_wire_buf_reserve(&enc->buf, 5) < 0)) {
+        JS_FreePropertyEnum(ctx, tab, len);
+        goto oom;
+    }
+    qjs_wire_put_u8(&enc->buf, QJS_WIRE_OBJECT);
+    qjs_wire_put_u32(&enc->buf, len);
+    if (len == 0) {
+        JS_FreePropertyEnum(ctx, tab, len);
+        return 0;
+    }
+    QjsWireFrame frame;
+    memset(&frame, 0, sizeof(frame));
+    frame.kind = QJS_WFRAME_SLOW_OBJ;
+    frame.obj = JS_DupValue(ctx, val);
+    frame.index = 0;
+    frame.count = len;
+    frame.props = tab;
+    if (unlikely(qjs_wire_push_frame(enc, frame) < 0)) {
+        JS_FreePropertyEnum(ctx, tab, len);
+        JS_FreeValue(ctx, frame.obj);
+        goto oom;
+    }
+    return 1;
+
+oom:
+    JS_ThrowOutOfMemory(ctx);
+    return -1;
+}
+
+int qjs_encode_wire(JSContext *ctx, JSValueConst root, JSClassID dart_class_id,
+                    uint8_t *inline_buf, size_t inline_cap,
+                    size_t external_copy_threshold, QjsWireOutput *out)
+{
+    QjsWireEncoder enc;
+    memset(&enc, 0, sizeof(enc));
+    enc.ctx = ctx;
+    enc.dart_class_id = dart_class_id;
+    enc.external_copy_threshold = external_copy_threshold;
+    enc.buf.data = inline_buf;
+    enc.buf.len = 0;
+    enc.buf.cap = inline_cap;
+    enc.buf.is_heap = 0;
+    enc.obj_map.tab = enc.obj_map.inline_tab;
+    enc.obj_map.cap = 32;
+    enc.atom_map.tab = enc.atom_map.inline_tab;
+    enc.atom_map.cap = 32;
+    enc.frames = enc.inline_frames;
+    enc.frame_cap = 32;
+
+    uint32_t poll_tick = 0;
+    if (qjs_wire_emit_value(&enc, root) < 0)
+        goto fail;
+
+    while (enc.frame_len > 0) {
+        if (unlikely((++poll_tick & 4095) == 0)) {
+            if (__js_poll_interrupts(ctx) < 0)
+                goto fail;
+        }
+        QjsWireFrame *f = &enc.frames[enc.frame_len - 1];
+        if (f->kind == QJS_WFRAME_FAST_ARRAY) {
+            int pushed = 0;
+            while (f->index < f->count) {
+                uint32_t idx = f->index++;
+                JSObject *cur_p = JS_VALUE_GET_OBJ(f->obj);
+                JSValue child;
+                int child_owned = 0;
+                if (likely(cur_p->fast_array && idx < cur_p->u.array.count)) {
+                    child = cur_p->u.array.u.values[idx];
+                } else {
+                    child = JS_GetPropertyUint32(ctx, f->obj, idx);
+                    if (JS_IsException(child))
+                        goto fail;
+                    child_owned = 1;
+                }
+                int rc = qjs_wire_emit_value(&enc, child);
+                if (child_owned)
+                    JS_FreeValue(ctx, child);
+                if (unlikely(rc < 0))
+                    goto fail;
+                if (rc > 0) {
+                    pushed = 1;
+                    break;
+                }
+                if (unlikely((++poll_tick & 4095) == 0)) {
+                    if (__js_poll_interrupts(ctx) < 0)
+                        goto fail;
+                }
+            }
+            if (!pushed) {
+                JS_FreeValue(ctx, f->obj);
+                enc.frame_len--;
+            }
+        } else if (f->kind == QJS_WFRAME_SLOW_ARRAY) {
+            int pushed = 0;
+            while (f->index < f->count) {
+                uint32_t idx = f->index++;
+                JSValue child = JS_GetPropertyUint32(ctx, f->obj, idx);
+                if (JS_IsException(child))
+                    goto fail;
+                int rc = qjs_wire_emit_value(&enc, child);
+                JS_FreeValue(ctx, child);
+                if (unlikely(rc < 0))
+                    goto fail;
+                if (rc > 0) {
+                    pushed = 1;
+                    break;
+                }
+                if (unlikely((++poll_tick & 4095) == 0)) {
+                    if (__js_poll_interrupts(ctx) < 0)
+                        goto fail;
+                }
+            }
+            if (!pushed) {
+                JS_FreeValue(ctx, f->obj);
+                enc.frame_len--;
+            }
+        } else if (f->kind == QJS_WFRAME_FAST_OBJ) {
+            int pushed = 0;
+            JSShapeProperty *prs = get_shape_prop(f->shape);
+            while (f->index < f->count) {
+                uint32_t slot = f->index++;
+                JSAtom atom = prs[slot].atom;
+                if (atom == JS_ATOM_NULL ||
+                    !(prs[slot].flags & JS_PROP_ENUMERABLE) ||
+                    JS_AtomGetKind(ctx, atom) != JS_ATOM_KIND_STRING)
+                    continue;
+                if (unlikely(qjs_wire_emit_key(&enc, atom) < 0))
+                    goto fail;
+                JSObject *cur_p = JS_VALUE_GET_OBJ(f->obj);
+                JSValue child;
+                int child_owned = 0;
+                if (likely(cur_p->shape == f->shape)) {
+                    child = cur_p->prop[slot].u.value;
+                } else {
+                    child = JS_GetProperty(ctx, f->obj, atom);
+                    if (JS_IsException(child))
+                        goto fail;
+                    child_owned = 1;
+                }
+                int rc = qjs_wire_emit_value(&enc, child);
+                if (child_owned)
+                    JS_FreeValue(ctx, child);
+                if (unlikely(rc < 0))
+                    goto fail;
+                if (rc > 0) {
+                    pushed = 1;
+                    break;
+                }
+                if (unlikely((++poll_tick & 4095) == 0)) {
+                    if (__js_poll_interrupts(ctx) < 0)
+                        goto fail;
+                }
+            }
+            if (!pushed) {
+                js_free_shape(ctx->rt, f->shape);
+                JS_FreeValue(ctx, f->obj);
+                enc.frame_len--;
+            }
+        } else {
+            /* QJS_WFRAME_SLOW_OBJ */
+            int pushed = 0;
+            while (f->index < f->count) {
+                JSAtom atom = f->props[f->index++].atom;
+                if (unlikely(qjs_wire_emit_key(&enc, atom) < 0))
+                    goto fail;
+                JSValue child = JS_GetProperty(ctx, f->obj, atom);
+                if (JS_IsException(child))
+                    goto fail;
+                int rc = qjs_wire_emit_value(&enc, child);
+                JS_FreeValue(ctx, child);
+                if (unlikely(rc < 0))
+                    goto fail;
+                if (rc > 0) {
+                    pushed = 1;
+                    break;
+                }
+                if (unlikely((++poll_tick & 4095) == 0)) {
+                    if (__js_poll_interrupts(ctx) < 0)
+                        goto fail;
+                }
+            }
+            if (!pushed) {
+                JS_FreePropertyEnum(ctx, f->props, f->count);
+                JS_FreeValue(ctx, f->obj);
+                enc.frame_len--;
+            }
+        }
+    }
+
+    if (enc.obj_map.is_heap)
+        qjs_wire_libc_free(enc.obj_map.tab);
+    if (enc.atom_map.is_heap)
+        qjs_wire_libc_free(enc.atom_map.tab);
+    if (enc.frames_is_heap)
+        qjs_wire_libc_free(enc.frames);
+    qjs_wire_libc_free(enc.ext_ptrs);
+
+    out->data = enc.buf.data;
+    out->len = enc.buf.len;
+    out->is_heap = enc.buf.is_heap;
+    out->handles = enc.handles;
+    out->handle_count = enc.handle_count;
+    out->ta_data_calls = enc.ta_data_calls;
+    out->ta_copy_calls = enc.ta_copy_calls;
+    out->ta_copy_bytes = enc.ta_copy_bytes;
+    out->memcpy_calls = enc.memcpy_calls;
+    out->memcpy_bytes = enc.memcpy_bytes;
+    return 0;
+
+fail:
+    while (enc.frame_len > 0) {
+        QjsWireFrame *f = &enc.frames[--enc.frame_len];
+        if (f->kind == QJS_WFRAME_FAST_OBJ && f->shape)
+            js_free_shape(ctx->rt, f->shape);
+        else if (f->kind == QJS_WFRAME_SLOW_OBJ && f->props)
+            JS_FreePropertyEnum(ctx, f->props, f->count);
+        JS_FreeValue(ctx, f->obj);
+    }
+    for (uint32_t i = 0; i < enc.handle_count; i++)
+        JS_FreeValue(ctx, enc.handles[i]);
+    qjs_wire_libc_free(enc.handles);
+    for (uint32_t i = 0; i < enc.ext_count; i++)
+        qjs_wire_libc_free(enc.ext_ptrs[i]);
+    qjs_wire_libc_free(enc.ext_ptrs);
+    if (enc.buf.is_heap)
+        qjs_wire_libc_free(enc.buf.data);
+    if (enc.obj_map.is_heap)
+        qjs_wire_libc_free(enc.obj_map.tab);
+    if (enc.atom_map.is_heap)
+        qjs_wire_libc_free(enc.atom_map.tab);
+    if (enc.frames_is_heap)
+        qjs_wire_libc_free(enc.frames);
+    return -1;
 }
 
 static JSValue js_typed_array_get_toStringTag(JSContext *ctx,

@@ -1063,6 +1063,61 @@ JSValue qjs_new_string_latin1(JSContext *ctx, const uint8_t *buf, uint32_t len);
 __attribute__((visibility("hidden")))
 #endif
 JSValue qjs_new_string_utf16(JSContext *ctx, const uint16_t *buf, uint32_t len);
+enum {
+    QJS_WIRE_NULL = 0,
+    QJS_WIRE_FALSE = 1,
+    QJS_WIRE_TRUE = 2,
+    QJS_WIRE_INT32 = 3,
+    QJS_WIRE_FLOAT64 = 4,
+    QJS_WIRE_STR8_TINY = 5,
+    QJS_WIRE_STR8 = 6,
+    QJS_WIRE_STR16 = 7,
+    QJS_WIRE_BIGINT64 = 8,
+    QJS_WIRE_BACKREF = 9,
+    QJS_WIRE_ARRAY = 10,
+    QJS_WIRE_INT32_ARRAY = 11,
+    QJS_WIRE_FLOAT64_ARRAY = 12,
+    QJS_WIRE_OBJECT = 13,
+    QJS_WIRE_KEY_DEF8_TINY = 14,
+    QJS_WIRE_KEY_DEF8 = 15,
+    QJS_WIRE_KEY_DEF16 = 16,
+    QJS_WIRE_KEY_REF_U8 = 17,
+    QJS_WIRE_KEY_REF_U32 = 18,
+    QJS_WIRE_DART_OBJECT = 19,
+    QJS_WIRE_TYPED_ARRAY_INLINE = 20,
+    QJS_WIRE_TYPED_ARRAY_EXTERNAL = 21,
+    QJS_WIRE_ARRAY_BUFFER_INLINE = 22,
+    QJS_WIRE_ARRAY_BUFFER_EXTERNAL = 23,
+    QJS_WIRE_HANDLE = 24,
+};
+
+typedef struct QjsWireOutput {
+    uint8_t *data;
+    size_t len;
+    int is_heap;
+    JSValue *handles;
+    uint32_t handle_count;
+    uint64_t ta_data_calls;
+    uint64_t ta_copy_calls;
+    uint64_t ta_copy_bytes;
+    uint64_t memcpy_calls;
+    uint64_t memcpy_bytes;
+} QjsWireOutput;
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
+JSAtom qjs_new_atom_latin1(JSContext *ctx, const uint8_t *buf, uint32_t len);
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
+JSAtom qjs_new_atom_utf16(JSContext *ctx, const uint16_t *buf, uint32_t len);
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
+int qjs_encode_wire(JSContext *ctx, JSValueConst root, JSClassID dart_class_id,
+                    uint8_t *inline_buf, size_t inline_cap,
+                    size_t external_copy_threshold, QjsWireOutput *out);
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((visibility("hidden")))
 #endif
