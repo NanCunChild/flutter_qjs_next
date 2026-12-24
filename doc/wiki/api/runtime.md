@@ -58,15 +58,16 @@ metrics and bound pool size when multiple runtimes are live.
 ### `callTimeout` Semantics
 
 `callTimeout` is a wall-clock `Duration` checked by QuickJS's interrupt handler
-for each outermost engine call (`jsEval`, `jsCall`, `jsExecutePendingJob`, and
-top-level result conversion). Positive sub-millisecond durations round up to
-`1 ms`; `null` or `<= Duration.zero` disables the timeout. Each Promise job or
-host re-entry gets a fresh window, so it is **per-call**, not cumulative across
-async chunks. QuickJS parser/tokenizer (including string/template literals),
-JSON parse/stringify, BigInt (`pow` / `toString`), interpreter, JS-bytecode call
-entry, and regexp paths poll interrupts. Use
-`JsIsolateRuntime(executionBudget: ...)` or `wallDeadline:` for whole-run limits
-across awaits.
+for each outermost engine call (`jsEval`, `jsCall`, `jsExecutePendingJob` /
+`jsExecutePendingJobs`, and top-level result conversion). Positive
+sub-millisecond durations round up to `1 ms`; `null` or `<= Duration.zero`
+disables the timeout. Each Promise job (including inside batched
+`executePendingJobs()`) or host re-entry gets a fresh window, so it is
+**per-call**, not cumulative across async chunks. QuickJS parser/tokenizer
+(including string/template literals), JSON parse/stringify, BigInt (`pow` /
+`toString`), interpreter, JS-bytecode call entry, and regexp paths poll
+interrupts. Use `JsIsolateRuntime(executionBudget: ...)` or `wallDeadline:` for
+whole-run limits across awaits.
 
 ### `interruptHandle`
 
@@ -191,7 +192,7 @@ qjs.stopDispatch(); // stops the loop cleanly while keeping qjs usable
 await loop;
 ```
 
-Lazily opens an internal `ReceivePort` and drains QuickJS pending jobs until `stopDispatch()`, `close()`, `hardReset()`, or `dispose()` closes the port. Only one `dispatch()` loop may run at a time (calling `dispatch()` concurrently throws `StateError` without disrupting the active loop). Never needed for normal sync `eval`, `setTimeout`, `fetch`, or `awaitPromise()` (and when unused, no `ReceivePort` is allocated at all).
+Lazily opens an internal `ReceivePort`, drains any pre-queued QuickJS pending jobs on startup, and coalesces subsequent wake-ups until `stopDispatch()`, `close()`, `hardReset()`, or `dispose()` closes the port (re-arming after a failing job throws so remaining queued jobs are never stranded). Only one `dispatch()` loop may run at a time (calling `dispatch()` concurrently throws `StateError` without disrupting the active loop). Never needed for normal sync `eval`, `setTimeout`, `fetch`, or `awaitPromise()` (and when unused, no `ReceivePort` is allocated at all).
 
 ## Related
 

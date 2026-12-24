@@ -1,3 +1,29 @@
+## 2.2.1
+
+* **100% API-compatible with `2.0.0` / `2.1.0` / `2.2.0`** — zero breaking changes to `package:flutter_qjs_next/flutter_qjs_next.dart` (28 symbols) or `package:flutter_qjs_next/diagnostics.dart` (12 symbols).
+* **Perf (unified external + raw large buffer pool & lock/eviction hardening):**
+  * Moved `free()` (`munmap` syscalls) and unnecessary `steady_clock::now()` calls out of `g_ext_pool_mu`, added lockless fast-skip on empty small/medium misses, added LRU front-eviction when the small/medium tier is full so stale cold sizes cannot starve hot allocations, and flipped `g_ext_pool_alive` inside the lock during process teardown to eliminate shutdown races.
+  * Unified QuickJS raw large allocations (`>= 64 KiB .. 16 MiB + 64 KiB`, non-Emscripten, non-scrubbed) and stolen `QJS_STEAL_LIBC` buffers (`jsReleaseRawBuffer`, finalizer kind `4`) into the same bounded native pool budget, eliminating repeated `mmap`/`munmap` and cold zero-page faults while preserving `memoryLimit` accounting and `scrub_memory_on_free` semantics.
+* **Perf (fused JS→Dart host callbacks, batched pending jobs & coalesced `dispatch()`):**
+  * Pre-classified `js_channel` host callback arguments into `HostArgRec` (zero FFI calls for primitives, strings, and `DartObject` wrappers), serialized plain objects/arrays in native C via `qjs_encode_wire`, and fast-pathed TypedArray / ArrayBuffer arguments (`< 16 KiB` inline raw copy, `>= 16 KiB` pooled external copy) with detachment-safe pass ordering; encoded primitive host return values via `HostRet` (skipping per-call `new JSValue` heap cells), added direct arity dispatch in `_DartFunction.invoke`, added a zero-allocation flat-list fast path + static tear-offs in `JsRef`, and cached `JSContext → RuntimeOpaque` lookups in `ffi.dart`.
+  * Added batched `jsExecutePendingJobs` so `executePendingJobs()` drains microtask batches in one FFI transition and accounting window while preserving per-job `callTimeout` and `evalCount` semantics.
+  * Coalesced `dispatch()` event-loop wake-ups via `drainScheduled` only when native work is queued, eliminating per-call port backlog buildup when `dispatch()` is active.
+* **Perf (codecs, cache-line isolation & Dart allocation reduction):**
+  * Replaced byte-serial FNV-1a eval-cache hashing with a 4-lane 64-bit word hash; accepted unaligned `const void *` in `qjs_new_string_utf16` / `qjs_new_atom_utf16` to eliminate `std::vector` bounce copies on odd wire offsets.
+  * Used direct typed `Pointer<T>.asTypedList` in `_attachExternalTypedData` (avoiding extra `_ByteBuffer` + view wrapper allocations), removed the `releaseOnce` closure in `_unpackFastResult`, and replaced `Map.entries` iteration with `forEach` in `_encodeFastGraph`.
+  * Added 64-byte cache-line padding between `JSInterruptHandle::metrics` and `mu`/`fast_stop`, accelerated `jsSecureZero` (`SecureZeroMemory` / `memset` + compiler barrier), and added 8-byte SWAR ASCII fast paths to native `TextEncoder` / `TextDecoder`.
+* **Fix (pool waiter recovery, `dispatch()` job draining & error ordering):**
+  * Fixed `JsRuntimePool.release()` losing a dequeued waiter (leaving `acquire()` / `withRuntime()` hanging) if replacement `_create()` throws after a failed reset.
+  * Fixed `QuickJsRuntime.dispatch()` not draining pre-queued jobs present before `dispatch()` started, and re-armed draining after a failing job throws so remaining queued jobs are never stranded.
+  * Fixed `jsReadModuleBytecode` throwing custom-codec errors before `js_end_call` instead of after.
+* **Measured Release (`-O3`) microbenchmarks (`n=7` medians, Linux x64 vs `2.2.0` on the same host):**
+  * JS→Dart host calls: `×1000 (2 ints)` **`465.85 → 198.88 us/op`** (**2.34×**), `×200 (object arg)` **`366.63 → 189.35 us/op`** (**1.94×**), `host echo ×500 (string)` **`251.07 → 127.13 us/op`** (**1.97×**), `×200 (Uint8Array 4 KiB)` **`84.58 us/op`**.
+  * Retained & stolen TypedArrays: retained `32 KiB` **`10.20 → 4.13 us/op`** (**2.47×**), retained `1 MiB` **`112.89 → 65.43 us/op`** (**1.73×**), ephemeral JS allocate `Uint8Array 16 MiB` steal **`698.40 us/op`** (vs `2.2.0` Release 32-seed median `1493.5 us/op`).
+  * Eval cache, jobs, `dispatch()` & Web codecs: cached ~4 KiB script **`11.96 → 8.68 us/op`** (**1.38×**), Promise drain (`1000` jobs) **`506.38 → 452.30 us/op`** (**1.12×**), `eval tiny` with `dispatch()` active **`0.91 → 0.19 us/op`** (**4.79×**), `dispatch()` backlog drain after 20k evals **`49,004 → 138 us`** (**355×**), native `TextEncoder.encode` / `TextDecoder.decode` ASCII 4 KiB **`0.76` / `1.19 us/op`**.
+* **Tests & native sync:**
+  * Added `example/test/bridge_optimizations_test.dart` (23 regression tests covering fused host callbacks, detachment-safe TypedArray args, batched jobs with timeout/error preservation, coalesced `dispatch()`, raw-pool recycling & scrubbing safety, SWAR `TextEncoder`/`TextDecoder`, and `JsRuntimePool.release()` waiter recovery).
+  * Synced all Apple SPM native copies (`sh scripts/sync-native.sh`, `130` FFI exports intact, zero QuickJS/codec symbol leaks).
+
 ## 2.2.0
 
 * **100% API-compatible with `2.0.0` / `2.1.0`** — zero breaking changes to `package:flutter_qjs_next/flutter_qjs_next.dart` (28 symbols) or `package:flutter_qjs_next/diagnostics.dart` (12 symbols).

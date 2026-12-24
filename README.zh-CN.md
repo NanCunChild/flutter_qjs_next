@@ -115,7 +115,7 @@ sendMessage('log', JSON.stringify([1, 2, 3]));
 
 `TypedData`（例如 `Uint8List`）通过批量缓冲区路径映射到 JS TypedArray。  
 `ByteBuffer` 映射到 `ArrayBuffer`。  
-在 `2.2.0` 中，顶层与嵌套在临时对象/数组内独占持有的 JS TypedArray / ArrayBuffer（`>= 16 KiB`）均直接**零拷贝**移交所有权给 Dart GC；Dart→JS TypedArray 采用融合帧内联（`<= 2 KiB`）与分层 LIFO 原生外部缓冲池（`<= 16 MiB`）；`QuickJsRuntime` 上直接 `eval()` 采用单次 FFI 二进制线缆编解码，在大数组与大对象上均已快于 `evalJson()`；内嵌 QuickJS 同步引入独立维护的 Tier 1 + Tier 2 VM 快路径（`cxx/quickjs/qjs_opt_vm.h`）（在 `JsIsolateRuntime` 上仍推荐使用 `evalJson` / `evalJsonBatch` 以单条 JSON 字符串跨 isolate 传输）。
+在 `2.2.0+` 中，顶层与嵌套在临时对象/数组内独占持有的 JS TypedArray / ArrayBuffer（`>= 16 KiB`）均直接**零拷贝**移交所有权给 Dart GC；Dart→JS TypedArray 采用融合帧内联（`<= 2 KiB`）与有界外部 + 原生大块缓冲池（`<= 16 MiB`，`2.2.1` 统一回收 QuickJS 大块及移交 `QJS_STEAL_LIBC` 内存并引入 LRU 淘汰）；`QuickJsRuntime` 上直接 `eval()` 采用单次 FFI 二进制线缆编解码，在大数组与大对象上均已快于 `evalJson()`；`2.2.1` 进一步融合了 JS→Dart 宿主回调参数/返回值封送、批量化 `executePendingJobs()` 并合并 `dispatch()` 唤醒；内嵌 QuickJS 同步引入独立维护的 Tier 1 + Tier 2 VM 快路径（`cxx/quickjs/qjs_opt_vm.h`）（在 `JsIsolateRuntime` 上仍推荐使用 `evalJson` / `evalJsonBatch` 以单条 JSON 字符串跨 isolate 传输）。
 
 ### 事件循环 / Promise
 
@@ -283,6 +283,7 @@ cd example && flutter run
 - **单次 FFI 二进制线缆编解码与融合调用帧（`jsEvalFast` / `jsEvalJsonFast` / `jsCallFast`）**——QuickJS 直连 Latin-1/UTF-16 字符串编解码、延迟 `FREE_OBJECT`（`isLeaf: true`）与迭代式 C↔Dart 二进制线缆编解码器将 `host 调用` 降至 **`0.2 us/op`** Release（Debug `0.4 us/op`，对比 `3261eb4` **6.0×**），`字符串 Dart→JS→Dart` 降至 **`0.3 us/op`** Release（Debug **5.3×**），`eval 大对象` 降至 **`352.6 us/op`** Release（Debug **6.8×**），使 `QuickJsRuntime` 上直接 `eval()` 在大数组与大对象上均比 `evalJson()` 快 **1.7×–2.7×**。
 - **顶层与嵌套零拷贝 TypedArray 移交 + 两层 LIFO 原生缓冲池**——独占持有的临时 `>= 16 KiB` JS TypedArray / ArrayBuffer（无论是顶层返回还是嵌套在临时对象/数组内）直接零拷贝移交 Dart GC（0 拷贝字节）；Dart→JS（`> 2 KiB .. 16 MiB`）与保留的 JS→Dart 复制共享两层 LIFO 原生缓冲池（`<= 2 MiB` × 32 / `16 MiB` + `<= 16 MiB` 单槽 2 秒空闲回收），对比 `3261eb4` Dart→JS 最高 **582×**，JS→Dart 最高 **5694×–8388×**。
 - **QuickJS Tier 1 与 Tier 2 VM 快路径（`cxx/quickjs/qjs_opt_vm.h`）**——TypedArray 操作码内联（`1.30×–1.40×`）、16 槽有界编译字节码 LRU 缓存（`eval 微型` 降至 **`0.2 us/op`** Release / **`0.7 us/op`** Debug），以及源码独立、便于升级的 Tier 2 VM 快路径（`qjs_opt_vm.h`：C 函数直连分发 + `Math.*`/`Array.push`/`pop`/`String.charCodeAt`/`Map`/`Set` 叶子快路径、原始字符串原型查询与驻留 atom `dict[key]`/`dict[key]++`/`str[i]` 快路径，在 Tier 1 之上再提速 **1.14×–1.46×**）。
+- **2.2.1 桥接、缓冲池、宿主回调与 `dispatch()` 优化**——在上述 `2.2.0` 32 种子归档之上，`2.2.1` 将 QuickJS 大块分配（`>= 64 KiB`）与移交的 `QJS_STEAL_LIBC` 缓冲区纳入同一有界池并加入 LRU 队首淘汰与锁外 `free()`（Release `-O3` 中位数：`JS 新建 Uint8Array 16 MiB` 零拷贝移交降至 **`698.4 us/op`**，保留 `32 KiB`/`1 MiB` 提速 **2.47× / 1.73×**）；融合 JS→Dart 宿主回调参数与返回值封送（基础类型/字符串/对象回调提速 **1.94×–2.34×**）；批量化 `executePendingJobs()`（**1.12×**）并合并 `dispatch()` 唤醒（`dispatch()` 活跃时 `eval` 提速 **4.79×**，2 万次调用积压排空提速 **355×**）；同时为原生 `TextEncoder` / `TextDecoder` 增加 8 字节 SWAR ASCII 快路径。
 
 原始日志（完整 32 种子套件输出 + 均值、σ、中位数与 p95）：  
 `benchmark_results/3261eb4/3261eb4_BENCH_RUNS32.txt`，  

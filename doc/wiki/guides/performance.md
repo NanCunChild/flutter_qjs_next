@@ -19,7 +19,7 @@ Creating a QuickJS engine is far more expensive than `eval` on a warm runtime.
 |----------|--------|
 | Small expressions, mixed types, functions, large arrays & nested objects on `QuickJsRuntime` | `eval` (single-FFI fused call frame + iterative binary wire codec + 16-slot compiled eval LRU cache in `2.1.0+`/`2.2.0`; **1.7×–2.7× faster than `evalJson`** on both large arrays and large objects) |
 | Large JSON-like payloads across isolates (`JsIsolateRuntime`) or batched expressions | **`evalJson`** / **`evalJsonBatch`** (fused single-FFI `jsEvalJsonFast` for `<= 64 KiB` on `QuickJsRuntime`; transfers a single JSON string across isolates on `JsIsolateRuntime`) |
-| Binary buffers | TypedArray / `Uint8List` bulk path (ephemeral top-level & nested JS→Dart `>= 16 KiB` buffers are zero-copy stolen in `2.2.0`; Dart→JS reuses inline frames / tiered LIFO pool), not nested JS arrays of numbers |
+| Binary buffers | TypedArray / `Uint8List` bulk path (ephemeral top-level & nested JS→Dart `>= 16 KiB` buffers are zero-copy stolen in `2.2.0+`; `2.2.1` unifies QuickJS raw large blocks & stolen `QJS_STEAL_LIBC` buffers into the bounded LIFO/LRU pool alongside Dart→JS inline frames / pooled buffers), not nested JS arrays of numbers |
 | Same script many times | `compile` once + `evalBytecode` |
 
 **Misuse that burns CPU and memory:** deep `eval` on multi‑MiB graphs, binary as `number[]`, and Dart→JS bulk copies in a tight UI-isolate loop.
@@ -59,7 +59,7 @@ on the small TypedArray calls; large copies and `eval` are unchanged.
 
 ## Jobs
 
-Default `autoExecutePendingJobs: true` drains the job queue after evals. For micro-benchmarks of pure sync work you may disable it; for real apps leave it on unless you pump yourself.
+Default `autoExecutePendingJobs: true` drains the job queue after evals. Since `2.2.1`, `executePendingJobs()` drains microtask batches inside a single native FFI transition (`jsExecutePendingJobs`) while preserving per-job `callTimeout` windows and `evalCount` metrics, and `dispatch()` coalesces wake-ups so high-frequency `eval` calls with `dispatch()` active no longer accumulate an event-loop port backlog. For micro-benchmarks of pure sync work you may disable `autoExecutePendingJobs`; for real apps leave it on unless you pump yourself.
 
 ## Benchmarks in this repo
 
@@ -113,6 +113,14 @@ All snapshots below were collected on the same 22-core Linux x64 host (`Intel Co
 
 In standalone pure-C `-O3` A/B benchmarks (`-DQJS_OPT_VM=0` vs `1` on pinned CPU 0), the upgrade-isolated Tier 2 header (`cxx/quickjs/qjs_opt_vm.h`) adds **1.14×–1.46×** on top of Tier 1 across JS hot loops (`String.charCodeAt` 1.46×, `Array.push+pop` 1.44×, `dict[key]++` 1.39×, `dict[key]=v` 1.34×, `dict[key]` 1.30×, `Math.sqrt+abs` 1.25×, `Math.min+max` 1.22×, `Math.imul` 1.22×, `Array.push` 1.19×, `Set.has` 1.17×, `Math.atan2` 1.16×, `Map.get` 1.14×) with zero regressions on own-property loads (`1.00×`).
 
+### 2.2.1 bridge, pool, host-callback & dispatch highlights
+
+On top of the archived `2.2.0` 32-seed snapshot above, `2.2.1` targets the Dart↔native bridge hot paths (targeted Release `-O3` microbenchmarks, `n=7` medians on the same Linux x64 host vs `2.2.0`):
+
+- **Fused JS→Dart host callbacks (`js_channel`):** pre-classified `HostArgRec` (zero FFI for primitives/strings/`DartObject`), native `qjs_encode_wire` for plain objects/arrays, detachment-safe TypedArray args, `HostRet` primitive returns, direct arity dispatch in `_DartFunction.invoke`, flat-list fast path in `JsRef`, and cached `JSContext → RuntimeOpaque` lookup — `×1000 (2 ints)` **`465.85 → 198.88 us/op`** (**2.34×**), `×200 (object arg)` **`366.63 → 189.35 us/op`** (**1.94×**), `host echo ×500 (string)` **`251.07 → 127.13 us/op`** (**1.97×**).
+- **Unified external + raw large buffer pool:** `free()` (`munmap`) and idle timestamps moved outside `g_ext_pool_mu`, lockless fast-skip on empty small/medium misses, LRU front-eviction, and unified recycling of QuickJS `>= 64 KiB` raw allocations and stolen `QJS_STEAL_LIBC` buffers (`jsReleaseRawBuffer`) plus direct typed `Pointer<T>.asTypedList` — retained `32 KiB` **`10.20 → 4.13 us/op`** (**2.47×**), retained `1 MiB` **`112.89 → 65.43 us/op`** (**1.73×**), ephemeral JS allocate `Uint8Array 16 MiB` steal **`698.40 us/op`**.
+- **Batched jobs, coalesced `dispatch()`, eval-cache hash & Web codecs:** `executePendingJobs()` batches 1000 jobs in **`452.30 us/op`** (vs `506.38`, **1.12×**); coalesced `dispatch()` cuts `eval tiny` with `dispatch()` active from `0.91` to **`0.19 us/op`** (**4.79×**) and 20k-eval backlog drain from `49,004` to **`138 us`** (**355×**); 4-lane 64-bit eval-cache hash speeds up cached ~4 KiB scripts **`11.96 → 8.68 us/op`** (**1.38×**); SWAR 8-byte ASCII fast paths bring native `TextEncoder` / `TextDecoder` 4 KiB ASCII to **`0.76` / `1.19 us/op`**.
+
 The `3261eb4` log is a compatibility baseline. That old implementation cannot
 complete the 16 MiB JS→Dart case in a practical 32-seed run, so that case is
 omitted and its 1 MiB steady cases use two iterations. Use the comparison for
@@ -120,7 +128,7 @@ directional evidence, not product SLOs or exact apples-to-apples ratios.
 
 For TypedArray / ArrayBuffer transfers:
 - **Dart → JS**: buffers `<= 2 KiB` are inlined directly into the fused native
-  call frame, while `> 2 KiB` through `16 MiB` reuse the tiered native external
+  call frame, while `> 2 KiB` through `16 MiB` reuse the bounded native external
   buffer pool; for zero-copy handoff without copying Dart heap memory, allocate
   a transfer buffer directly with `JsTypedArrayTransfer.of(kind, elementCount)`
   from `package:flutter_qjs_next/diagnostics.dart`.
@@ -128,12 +136,15 @@ For TypedArray / ArrayBuffer transfers:
   non-shared, non-resizable, non-scrubbed, slack `<= 64 KiB`) — both top-level
   and nested inside exclusively-owned plain objects / fast arrays — are
   **zero-copy stolen** directly into a Dart GC-owned external `TypedData` view
-  (0 copy bytes, detaching the ephemeral JS buffer). Retained, aliased,
-  sliced-with-large-slack, shared, resizable, or scrubbed buffers fall back to a
-  bulk `memcpy` backed by the tiered native external buffer pool (small/medium
-  `<= 2 MiB` up to 32 entries / `16 MiB` total, plus a single `<= 16 MiB`
-  large-block slot auto-evicted after 2 s idle or on `runGC()` / `dispose()` /
-  `trimNativeHeap()`), preserving full JS mutation isolation and post-`dispose()`
+  via direct typed `Pointer<T>.asTypedList` (0 copy bytes, detaching the
+  ephemeral JS buffer; stolen libc blocks return to the unified raw pool via
+  `jsReleaseRawBuffer` on Dart GC). Retained, aliased, sliced-with-large-slack,
+  shared, resizable, or scrubbed buffers fall back to a bulk `memcpy` backed by
+  the unified two-tier native buffer pool (small/medium `<= 2 MiB` up to 32
+  entries / `16 MiB` total with LIFO lookup + LRU front-eviction, plus a single
+  `<= 16 MiB` large-block slot auto-evicted after 2 s idle or on `runGC()` /
+  `dispose()` / `trimNativeHeap()`, with all `free()` calls performed outside
+  the pool mutex), preserving full JS mutation isolation and post-`dispose()`
   safety.
 
 Bridge operation counters (`readBridgeStatsReport()` from `diagnostics.dart`) are exercised in:

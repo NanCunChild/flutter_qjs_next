@@ -36,7 +36,7 @@
 - `JS_CallInternal`：在两个 JS 字节码入口路径（`JS_CALL_FLAG_GENERATOR` 和 `JS_CLASS_BYTECODE_FUNCTION`，位于非字节码 C 函数分派*之后*，以便异常字符串化和 Promise 拒绝回调在中断后仍能工作）轮询 `js_poll_interrupts(caller_ctx)`。
 - 额外的 `js_poll_interrupts` 位置：源码分词器（`next_token`）、字符串/模板字面量扫描器（`js_parse_string`，以及在 `js_parse_template` 中的 `JS_HasException` 检查）、JSON 分词器/解析器/字符串扫描器（`json_next_token`、`json_parse_value`、`json_parse_string`）、JSON 字符串化器（`JS_ToQuotedString`、`js_json_to_str`）以及 BigInt（`js_bigint_pow`、`js_bigint_to_string1`），此外还有上游解释器和 regexp 的轮询。
 - `qjs_get_typed_array_type`（`quickjs.h` / `quickjs.c`，隐藏可见性）：对 TypedArray（包括子类）进行 O(1) 的内部 `class_id` 查询，避免读取 JS 的 `.constructor.name`。
-- `qjs_encode_wire` / `qjs_steal_array_buffer` 与 Latin-1/UTF-16 辅助函数（`quickjs.h` / `quickjs.c`，隐藏可见性）：供 `cxx/ffi.cpp` 使用的迭代式二进制线缆编解码与零拷贝 TypedArray 移交辅助。
+- `qjs_encode_wire` / `qjs_steal_array_buffer` 与 Latin-1/UTF-16 辅助函数（`quickjs.h` / `quickjs.c`，隐藏可见性）：供 `cxx/ffi.cpp` 使用的迭代式二进制线缆编解码、零拷贝 TypedArray 移交辅助（`QJS_STEAL_LIBC` 经 `jsReleaseRawBuffer` / finalizer kind `4` 归还统一原生大块池）以及支持非对齐 `const void *` 的 UTF-16 字符串/atom 构造函数（`qjs_new_string_utf16` / `qjs_new_atom_utf16`）。
 - Tier 1 VM 内联快路径（`quickjs.c` `JS_CallInternal`）：TypedArray 元素读写内联（`GET_ARRAY_EL_INLINE`、`OP_get_array_el3`、`OP_put_array_el`），以及 `GET_FIELD_INLINE` 中的快数组/TypedArray 非数字属性跳过与 TypedArray/String `.length` 快路径。
 - Tier 2 独立 VM 快路径（**`cxx/quickjs/qjs_opt_vm.h`**）：全部 C 函数直连分发（`Math.*`、`Array.push/pop`、`String.charCodeAt`、`Map.get/has`、`Set.has` 及通用 `JS_CLASS_C_FUNCTION`）、原始字符串原型查询与驻留 atom `dict[key]`/`str[i]` 快路径全部隔离在 `qjs_opt_vm.h` 中，仅在 `JS_CallInternal` 留有 **6 处宏钩子**（零结构体/GC/序列化修改，可用 `-DQJS_OPT_VM=0` 一键关闭），完整钩子清单见 `qjs_opt_vm.h` 文件头注释。
 

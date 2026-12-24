@@ -15,6 +15,7 @@ flutter pub get
 |------|--------|
 | `test/typed_array_test.dart` | TypedArray / ArrayBuffer 封送 |
 | `test/bridge_fast_path_test.dart` | 2.1.0/2.2.0 融合快路径（`eval`、`evalJson`、`call`）、Latin-1/UTF-16 字符串、迭代线缆编解码器、顶层与嵌套 JS→Dart 零拷贝转移、两层 LIFO 缓冲池、多路复用写时复制 isolate IPC 及 QuickJS Tier 1/2 VM 快路径 |
+| `test/bridge_optimizations_test.dart` | 2.2.1 融合 JS→Dart 宿主回调、防 detach 的 TypedArray 参数、批量 `executePendingJobs` 超时与错误语义、合并 `dispatch()` 唤醒、统一原生大块池回收与内存擦除安全、SWAR `TextEncoder`/`TextDecoder` 以及 `JsRuntimePool.release()` 等待者恢复 |
 | `test/bridge_diagnostics_test.dart` | 原生桥接分配/复制计数器 |
 | `test/bridge_counter_benchmark_test.dart` | 代表性桥接路径的计数器基准测试 |
 | `test/leak_and_stress_test.dart` | 任务、池、释放（dispose）、压力测试 |

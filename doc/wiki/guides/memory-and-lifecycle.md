@@ -77,12 +77,12 @@ if (trimNativeHeap()) {
   for reuse, not a leak. A growing `inUseBytes` is live C memory.
 - If RSS grows while `arenaBytes` stays flat, the growth is outside the C heap
   (usually the Dart heap); look there instead.
-- `trimNativeHeap()` asks the allocator to return free pages to the OS.
-  Call it after churning many engines (`dispose()`, hard resets), not per
-  operation. It uses `malloc_trim` (glibc), `mallopt(M_PURGE)` (Android,
-  resolved at runtime; a no-op before Android 9) or
-  `malloc_zone_pressure_relief` (Apple), and returns `false` when nothing was
-  released or on other platforms (Windows).
+- `trimNativeHeap()` drains the process-wide native external / raw large buffer
+  pool and asks the allocator to return free pages to the OS. Call it after
+  churning many engines (`dispose()`, hard resets), not per operation. It uses
+  `malloc_trim` (glibc), `mallopt(M_PURGE)` (Android, resolved at runtime; a
+  no-op before Android 9) or `malloc_zone_pressure_relief` (Apple), and returns
+  `false` when nothing was released or on other platforms (Windows).
 - Only glibc ≥ 2.33 (Linux) reports usage numbers; elsewhere every field is 0
   and `isSupported` is `false`.
 

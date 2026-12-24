@@ -30,7 +30,7 @@ js.autoExecutePendingJobs = false;
 
 ```dart
 js.executePendingJob();           // one
-js.executePendingJobs();          // up to maxJobs (default 10000)
+js.executePendingJobs();          // batched native drain up to maxJobs (default 10000)
 js.hasPendingJobs;
 ```
 
@@ -75,7 +75,7 @@ js.stopDispatch();
 await loop;
 ```
 
-懒加载地打开内部 `ReceivePort` 并消费通知，直到 `stopDispatch()`、`close()`、`hardReset()` 或 `dispose()` 关闭端口。一次只能运行一个 `dispatch()` 循环（并发调用会抛出 `StateError`，且不影响活动循环）。仅在原生/异步路径会通知该端口并且你需要持续执行任务时使用。如果你只使用同步 `eval`、`setTimeout`、`fetch` 或 `awaitPromise`，不要启动 `dispatch()`——未使用时根本不会分配 `ReceivePort`。
+懒加载地打开内部 `ReceivePort`，启动时先排空已入队的任务，并消费合并去重后的唤醒通知，直到 `stopDispatch()`、`close()`、`hardReset()` 或 `dispose()` 关闭端口（若单个任务抛出异常会自动重新调度，确保剩余队列任务不会被遗留）。一次只能运行一个 `dispatch()` 循环（并发调用会抛出 `StateError`，且不影响活动循环）。仅在原生/异步路径会通知该端口并且你需要持续执行任务时使用。如果你只使用同步 `eval`、`setTimeout`、`fetch` 或 `awaitPromise`，不要启动 `dispatch()`——未使用时根本不会分配 `ReceivePort`。
 
 ## 典型的异步求值模式
 

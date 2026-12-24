@@ -73,7 +73,7 @@ if (trimNativeHeap()) {
 - `arenaBytes` 增长而 `inUseBytes` 持平，表示分配器为复用保留的页，并非泄漏。`inUseBytes` 增长才是活跃的 C 内存。
 - 如果 RSS 增长而 `arenaBytes` 持平，则增长位于 C 堆之外
   （通常是 Dart 堆）；请转而检查那里。
-- `trimNativeHeap()` 请求分配器将空闲页归还给操作系统。
+- `trimNativeHeap()` 会先清空进程级原生外部/大块缓冲池，再请求分配器将空闲页归还给操作系统。
   在大量引擎周转（`dispose()`、hard 重置）之后调用它，而不是每次操作都调用。它使用 `malloc_trim`（glibc）、`mallopt(M_PURGE)`（Android，运行时解析；Android 9 之前为空操作）或 `malloc_zone_pressure_relief`（Apple），在没有任何释放或其他平台（Windows）上返回 `false`。
 - 只有 glibc ≥ 2.33（Linux）报告用量数字；其他平台每个字段都是 0
   且 `isSupported` 为 `false`。

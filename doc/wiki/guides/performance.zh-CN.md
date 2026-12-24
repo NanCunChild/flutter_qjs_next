@@ -19,7 +19,7 @@
 |----------|--------|
 | `QuickJsRuntime` 上的小表达式、混合类型、函数、大数组与大对象 | `eval`（`2.1.0+`/`2.2.0` 单次 FFI 融合调用帧 + 迭代式二进制线缆编解码器 + 16 槽编译字节码 LRU 缓存，大数组与大对象上均比 `evalJson` 快 **1.7×–2.7×**） |
 | `JsIsolateRuntime` 上的跨 isolate 大型类 JSON 数据或批量表达式 | **`evalJson`** / **`evalJsonBatch`**（`QuickJsRuntime` 上 `<= 64 KiB` 走单次 FFI 融合 `jsEvalJsonFast`；跨 isolate 仅传输单条 JSON 字符串） |
-| 二进制缓冲区 | TypedArray / `Uint8List` 批量路径（`2.2.0` 对顶层与嵌套临时 `>= 16 KiB` JS→Dart 缓冲区零拷贝移交；Dart→JS 走内联帧 / 两层 LIFO 池），而不是嵌套的 JS 数字数组 |
+| 二进制缓冲区 | TypedArray / `Uint8List` 批量路径（`2.2.0+` 对顶层与嵌套临时 `>= 16 KiB` JS→Dart 缓冲区零拷贝移交；`2.2.1` 将 QuickJS 原生大块与移交的 `QJS_STEAL_LIBC` 内存统一纳入有界 LIFO/LRU 缓冲池，Dart→JS 走内联帧 / 池化缓冲），而不是嵌套的 JS 数字数组 |
 | 同一脚本重复多次 | `compile` 一次 + `evalBytecode` |
 
 **会消耗 CPU 和内存的误用：** 对多 MiB 的图做深层 `eval`、把二进制当作 `number[]`、在紧密的 UI isolate 循环中进行 Dart→JS 批量复制。
@@ -59,8 +59,7 @@ add.dispose();
 
 ## 任务（job）
 
-默认 `autoExecutePendingJobs: true` 会在求值后清空任务队列。对于纯同步工作的微基准测试，
-可以关闭它；对于真实应用，除非你自己驱动，否则请保持开启。
+默认 `autoExecutePendingJobs: true` 会在求值后清空任务队列。自 `2.2.1` 起，`executePendingJobs()` 在单次原生 FFI 切换内批量排空微任务（`jsExecutePendingJobs`），同时完整保留逐任务 `callTimeout` 窗口与 `evalCount` 统计；`dispatch()` 也对唤醒信号做合并去重，开启 `dispatch()` 时高频 `eval` 不再积压事件循环端口消息。对于纯同步工作的微基准测试，可以关闭 `autoExecutePendingJobs`；对于真实应用，除非你自己驱动，否则请保持开启。
 
 ## 本仓库中的基准测试
 
@@ -114,13 +113,21 @@ flutter test test/benchmark_test.dart --dart-define=BENCH_RUNS=1
 
 在独立纯 C `-O3` 绑核 CPU 0 A/B 基准测试（`-DQJS_OPT_VM=0` 对比 `1`）中，源码独立的 Tier 2 头文件（`cxx/quickjs/qjs_opt_vm.h`）在 Tier 1 之上带来 **1.14×–1.46×** 的热循环提速（`String.charCodeAt` 1.46×、`Array.push+pop` 1.44×、`dict[key]++` 1.39×、`dict[key]=v` 1.34×、`dict[key]` 1.30×、`Math.sqrt+abs` 1.25×、`Math.min+max` 1.22×、`Math.imul` 1.22×、`Array.push` 1.19×、`Set.has` 1.17×、`Math.atan2` 1.16×、`Map.get` 1.14×），且对象自有属性读取无回退（`1.00×`）。
 
+### 2.2.1 桥接、缓冲池、宿主回调与 `dispatch()` 优化亮点
+
+在上述 `2.2.0` 32 种子归档之上，`2.2.1` 针对 Dart↔原生桥接热路径做了进一步优化（同一台 Linux x64 宿主，针对性 Release `-O3` 微基准，`n=7` 中位数对比 `2.2.0`）：
+
+- **融合 JS→Dart 宿主回调（`js_channel`）：** 预分类 `HostArgRec`（基础类型/字符串/`DartObject` 零 FFI）、普通对象/数组在 C 侧直接 `qjs_encode_wire`、安全处理 detach 的 TypedArray 参数、`HostRet` 基础类型返回值、`_DartFunction.invoke` 直接参数个数分发、`JsRef` 扁平列表零分配快路径以及 `JSContext → RuntimeOpaque` 缓存——`×1000（2 个 int）` **`465.85 → 198.88 us/op`**（**2.34×**），`×200（对象参数）` **`366.63 → 189.35 us/op`**（**1.94×**），`宿主回显 ×500（字符串）` **`251.07 → 127.13 us/op`**（**1.97×**）。
+- **统一外部 + 原生大块缓冲池：** 将 `free()`（`munmap`）与空闲时间戳移出 `g_ext_pool_mu`、空池未命中无锁快跳、LRU 队首淘汰，并将 QuickJS `>= 64 KiB` 原生大块分配与移交的 `QJS_STEAL_LIBC` 缓冲区（`jsReleaseRawBuffer`）纳入同一有界池预算，叠加直接类型化 `Pointer<T>.asTypedList`——保留 `32 KiB` **`10.20 → 4.13 us/op`**（**2.47×**），保留 `1 MiB` **`112.89 → 65.43 us/op`**（**1.73×**），临时 JS 新建 `Uint8Array 16 MiB` 零拷贝移交降至 **`698.40 us/op`**。
+- **批量任务、合并 `dispatch()`、eval 缓存哈希与 Web 编解码：** `executePendingJobs()` 批量排空 1000 个任务耗时 **`452.30 us/op`**（对比 `506.38`，**1.12×**）；合并 `dispatch()` 唤醒使 `dispatch()` 活跃时的 `eval 微型` 从 `0.91` 降至 **`0.19 us/op`**（**4.79×**），2 万次调用后的积压排空从 `49,004` 降至 **`138 us`**（**355×**）；4 路 64 位字 eval 缓存哈希使 ~4 KiB 缓存脚本求值从 `11.96` 降至 **`8.68 us/op`**（**1.38×**）；8 字节 SWAR ASCII 快路径使原生 `TextEncoder` / `TextDecoder` 处理 4 KiB ASCII 达到 **`0.76` / `1.19 us/op`**。
+
 `3261eb4` 日志是兼容性基线。那个旧实现无法在实用的 32 种子运行中完成
 16 MiB 的 JS→Dart 用例，因此省略了该用例，其 1 MiB 稳态用例使用两次迭代。
 请将对比用于方向性证据，而不是产品 SLO 或精确的同类对比比值。
 
 关于 TypedArray / ArrayBuffer 传输：
-- **Dart → JS**：`<= 2 KiB` 直接内联进融合调用帧，`> 2 KiB` 至 `16 MiB` 复用分层原生外部缓冲区池；如需零拷贝传入，请直接使用 `package:flutter_qjs_next/diagnostics.dart` 中的 `JsTypedArrayTransfer.of(kind, elementCount)` 分配传输缓冲区。
-- **JS → Dart**：独占持有的 JS TypedArray / ArrayBuffer（`>= 16 KiB`、非共享、不可调整大小、未启用内存擦除且未使用余量 `<= 64 KiB`）——无论是顶层返回，还是嵌套在独占持有的普通对象 / 快数组内——均会**零拷贝移交所有权**给 Dart GC 管理的外部 `TypedData`（0 字节拷贝，同时安全 detach 临时 JS 缓冲区）。若缓冲区或其祖先容器仍被 JS 引用、存在多处别名、大余量切片、共享、可调整大小或启用擦除，则回退到由分层原生外部缓冲区池（小中块 `<= 2 MiB` 最多 32 块 / 总计 `16 MiB`，外加 1 个最高 `16 MiB` 单槽大块，空闲 2 秒或在 `runGC()` / `dispose()` / `trimNativeHeap()` 时立即释放）支撑的批量 `memcpy`，完整保证 JS 修改隔离与 `dispose()` 后安全访问。
+- **Dart → JS**：`<= 2 KiB` 直接内联进融合调用帧，`> 2 KiB` 至 `16 MiB` 复用有界原生外部缓冲区池；如需零拷贝传入，请直接使用 `package:flutter_qjs_next/diagnostics.dart` 中的 `JsTypedArrayTransfer.of(kind, elementCount)` 分配传输缓冲区。
+- **JS → Dart**：独占持有的 JS TypedArray / ArrayBuffer（`>= 16 KiB`、非共享、不可调整大小、未启用内存擦除且未使用余量 `<= 64 KiB`）——无论是顶层返回，还是嵌套在独占持有的普通对象 / 快数组内——均会通过直接类型化 `Pointer<T>.asTypedList` **零拷贝移交所有权**给 Dart GC 管理的外部 `TypedData`（0 字节拷贝，同时安全 detach 临时 JS 缓冲区；移交的 libc 内存块在 Dart GC 回收时通过 `jsReleaseRawBuffer` 归还统一原生大块池）。若缓冲区或其祖先容器仍被 JS 引用、存在多处别名、大余量切片、共享、可调整大小或启用擦除，则回退到由统一两层原生缓冲池（小中块 `<= 2 MiB` 最多 32 块 / 总计 `16 MiB`，LIFO 查找 + LRU 队首淘汰，外加 1 个最高 `16 MiB` 单槽大块，空闲 2 秒或在 `runGC()` / `dispose()` / `trimNativeHeap()` 时立即释放，且所有 `free()` 均在池互斥锁外执行）支撑的批量 `memcpy`，完整保证 JS 修改隔离与 `dispose()` 后安全访问。
 
 桥接操作计数器（`diagnostics.dart` 中的 `readBridgeStatsReport()`）在以下测试中得到覆盖：
 

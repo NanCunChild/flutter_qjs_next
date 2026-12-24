@@ -54,13 +54,13 @@ Flutter 进程的限制：
 ### `callTimeout` 语义
 
 `callTimeout` 是由 QuickJS 的中断处理器针对每次最外层引擎调用
-（`jsEval`、`jsCall`、`jsExecutePendingJob` 以及
+（`jsEval`、`jsCall`、`jsExecutePendingJob` / `jsExecutePendingJobs` 以及
 顶层结果转换）检查的挂钟 `Duration`。正的亚毫秒时长会向上舍入到
-`1 ms`；`null` 或 `<= Duration.zero` 会禁用超时。每个 Promise 任务（job）或
-宿主重入都会获得新的窗口，因此它是**按每次调用**计算的，而不是跨
-异步分块累计。QuickJS 解析器/分词器（包括字符串/模板字面量）、
-JSON 解析/字符串化、BigInt（`pow` / `toString`）、解释器、JS 字节码调用
-入口以及正则表达式路径都会轮询中断。跨 await 的整段运行限制请使用
+`1 ms`；`null` 或 `<= Duration.zero` 会禁用超时。每个 Promise 任务（job，
+包括批量 `executePendingJobs()` 内的每个任务）或宿主重入都会获得新的窗口，
+因此它是**按每次调用**计算的，而不是跨异步分块累计。QuickJS 解析器/分词器
+（包括字符串/模板字面量）、JSON 解析/字符串化、BigInt（`pow` / `toString`）、
+解释器、JS 字节码调用入口以及正则表达式路径都会轮询中断。跨 await 的整段运行限制请使用
 `JsIsolateRuntime(executionBudget: ...)` 或 `wallDeadline:`。
 
 ### `interruptHandle`
@@ -186,7 +186,7 @@ qjs.stopDispatch(); // stops the loop cleanly while keeping qjs usable
 await loop;
 ```
 
-惰性打开内部 `ReceivePort` 并排空 QuickJS 待处理任务（job），直到 `stopDispatch()`、`close()`、`hardReset()` 或 `dispose()` 关闭该端口。同一时间只能运行一个 `dispatch()` 循环（并发调用 `dispatch()` 会抛出 `StateError`，且不会干扰活动循环）。对于普通的同步 `eval`、`setTimeout`、`fetch` 或 `awaitPromise()` 从不需要它（未使用时根本不会分配 `ReceivePort`）。
+惰性打开内部 `ReceivePort`，在启动时排空此前已入队的 QuickJS 待处理任务，并对后续唤醒进行合并去重，直到 `stopDispatch()`、`close()`、`hardReset()` 或 `dispose()` 关闭该端口（若某个任务抛出异常会自动重新调度排空，避免后续任务滞留）。同一时间只能运行一个 `dispatch()` 循环（并发调用 `dispatch()` 会抛出 `StateError`，且不会干扰活动循环）。对于普通的同步 `eval`、`setTimeout`、`fetch` 或 `awaitPromise()` 从不需要它（未使用时根本不会分配 `ReceivePort`）。
 
 ## 相关
 

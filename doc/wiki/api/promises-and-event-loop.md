@@ -30,7 +30,7 @@ js.autoExecutePendingJobs = false;
 
 ```dart
 js.executePendingJob();           // one
-js.executePendingJobs();          // up to maxJobs (default 10000)
+js.executePendingJobs();          // batched native drain up to maxJobs (default 10000)
 js.hasPendingJobs;
 ```
 
@@ -79,7 +79,7 @@ js.stopDispatch();
 await loop;
 ```
 
-Lazily opens an internal `ReceivePort` and consumes notifications until `stopDispatch()`, `close()`, `hardReset()`, or `dispose()` closes the port. Only one `dispatch()` loop may run at a time (concurrent calls throw `StateError` without affecting the active loop). Use only when native/async paths notify the port and you need continuous job execution. Do not start `dispatch()` if you only use sync `eval`, `setTimeout`, `fetch`, or `awaitPromise` — when unused, no `ReceivePort` is allocated at all.
+Lazily opens an internal `ReceivePort`, drains any jobs queued before startup, and consumes coalesced wake-ups until `stopDispatch()`, `close()`, `hardReset()`, or `dispose()` closes the port (re-arming if a failing job throws so remaining queued jobs still run). Only one `dispatch()` loop may run at a time (concurrent calls throw `StateError` without affecting the active loop). Use only when native/async paths notify the port and you need continuous job execution. Do not start `dispatch()` if you only use sync `eval`, `setTimeout`, `fetch`, or `awaitPromise` — when unused, no `ReceivePort` is allocated at all.
 
 ## Typical async eval pattern
 

@@ -15,6 +15,7 @@ flutter pub get
 |------|--------|
 | `test/typed_array_test.dart` | TypedArray / ArrayBuffer marshalling |
 | `test/bridge_fast_path_test.dart` | 2.1.0/2.2.0 fused fast path (`eval`, `evalJson`, `call`), Latin-1/UTF-16 strings, iterative wire codec, top-level & nested zero-copy JS→Dart steal, two-tier LIFO pool, multiplexed COW isolate IPC, and QuickJS Tier 1/2 VM fast paths |
+| `test/bridge_optimizations_test.dart` | 2.2.1 fused JS→Dart host callbacks, detachment-safe TypedArray args, batched `executePendingJobs` timeout/error semantics, coalesced `dispatch()`, unified raw-pool recycling & scrubbing safety, SWAR `TextEncoder`/`TextDecoder`, and `JsRuntimePool.release()` waiter recovery |
 | `test/bridge_diagnostics_test.dart` | Native bridge allocation/copy counters |
 | `test/bridge_counter_benchmark_test.dart` | Counter benchmark for representative bridge paths |
 | `test/leak_and_stress_test.dart` | Jobs, pool, dispose, stress |
