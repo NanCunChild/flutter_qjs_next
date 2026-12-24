@@ -21,11 +21,9 @@ void main() {
     final dartBytes = Uint8List(size);
     final length = runtime.eval('(x) => x.length') as JsInvokable;
     final factory = runtime.eval('() => new Uint8Array($size)') as JsInvokable;
-    final retained =
-        runtime.eval(
-              '(() => { const b = new Uint8Array($size); return () => b; })()',
-            )
-            as JsInvokable;
+    final retained = runtime.eval(
+      '(() => { const b = new Uint8Array($size); return () => b; })()',
+    ) as JsInvokable;
     final cases = <String, Map<String, int>>{};
 
     try {
@@ -39,8 +37,8 @@ void main() {
 
       resetBridgeStats();
       expect(retained.invoke(const []), isA<Uint8List>());
-      cases['js_to_dart_typed_array_retained'] = readBridgeStatsReport()
-          .toMap();
+      cases['js_to_dart_typed_array_retained'] =
+          readBridgeStatsReport().toMap();
 
       resetBridgeStats();
       final jsonResult = runtime.evalJson(

@@ -693,11 +693,7 @@ int _encodeFastArg(
     frame.ensureArgCapacity(offset + 21, offset);
     frame.argBytes[offset] = FastArgTag.typedArrayTransfer;
     final data = frame.argData;
-    data.setInt32(
-      offset + 1,
-      jsTypedArrayTransferNativeType(val),
-      Endian.host,
-    );
+    data.setInt32(offset + 1, jsTypedArrayTransferNativeType(val), Endian.host);
     data.setUint64(offset + 5, val.byteLength, Endian.host);
     data.setUint64(offset + 13, ptr.address, Endian.host);
     return offset + 21;
@@ -1170,7 +1166,11 @@ dynamic _decodeWireStream(
           final hidx = data.getUint32(pos, Endian.host);
           pos += 4;
           deferredHandles?.add(
-            _DeferredWireHandle(parent, isListParent ? listIdx : keyOrIndex, hidx),
+            _DeferredWireHandle(
+              parent,
+              isListParent ? listIdx : keyOrIndex,
+              hidx,
+            ),
           );
           val = null;
           break;
@@ -1423,11 +1423,12 @@ dynamic _unpackFastResult(
         final finalizerKind = hdr[5];
         releaseOnce();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
-        final Pointer<NativeFinalizerFunction> finalizer = switch (finalizerKind) {
-          1 => jsFreeBufferFinalizer,
-          2 => jsReleaseExternalBufferFinalizer,
-          _ => malloc.nativeFree,
-        };
+        final Pointer<NativeFinalizerFunction> finalizer =
+            switch (finalizerKind) {
+              1 => jsFreeBufferFinalizer,
+              2 => jsReleaseExternalBufferFinalizer,
+              _ => malloc.nativeFree,
+            };
         final Uint8List bytes;
         try {
           bytes = dataPtr.asTypedList(

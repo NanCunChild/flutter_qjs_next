@@ -30,7 +30,8 @@ void main() {
             '\uFEFFleading-bom',
             '中文测试🚀✨',
             'lone-high-\uD800-and-low-\uDC00-surrogates',
-            'x' * 70000, // > 64 KiB inline buffer -> FAST_RES_STR_LONG (Latin-1)
+            'x' *
+                70000, // > 64 KiB inline buffer -> FAST_RES_STR_LONG (Latin-1)
             '测' * 40000, // > 64 KiB inline buffer -> FAST_RES_STR_LONG (UTF-16)
           ];
           for (final input in cases) {
@@ -38,9 +39,8 @@ void main() {
             expect(out.codeUnits, equals(input.codeUnits));
           }
           // JS string rope (concatenation with RHS > 512 chars).
-          final rope =
-              rt.eval('"a".repeat(600) + "\\u0000" + "测".repeat(600)')
-                  as String;
+          final rope = rt.eval('"a".repeat(600) + "\\u0000" + "测".repeat(600)')
+              as String;
           expect(rope.length, 1201);
           expect(rope.codeUnitAt(600), 0);
           expect(rope.codeUnitAt(601), '测'.codeUnitAt(0));
@@ -57,7 +57,8 @@ void main() {
       () {
         final rt = QuickJsRuntime();
         try {
-          final sink = rt.eval('(fn) => { globalThis._tmp = fn; }') as JsInvokable;
+          final sink =
+              rt.eval('(fn) => { globalThis._tmp = fn; }') as JsInvokable;
           try {
             for (var i = 0; i < 300; i++) {
               sink.invoke([() => i]);
@@ -89,8 +90,7 @@ void main() {
     });
 
     test('decodes homogeneous int32, float64, mixed, and sparse arrays', () {
-      final ints =
-          rt.eval('[0, 1, -1, 2147483647, (-2147483648 | 0)]') as List;
+      final ints = rt.eval('[0, 1, -1, 2147483647, (-2147483648 | 0)]') as List;
       expect(ints, equals([0, 1, -1, 2147483647, -2147483648]));
       expect(ints.every((e) => e is int), isTrue);
       // Must remain a regular growable List<dynamic>, not a TypedData.
@@ -105,16 +105,19 @@ void main() {
       expect(floats[3], double.infinity);
       expect(floats[4], double.negativeInfinity);
 
-      final sparse = rt.eval('(() => { const a = new Array(5); a[2] = 99; return a; })()') as List;
+      final sparse =
+          rt.eval('(() => { const a = new Array(5); a[2] = 99; return a; })()')
+              as List;
       expect(sparse, equals([null, null, 99, null, null]));
 
       final emptySparse = rt.eval('new Array(4)') as List;
       expect(emptySparse, equals([null, null, null, null]));
     });
 
-    test('preserves key order, numeric keys, deleted keys, and excludes symbols', () {
-      final obj =
-          rt.eval('''
+    test(
+        'preserves key order, numeric keys, deleted keys, and excludes symbols',
+        () {
+      final obj = rt.eval('''
         (() => {
           const o = { b: 1, "2": "two", a: 2, "0": "zero", dead: 9 };
           delete o.dead;
@@ -122,8 +125,7 @@ void main() {
           Object.defineProperty(o, "nonEnum", { value: 123, enumerable: false });
           return o;
         })()
-      ''')
-              as Map;
+      ''') as Map;
       expect(obj.keys.toList(), equals(['0', '2', 'b', 'a']));
       expect(obj['0'], 'zero');
       expect(obj['2'], 'two');
@@ -134,8 +136,7 @@ void main() {
     });
 
     test('handles getter mutating ancestor object without crashing', () {
-      final obj =
-          rt.eval('''
+      final obj = rt.eval('''
         (() => {
           const root = {};
           root.first = {
@@ -148,15 +149,13 @@ void main() {
           root.second = 123;
           return root;
         })()
-      ''')
-              as Map;
+      ''') as Map;
       expect((obj['first'] as Map)['g'], 'ok');
       expect(obj['second'], isNull);
     });
 
     test('preserves cycles and diamond sharing in both directions', () {
-      final jsGraph =
-          rt.eval('''
+      final jsGraph = rt.eval('''
         (() => {
           const shared = { tag: "shared" };
           const root = { a: shared, b: shared, list: [] };
@@ -164,19 +163,16 @@ void main() {
           root.list.push(root, shared);
           return root;
         })()
-      ''')
-              as Map;
+      ''') as Map;
       expect(identical(jsGraph['self'], jsGraph), isTrue);
       expect(identical(jsGraph['a'], jsGraph['b']), isTrue);
       final list = jsGraph['list'] as List;
       expect(identical(list[0], jsGraph), isTrue);
       expect(identical(list[1], jsGraph['a']), isTrue);
 
-      final checkCycles =
-          rt.eval('''
+      final checkCycles = rt.eval('''
         (m) => m.self === m && m.a === m.b && m.list[0] === m && m.list[1] === m.a
-      ''')
-              as JsInvokable;
+      ''') as JsInvokable;
       try {
         final shared = <String, dynamic>{'v': 7};
         final dartMap = <String, dynamic>{'a': shared, 'b': shared};
@@ -188,9 +184,10 @@ void main() {
       }
     });
 
-    test('handles 2000-level JS object and 300-level Dart Map iteratively without stack overflow', () {
-      final deepJs =
-          rt.eval('''
+    test(
+        'handles 2000-level JS object and 300-level Dart Map iteratively without stack overflow',
+        () {
+      final deepJs = rt.eval('''
         (() => {
           const root = {};
           let cur = root;
@@ -200,23 +197,20 @@ void main() {
           }
           return root;
         })()
-      ''')
-              as Map;
+      ''') as Map;
       var cur = deepJs;
       for (var i = 0; i < 2000; i++) {
         cur = cur['next'] as Map;
         expect(cur['level'], i);
       }
 
-      final depthCounter =
-          rt.eval('''
+      final depthCounter = rt.eval('''
         (o) => {
           let n = 0, c = o;
           while (c && c.next) { n++; c = c.next; }
           return n;
         }
-      ''')
-              as JsInvokable;
+      ''') as JsInvokable;
       try {
         final root = <String, dynamic>{};
         var tail = root;
@@ -231,9 +225,10 @@ void main() {
       }
     });
 
-    test('resolves embedded handles and cleans up cleanly on handle conversion error', () async {
-      final bundle =
-          rt.eval('''
+    test(
+        'resolves embedded handles and cleans up cleanly on handle conversion error',
+        () async {
+      final bundle = rt.eval('''
         ({
           first: 1,
           fn: (x) => x * 2,
@@ -244,8 +239,7 @@ void main() {
           p: Promise.resolve("done"),
           last: 2,
         })
-      ''')
-              as Map;
+      ''') as Map;
       expect(bundle.keys.toList(), [
         'first',
         'fn',
@@ -287,52 +281,46 @@ void main() {
   });
 
   group('Zero-copy JS -> Dart TypedArray / ArrayBuffer steal', () {
-    test('ephemeral >=16 KiB TypedArray and ArrayBuffer transfer zero-copy and outlive dispose()', () {
+    test(
+        'ephemeral >=16 KiB TypedArray and ArrayBuffer transfer zero-copy and outlive dispose()',
+        () {
       final rt = QuickJsRuntime();
       late Uint8List stolenU8;
       late Float64List stolenF64;
       late Uint8List stolenAb;
       late Uint8List stolenSlice;
       try {
-        final mkU8 =
-            rt.eval('''
+        final mkU8 = rt.eval('''
           () => {
             const a = new Uint8Array(32768);
             a[0] = 0xAB;
             a[32767] = 0xCD;
             return a;
           }
-        ''')
-                as JsInvokable;
-        final mkF64 =
-            rt.eval('''
+        ''') as JsInvokable;
+        final mkF64 = rt.eval('''
           () => {
             const a = new Float64Array(4096);
             a[0] = 3.25;
             a[4095] = -9.5;
             return a;
           }
-        ''')
-                as JsInvokable;
-        final mkAb =
-            rt.eval('''
+        ''') as JsInvokable;
+        final mkAb = rt.eval('''
           () => {
             const ab = new ArrayBuffer(32768);
             new Uint8Array(ab)[123] = 0x5E;
             return ab;
           }
-        ''')
-                as JsInvokable;
-        final mkSlice =
-            rt.eval('''
+        ''') as JsInvokable;
+        final mkSlice = rt.eval('''
           () => {
             const a = new Uint8Array(32768);
             a[16] = 0x11;
             a[32767] = 0x22;
             return a.subarray(16);
           }
-        ''')
-                as JsInvokable;
+        ''') as JsInvokable;
         try {
           resetBridgeStats();
           stolenU8 = mkU8.invoke(const []) as Uint8List;
@@ -376,7 +364,9 @@ void main() {
       expect(stolenSlice.last, 0x22);
     });
 
-    test('retained, large-slack slice, and resizable buffers copy safely without detaching JS', () {
+    test(
+        'retained, large-slack slice, and resizable buffers copy safely without detaching JS',
+        () {
       final rt = QuickJsRuntime();
       try {
         rt.eval('''
@@ -394,17 +384,15 @@ void main() {
 
         // Large-slack subarray (> 64 KiB slack) copies instead of pinning 256 KiB.
         resetBridgeStats();
-        final slackSlice =
-            rt.eval('new Uint8Array(256 * 1024).subarray(0, 16384)')
-                as Uint8List;
+        final slackSlice = rt
+            .eval('new Uint8Array(256 * 1024).subarray(0, 16384)') as Uint8List;
         expect(slackSlice.length, 16384);
         expect(readBridgeStatsReport().copyBytes, 16384);
 
         // Resizable ArrayBuffer is not stolen.
         resetBridgeStats();
-        final rab =
-            rt.eval('new ArrayBuffer(32768, { maxByteLength: 65536 })')
-                as Uint8List;
+        final rab = rt.eval('new ArrayBuffer(32768, { maxByteLength: 65536 })')
+            as Uint8List;
         expect(rab.length, 32768);
         expect(readBridgeStatsReport().memcpyBytes, 32768);
 
@@ -435,7 +423,9 @@ void main() {
   });
 
   group('JsIsolateRuntime multiplexed requests and COW data path', () {
-    test('handles concurrent eval, evalJson, memory queries, plain graphs, and host callbacks', () async {
+    test(
+        'handles concurrent eval, evalJson, memory queries, plain graphs, and host callbacks',
+        () async {
       final iso = JsIsolateRuntime(
         hostFunctions: {
           'echo': (dynamic x) => x,
@@ -453,8 +443,19 @@ void main() {
         final results = await Future.wait<dynamic>([f1, f2, f3, f4]);
         expect((results[0] as List).length, 500);
         expect((results[0] as List).last, 499);
-        expect(results[1], equals({'ok': true, 'nested': [1, 'two', 3.5]}));
-        expect(results[2], equals({'a': 1, 'b': [2, 3], 'c': 'plain'}));
+        expect(
+            results[1],
+            equals({
+              'ok': true,
+              'nested': [1, 'two', 3.5]
+            }));
+        expect(
+            results[2],
+            equals({
+              'a': 1,
+              'b': [2, 3],
+              'c': 'plain'
+            }));
         expect(results[3], 42);
       } finally {
         await iso.dispose();

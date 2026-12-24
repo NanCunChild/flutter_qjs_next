@@ -916,7 +916,10 @@ class JsIsolateRuntime {
     return error;
   }
 
-  Future<dynamic> _sendRequest(SendPort sendPort, Map<dynamic, dynamic> msg) async {
+  Future<dynamic> _sendRequest(
+    SendPort sendPort,
+    Map<dynamic, dynamic> msg,
+  ) async {
     final id = _nextRequestId++;
     final completer = Completer<dynamic>();
     _pendingRequests[id] = completer;

@@ -737,9 +737,7 @@ final Pointer<Int32> Function(Pointer<JSRuntime>) _jsRuntimeFreedCountPtr =
 final int Function(Pointer<JSRuntime>, Pointer<IntPtr>, int)
 _jsDrainFreedDartObjects = _qjsLib
     .lookup<
-      NativeFunction<
-        Size Function(Pointer<JSRuntime>, Pointer<IntPtr>, Size)
-      >
+      NativeFunction<Size Function(Pointer<JSRuntime>, Pointer<IntPtr>, Size)>
     >('jsDrainFreedDartObjects')
     .asFunction(isLeaf: true);
 
@@ -811,12 +809,7 @@ class RuntimeOpaque {
   final int? memoryLimit;
   final Pointer<Int32> freedCountPtr;
   int? _dartObjectClassId;
-  RuntimeOpaque(
-    this._channel,
-    this.port,
-    this.memoryLimit,
-    this.freedCountPtr,
-  );
+  RuntimeOpaque(this._channel, this.port, this.memoryLimit, this.freedCountPtr);
 
   int? get dartObjectClassId => _dartObjectClassId;
 
