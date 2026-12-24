@@ -627,4 +627,219 @@ void main() {
       }
     });
   });
+
+  group('QuickJS Tier 1 VM fast paths', () {
+    test(
+        'TypedArray element read/write, .length, OOB/detach/resize, and prototype overrides remain spec-compliant',
+        () {
+      final rt = QuickJsRuntime();
+      try {
+        // 1. All integer & float TypedArray element reads/writes + clamping + wrapping.
+        expect(rt.eval('''
+          (() => {
+            const u8 = new Uint8Array(8);
+            const u8c = new Uint8ClampedArray(4);
+            const i8 = new Int8Array(4);
+            const i16 = new Int16Array(4);
+            const u16 = new Uint16Array(4);
+            const i32 = new Int32Array(4);
+            const u32 = new Uint32Array(4);
+            const f32 = new Float32Array(4);
+            const f64 = new Float64Array(4);
+            for (let i = 0; i < u8.length; i++) u8[i] = i * 50;
+            u8c[0] = -10; u8c[1] = 0; u8c[2] = 128; u8c[3] = 999;
+            i8[0] = 127; i8[1] = 128; i8[2] = -129; i8[3] = 255;
+            i16[0] = 32768; u16[0] = -1;
+            i32[0] = -1; u32[0] = -1;
+            f32[0] = 1.5; f32[1] = 7;
+            f64[0] = -3.25; f64[1] = 42;
+            let sum = 0;
+            for (let i = 0; i < u8.length; i++) sum += u8[i];
+            return {
+              sum,
+              u8c: Array.from(u8c),
+              i8: Array.from(i8),
+              i16_0: i16[0],
+              u16_0: u16[0],
+              i32_0: i32[0],
+              u32_0: u32[0],
+              f32: [f32[0], f32[1]],
+              f64: [f64[0], f64[1]],
+              oobNeg: u8[-1],
+              oobHi: u8[u8.length],
+              bigErr: (() => {
+                const bi = new BigInt64Array(2);
+                bi[0] = 123n;
+                let threw = false;
+                try { bi[1] = 5; } catch (e) { threw = e instanceof TypeError; }
+                return bi[0] === 123n && threw;
+              })(),
+            };
+          })()
+        '''), {
+          'sum': (0 + 50 + 100 + 150 + 200 + 250 + 44 + 94),
+          'u8c': [0, 0, 128, 255],
+          'i8': [127, -128, 127, -1],
+          'i16_0': -32768,
+          'u16_0': 65535,
+          'i32_0': -1,
+          'u32_0': 4294967295,
+          'f32': [1.5, 7.0],
+          'f64': [-3.25, 42.0],
+          'oobNeg': null,
+          'oobHi': null,
+          'bigErr': true,
+        });
+
+        // 2. Detached & resized ArrayBuffer updates .length and OOB cleanly.
+        expect(rt.eval('''
+          (() => {
+            const ab = new ArrayBuffer(16);
+            const u8 = new Uint8Array(ab);
+            u8[0] = 77;
+            const moved = ab.transfer();
+            const detachedLen = u8.length;
+            const detachedRead = u8[0];
+            u8[0] = 99;
+
+            const rab = new ArrayBuffer(16, { maxByteLength: 32 });
+            const ru8 = new Uint8Array(rab);
+            ru8[10] = 55;
+            rab.resize(4);
+            return {
+              detachedLen,
+              detachedRead,
+              movedLen: moved.byteLength,
+              rabLen: ru8.length,
+              rabOob: ru8[10],
+            };
+          })()
+        '''), {
+          'detachedLen': 0,
+          'detachedRead': null,
+          'movedLen': 16,
+          'rabLen': 4,
+          'rabOob': null,
+        });
+
+        // 3. Canonical numeric index strings on TypedArrays never hit prototype,
+        //    while non-numeric methods (subarray/push) & string.length fast paths work.
+        expect(rt.eval('''
+          (() => {
+            const u8 = new Uint8Array([10, 20, 30]);
+            const arr = [];
+            for (let i = 0; i < 5; i++) arr.push(i);
+            const rope = 'a'.repeat(80) + 'b'.repeat(80);
+            Object.prototype['-0'] = 1;
+            Object.prototype['1.5'] = 2;
+            Object.prototype['NaN'] = 3;
+            Object.prototype['Infinity'] = 4;
+            try {
+              return {
+                sub: Array.from(u8.subarray(1)),
+                arrLen: arr.length,
+                ropeLen: rope.length,
+                sLen: 'hello'.length,
+                m0: u8['-0'],
+                f15: u8['1.5'],
+                nanP: u8['NaN'],
+                infP: u8['Infinity'],
+              };
+            } finally {
+              delete Object.prototype['-0'];
+              delete Object.prototype['1.5'];
+              delete Object.prototype['NaN'];
+              delete Object.prototype['Infinity'];
+            }
+          })()
+        '''), {
+          'sub': [20, 30],
+          'arrLen': 5,
+          'ropeLen': 160,
+          'sLen': 5,
+          'm0': null,
+          'f15': null,
+          'nanP': null,
+          'infP': null,
+        });
+
+        // 4. Custom shadowed own length and overridden TypedArray.prototype.length.
+        expect(rt.eval('''
+          (() => {
+            const u8 = new Uint8Array(4);
+            Object.defineProperty(u8, 'length', { value: 999 });
+            const ownOverride = u8.length;
+            const taProto = Object.getPrototypeOf(Uint8Array.prototype);
+            const origDesc = Object.getOwnPropertyDescriptor(taProto, 'length');
+            Object.defineProperty(taProto, 'length', {
+              configurable: true,
+              get() { return 777; },
+            });
+            let protoOverride;
+            try {
+              protoOverride = new Uint8Array(4).length;
+            } finally {
+              Object.defineProperty(taProto, 'length', origDesc);
+            }
+            return {
+              ownOverride,
+              protoOverride,
+              restored: new Uint8Array(4).length,
+            };
+          })()
+        '''), {'ownOverride': 999, 'protoOverride': 777, 'restored': 4});
+      } finally {
+        rt.dispose();
+      }
+    });
+
+    test(
+        'compiled eval bytecode cache preserves let redeclaration, sourceUrl, GC/reset, and re-entrancy',
+        () {
+      final rt = QuickJsRuntime();
+      try {
+        for (var i = 0; i < 20; i++) {
+          expect(rt.eval('1 + 2'), 3);
+          expect(rt.evalJson('({k: 42})'), {'k': 42});
+        }
+
+        // Redeclaring top-level lexical binding must still throw on cached bytecode.
+        expect(rt.eval('let __cachedLex = 10; __cachedLex'), 10);
+        expect(
+          () => rt.eval('let __cachedLex = 10; __cachedLex'),
+          throwsA(isA<JsError>()),
+        );
+
+        // Distinct sourceUrls produce distinct stack frames.
+        JsError? errA;
+        JsError? errB;
+        try {
+          rt.eval('throw new Error("boom")', sourceUrl: 'alpha.js');
+        } on JsError catch (e) {
+          errA = e;
+        }
+        try {
+          rt.eval('throw new Error("boom")', sourceUrl: 'beta.js');
+        } on JsError catch (e) {
+          errB = e;
+        }
+        expect(errA?.stack, contains('alpha.js'));
+        expect(errB?.stack, contains('beta.js'));
+
+        // Re-entrant host callback triggering runGC() during cached script execution.
+        rt.onMessage('flushCache', (_) {
+          rt.runGC();
+          return rt.eval('20 + 22');
+        });
+        expect(rt.eval('sendMessage("flushCache", "")'), 42);
+        expect(rt.eval('sendMessage("flushCache", "")'), 42);
+
+        // Soft reset clears old context's cached bytecodes cleanly.
+        rt.softReset();
+        expect(rt.eval('let __cachedLex = 99; __cachedLex'), 99);
+      } finally {
+        rt.dispose();
+      }
+    });
+  });
 }

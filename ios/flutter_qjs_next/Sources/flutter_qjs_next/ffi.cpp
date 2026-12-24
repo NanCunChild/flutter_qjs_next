@@ -16,6 +16,7 @@
 #include <mutex>
 #include <new>
 #include <stdlib.h>
+#include <string>
 #include <string.h>
 #include <time.h>
 #include <vector>
@@ -671,6 +672,21 @@ extern "C"
     js_scrub_malloc_usable_size,
   };
 
+  static constexpr size_t kEvalCacheEntries = 16;
+  static constexpr size_t kEvalCacheMaxSourceBytes = 4096;
+
+  struct EvalCacheEntry {
+    JSContext *ctx = nullptr;
+    int32_t eval_flags = 0;
+    int32_t strip_flags = 0;
+    bool is_default_filename = true;
+    uint64_t hash = 0;
+    uint64_t last_use = 0;
+    std::string filename;
+    std::string source;
+    JSValue bfunc = JS_UNDEFINED;
+  };
+
   struct RuntimeOpaque {
     JSChannel *channel;
     int64_t timeout_us; /* us, 0 = off */
@@ -686,7 +702,147 @@ extern "C"
     bool cpu_clock_started;
     int32_t freed_dart_count;
     std::vector<uintptr_t> freed_dart_objects;
+    uint64_t eval_cache_clock = 0;
+    EvalCacheEntry eval_cache[kEvalCacheEntries];
   };
+
+  static void js_eval_cache_clear_ctx(RuntimeOpaque *op, JSContext *ctx)
+  {
+    if (!op)
+      return;
+    for (size_t i = 0; i < kEvalCacheEntries; ++i) {
+      EvalCacheEntry &e = op->eval_cache[i];
+      if (e.ctx != nullptr && (ctx == nullptr || e.ctx == ctx)) {
+        JS_FreeValue(e.ctx, e.bfunc);
+        e.ctx = nullptr;
+        e.bfunc = JS_UNDEFINED;
+        e.hash = 0;
+        e.last_use = 0;
+        e.source.clear();
+        e.filename.clear();
+      }
+    }
+  }
+
+  static uint64_t js_eval_cache_hash(const char *input, size_t input_len,
+                                     const char *filename, size_t fname_len,
+                                     int32_t eval_flags, int32_t strip_flags)
+  {
+    uint64_t h = 14695981039346656037ULL;
+    auto mix_byte = [&](uint8_t b) {
+      h ^= b;
+      h *= 1099511628211ULL;
+    };
+    uint64_t meta = (static_cast<uint64_t>(static_cast<uint32_t>(eval_flags)) << 32) |
+                    static_cast<uint32_t>(strip_flags);
+    for (int i = 0; i < 8; ++i)
+      mix_byte(static_cast<uint8_t>((meta >> (i * 8)) & 0xFF));
+    for (size_t i = 0; i < fname_len; ++i)
+      mix_byte(static_cast<uint8_t>(filename[i]));
+    mix_byte(0xFF);
+    for (size_t i = 0; i < input_len; ++i)
+      mix_byte(static_cast<uint8_t>(input[i]));
+    return h ? h : 1;
+  }
+
+  static const char kDefaultEvalFilename[] = "<eval>";
+
+  static JSValue js_eval_cached(JSContext *ctx, const char *input,
+                                size_t input_len, const char *filename,
+                                int32_t eval_flags)
+  {
+    const char *fname = filename ? filename : kDefaultEvalFilename;
+    if ((eval_flags & JS_EVAL_TYPE_MASK) != JS_EVAL_TYPE_GLOBAL ||
+        (eval_flags & JS_EVAL_FLAG_COMPILE_ONLY) != 0 ||
+        input_len == 0 || input_len > kEvalCacheMaxSourceBytes) {
+      return JS_Eval(ctx, input, input_len, fname, eval_flags);
+    }
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    auto *op = static_cast<RuntimeOpaque *>(JS_GetRuntimeOpaque(rt));
+    if (!op || op->scrub_memory_on_free) {
+      return JS_Eval(ctx, input, input_len, fname, eval_flags);
+    }
+    int32_t strip_flags = JS_GetStripInfo(rt);
+    bool is_default_fn = (filename == nullptr);
+    size_t fname_len = is_default_fn ? 0 : strlen(filename);
+    uint64_t hash = js_eval_cache_hash(input, input_len,
+                                       is_default_fn ? "" : filename, fname_len,
+                                       eval_flags, strip_flags);
+
+    /* Probe 16-slot LRU cache */
+    size_t victim = 0;
+    uint64_t oldest_use = UINT64_MAX;
+    for (size_t i = 0; i < kEvalCacheEntries; ++i) {
+      EvalCacheEntry &e = op->eval_cache[i];
+      if (e.ctx == ctx && e.hash == hash && e.eval_flags == eval_flags &&
+          e.strip_flags == strip_flags &&
+          e.is_default_filename == is_default_fn &&
+          e.source.size() == input_len &&
+          (is_default_fn ||
+           (e.filename.size() == fname_len &&
+            memcmp(e.filename.data(), filename, fname_len) == 0)) &&
+          memcmp(e.source.data(), input, input_len) == 0) {
+        e.last_use = ++op->eval_cache_clock;
+        /* Dup BEFORE running in case nested eval evicts/clears this slot. */
+        JSValue dup = JS_DupValue(ctx, e.bfunc);
+        return JS_EvalFunction(ctx, dup);
+      }
+      if (e.ctx == nullptr) {
+        if (oldest_use > 0) {
+          victim = i;
+          oldest_use = 0;
+        }
+      } else if (e.last_use < oldest_use) {
+        oldest_use = e.last_use;
+        victim = i;
+      }
+    }
+
+    /* Flush cache under heap pressure so tight memoryLimit callers never OOM. */
+    bool allow_insert = true;
+    if (op->tracker && op->tracker->active) {
+      int64_t lim = op->tracker->active->malloc_limit.load(std::memory_order_relaxed);
+      int64_t cur = op->tracker->active->malloc_bytes.load(std::memory_order_relaxed);
+      if (lim > 0 && cur >= lim - (lim >> 2)) {
+        js_eval_cache_clear_ctx(op, ctx);
+        allow_insert = false;
+      }
+    }
+
+    JSValue compiled =
+        JS_Eval(ctx, input, input_len, fname, eval_flags | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(compiled))
+      return compiled;
+    if (allow_insert && JS_VALUE_GET_TAG(compiled) == JS_TAG_FUNCTION_BYTECODE) {
+      EvalCacheEntry &slot = op->eval_cache[victim];
+      if (slot.ctx != nullptr) {
+        JS_FreeValue(slot.ctx, slot.bfunc);
+        slot.ctx = nullptr;
+        slot.bfunc = JS_UNDEFINED;
+      }
+      try {
+        slot.source.assign(input, input_len);
+        if (is_default_fn) {
+          slot.filename.clear();
+        } else {
+          slot.filename.assign(filename, fname_len);
+        }
+        slot.ctx = ctx;
+        slot.eval_flags = eval_flags;
+        slot.strip_flags = strip_flags;
+        slot.is_default_filename = is_default_fn;
+        slot.hash = hash;
+        slot.last_use = ++op->eval_cache_clock;
+        slot.bfunc = JS_DupValue(ctx, compiled);
+      } catch (...) {
+        slot.ctx = nullptr;
+        slot.bfunc = JS_UNDEFINED;
+        slot.source.clear();
+        slot.filename.clear();
+      }
+    }
+    return JS_EvalFunction(ctx, compiled);
+  }
 
   static int32_t js_interrupt_effective_reason_locked(JSInterruptHandle *handle,
                                                       int64_t now_us,
@@ -1356,6 +1512,10 @@ extern "C"
 
   DLLEXPORT void jsRunGC(JSRuntime *rt)
   {
+    if (rt) {
+      auto *opaque = static_cast<RuntimeOpaque *>(JS_GetRuntimeOpaque(rt));
+      js_eval_cache_clear_ctx(opaque, nullptr);
+    }
     JS_RunGC(rt);
     js_ext_buf_pool_drain_large();
   }
@@ -1449,6 +1609,7 @@ extern "C"
     RuntimeOpaque *opaque = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
     RuntimeAllocTracker *tracker = opaque ? opaque->tracker : nullptr;
     if (opaque) {
+      js_eval_cache_clear_ctx(opaque, nullptr);
       if (opaque->call_depth > 0) {
         opaque->call_depth = 1;
         js_end_call(rt);
@@ -1485,6 +1646,11 @@ extern "C"
 
   DLLEXPORT void jsFreeContext(JSContext *ctx)
   {
+    if (ctx) {
+      JSRuntime *rt = JS_GetRuntime(ctx);
+      auto *opaque = static_cast<RuntimeOpaque *>(JS_GetRuntimeOpaque(rt));
+      js_eval_cache_clear_ctx(opaque, ctx);
+    }
     JS_FreeContext(ctx);
     js_ext_buf_pool_drain_large();
   }
@@ -1544,8 +1710,6 @@ extern "C"
   {
     js_end_call(JS_GetRuntime(ctx));
   }
-
-  static const char kDefaultEvalFilename[] = "<eval>";
 
   DLLEXPORT JSValue *jsEval(JSContext *ctx, const char *input, size_t input_len, const char *filename, int32_t eval_flags)
   {
@@ -2387,9 +2551,7 @@ extern "C"
   {
     JSRuntime *rt = JS_GetRuntime(ctx);
     js_begin_call(rt);
-    JSValue val = JS_Eval(ctx, input, input_len,
-                          filename ? filename : kDefaultEvalFilename,
-                          eval_flags);
+    JSValue val = js_eval_cached(ctx, input, input_len, filename, eval_flags);
     js_pack_fast_result(ctx, val, dart_class_id, res_buf, res_cap);
     js_end_call(rt);
   }
@@ -2400,9 +2562,8 @@ extern "C"
   {
     JSRuntime *rt = JS_GetRuntime(ctx);
     js_begin_call(rt);
-    JSValue val = JS_Eval(ctx, input, input_len,
-                          filename ? filename : kDefaultEvalFilename,
-                          JS_EVAL_TYPE_GLOBAL);
+    JSValue val =
+        js_eval_cached(ctx, input, input_len, filename, JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(val)) {
       js_pack_fast_result(ctx, val, 0, res_buf, res_cap);
       js_end_call(rt);

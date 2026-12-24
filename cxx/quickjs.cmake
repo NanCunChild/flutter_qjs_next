@@ -51,6 +51,9 @@ endif()
 target_compile_options(quickjs PRIVATE "-DCONFIG_VERSION=\"${QUICKJS_VERSION}\"")
 # DUMP_LEAKS enables runtime leak detection asserts; only in Debug builds.
 target_compile_options(quickjs PRIVATE "$<$<CONFIG:Debug>:-DDUMP_LEAKS>")
+# Ensure non-Debug GCC/Clang builds (notably Android NDK) optimize QuickJS at -O3.
+target_compile_options(quickjs PRIVATE
+    "$<$<AND:$<NOT:$<CONFIG:Debug>>,$<OR:$<C_COMPILER_ID:GNU>,$<C_COMPILER_ID:Clang>>>:-O3>")
 
 if(MSVC)
     # https://github.com/ekibun/flutter_qjs/issues/7

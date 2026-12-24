@@ -1341,6 +1341,7 @@ static JSValue js_typed_array_constructor_ta(JSContext *ctx,
                                              int classid, uint32_t len);
 static BOOL typed_array_is_oob(JSObject *p);
 static int js_typed_array_get_length_unsafe(JSContext *ctx, JSValueConst obj);
+static JSValue js_typed_array_get_length(JSContext *ctx, JSValueConst this_val);
 static JSValue JS_ThrowTypeErrorDetachedArrayBuffer(JSContext *ctx);
 static JSValue JS_ThrowTypeErrorArrayBufferOOB(JSContext *ctx);
 static JSVarRef *js_create_var_ref(JSContext *ctx, BOOL is_lexical);
@@ -19207,17 +19208,53 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                         prs = find_own_property(&pr, p, atom);          \
                         if (prs) {                                      \
                             /* found */                                 \
-                            if (unlikely(prs->flags & JS_PROP_TMASK))   \
-                                    goto name ## _slow_path;            \
+                            if (unlikely(prs->flags & JS_PROP_TMASK)) { \
+                                if (is_length &&                        \
+                                    (prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET && \
+                                    pr->u.getset.getter != NULL &&      \
+                                    pr->u.getset.getter->class_id == JS_CLASS_C_FUNCTION && \
+                                    pr->u.getset.getter->u.cfunc.cproto == JS_CFUNC_getter && \
+                                    pr->u.getset.getter->u.cfunc.c_function.getter == js_typed_array_get_length) { \
+                                    JSObject *recv = JS_VALUE_GET_OBJ(sp[-1]); \
+                                    if (likely(recv->class_id >= JS_CLASS_UINT8C_ARRAY && \
+                                               recv->class_id <= JS_CLASS_FLOAT64_ARRAY)) { \
+                                        val = JS_NewInt32(ctx, recv->u.array.count); \
+                                        break;                          \
+                                    }                                   \
+                                }                                       \
+                                goto name ## _slow_path;                \
+                            }                                           \
                             val = JS_DupValue(ctx, pr->u.value);        \
                             break;                                      \
                         }                                               \
                         if (unlikely(p->is_exotic)) {                   \
-                            /* XXX: should avoid the slow path for arrays \
-                               and typed arrays by ensuring that 'prop' is \
-                               not numeric */                           \
-                            obj = JS_MKPTR(JS_TAG_OBJECT, p);           \
-                            goto name ## _slow_path;                    \
+                            if (p->fast_array && !__JS_AtomIsTaggedInt(atom)) { \
+                                if (p->class_id == JS_CLASS_ARRAY) {    \
+                                    /* non-integer prop on fast array */ \
+                                } else if (p->class_id >= JS_CLASS_UINT8C_ARRAY && \
+                                           p->class_id <= JS_CLASS_FLOAT64_ARRAY) { \
+                                    if (!is_length) {                   \
+                                        JSAtomStruct *a = rt->atom_array[atom]; \
+                                        if (a->atom_type == JS_ATOM_TYPE_STRING && a->len > 0) { \
+                                            int c0 = string_get(a, 0);  \
+                                            if ((c0 >= '0' && c0 <= '9') || c0 == '-' || \
+                                                atom == JS_ATOM_NaN ||  \
+                                                atom == JS_ATOM_Infinity || \
+                                                atom == JS_ATOM_minus_Infinity || \
+                                                atom == JS_ATOM_minus_zero) { \
+                                                obj = JS_MKPTR(JS_TAG_OBJECT, p); \
+                                                goto name ## _slow_path; \
+                                            }                           \
+                                        }                               \
+                                    }                                   \
+                                } else {                                \
+                                    obj = JS_MKPTR(JS_TAG_OBJECT, p);   \
+                                    goto name ## _slow_path;            \
+                                }                                       \
+                            } else {                                    \
+                                obj = JS_MKPTR(JS_TAG_OBJECT, p);       \
+                                goto name ## _slow_path;                \
+                            }                                           \
                         }                                               \
                         p = p->shape->proto;                            \
                         if (!p) {                                       \
@@ -19225,6 +19262,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                             break;                                      \
                         }                                               \
                     }                                                   \
+                } else if (is_length && JS_VALUE_GET_TAG(obj) == JS_TAG_STRING) { \
+                    val = JS_NewInt32(ctx, JS_VALUE_GET_STRING(obj)->len); \
+                } else if (is_length && JS_VALUE_GET_TAG(obj) == JS_TAG_STRING_ROPE) { \
+                    val = JS_NewInt32(ctx, JS_VALUE_GET_STRING_ROPE(obj)->len); \
                 } else {                                                \
                 name ## _slow_path:                                     \
                     sf->cur_pc = pc;                                    \
@@ -19486,11 +19527,46 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                            JS_VALUE_GET_TAG(prop) == JS_TAG_INT)) {     \
                     p = JS_VALUE_GET_OBJ(obj);                          \
                     idx = JS_VALUE_GET_INT(prop);                       \
-                    if (unlikely(p->class_id != JS_CLASS_ARRAY))        \
+                    if (likely(p->class_id == JS_CLASS_ARRAY)) {        \
+                        if (unlikely(idx >= p->u.array.count))          \
+                            goto name ## _slow_path;                    \
+                        val = JS_DupValue(ctx, p->u.array.u.values[idx]); \
+                    } else if (p->class_id >= JS_CLASS_UINT8C_ARRAY &&  \
+                               p->class_id <= JS_CLASS_FLOAT64_ARRAY) { \
+                        if (unlikely(idx >= p->u.array.count))          \
+                            goto name ## _slow_path;                    \
+                        switch (p->class_id) {                          \
+                        case JS_CLASS_UINT8C_ARRAY:                     \
+                        case JS_CLASS_UINT8_ARRAY:                      \
+                            val = JS_NewInt32(ctx, p->u.array.u.uint8_ptr[idx]); \
+                            break;                                      \
+                        case JS_CLASS_INT8_ARRAY:                       \
+                            val = JS_NewInt32(ctx, p->u.array.u.int8_ptr[idx]); \
+                            break;                                      \
+                        case JS_CLASS_INT16_ARRAY:                      \
+                            val = JS_NewInt32(ctx, p->u.array.u.int16_ptr[idx]); \
+                            break;                                      \
+                        case JS_CLASS_UINT16_ARRAY:                     \
+                            val = JS_NewInt32(ctx, p->u.array.u.uint16_ptr[idx]); \
+                            break;                                      \
+                        case JS_CLASS_INT32_ARRAY:                      \
+                            val = JS_NewInt32(ctx, p->u.array.u.int32_ptr[idx]); \
+                            break;                                      \
+                        case JS_CLASS_UINT32_ARRAY:                     \
+                            val = JS_NewUint32(ctx, p->u.array.u.uint32_ptr[idx]); \
+                            break;                                      \
+                        case JS_CLASS_FLOAT32_ARRAY:                    \
+                            val = __JS_NewFloat64(ctx, p->u.array.u.float_ptr[idx]); \
+                            break;                                      \
+                        case JS_CLASS_FLOAT64_ARRAY:                    \
+                            val = __JS_NewFloat64(ctx, p->u.array.u.double_ptr[idx]); \
+                            break;                                      \
+                        default:                                        \
+                            goto name ## _slow_path;                    \
+                        }                                               \
+                    } else {                                            \
                         goto name ## _slow_path;                        \
-                    if (unlikely(idx >= p->u.array.count))              \
-                        goto name ## _slow_path;                        \
-                    val = JS_DupValue(ctx, p->u.array.u.values[idx]);   \
+                    }                                                   \
                 } else {                                                \
                     name ## _slow_path:                                 \
                     sf->cur_pc = pc;                                    \
@@ -19530,11 +19606,46 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                            JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_INT)) {
                     p = JS_VALUE_GET_OBJ(sp[-2]);
                     idx = JS_VALUE_GET_INT(sp[-1]);
-                    if (unlikely(p->class_id != JS_CLASS_ARRAY))
+                    if (likely(p->class_id == JS_CLASS_ARRAY)) {
+                        if (unlikely(idx >= p->u.array.count))
+                            goto get_array_el3_slow_path;
+                        val = JS_DupValue(ctx, p->u.array.u.values[idx]);
+                    } else if (p->class_id >= JS_CLASS_UINT8C_ARRAY &&
+                               p->class_id <= JS_CLASS_FLOAT64_ARRAY) {
+                        if (unlikely(idx >= p->u.array.count))
+                            goto get_array_el3_slow_path;
+                        switch (p->class_id) {
+                        case JS_CLASS_UINT8C_ARRAY:
+                        case JS_CLASS_UINT8_ARRAY:
+                            val = JS_NewInt32(ctx, p->u.array.u.uint8_ptr[idx]);
+                            break;
+                        case JS_CLASS_INT8_ARRAY:
+                            val = JS_NewInt32(ctx, p->u.array.u.int8_ptr[idx]);
+                            break;
+                        case JS_CLASS_INT16_ARRAY:
+                            val = JS_NewInt32(ctx, p->u.array.u.int16_ptr[idx]);
+                            break;
+                        case JS_CLASS_UINT16_ARRAY:
+                            val = JS_NewInt32(ctx, p->u.array.u.uint16_ptr[idx]);
+                            break;
+                        case JS_CLASS_INT32_ARRAY:
+                            val = JS_NewInt32(ctx, p->u.array.u.int32_ptr[idx]);
+                            break;
+                        case JS_CLASS_UINT32_ARRAY:
+                            val = JS_NewUint32(ctx, p->u.array.u.uint32_ptr[idx]);
+                            break;
+                        case JS_CLASS_FLOAT32_ARRAY:
+                            val = __JS_NewFloat64(ctx, p->u.array.u.float_ptr[idx]);
+                            break;
+                        case JS_CLASS_FLOAT64_ARRAY:
+                            val = __JS_NewFloat64(ctx, p->u.array.u.double_ptr[idx]);
+                            break;
+                        default:
+                            goto get_array_el3_slow_path;
+                        }
+                    } else {
                         goto get_array_el3_slow_path;
-                    if (unlikely(idx >= p->u.array.count))
-                        goto get_array_el3_slow_path;
-                    val = JS_DupValue(ctx, p->u.array.u.values[idx]);
+                    }
                 } else {
                 get_array_el3_slow_path:
                     switch (JS_VALUE_GET_TAG(sp[-1])) {
@@ -19634,31 +19745,78 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                            JS_VALUE_GET_TAG(sp[-2]) == JS_TAG_INT)) {
                     p = JS_VALUE_GET_OBJ(sp[-3]);
                     idx = JS_VALUE_GET_INT(sp[-2]);
-                    if (unlikely(p->class_id != JS_CLASS_ARRAY))
-                        goto put_array_el_slow_path;
-                    if (unlikely(idx >= (uint32_t)p->u.array.count)) {
-                        uint32_t new_len, array_len;
-                        if (unlikely(idx != (uint32_t)p->u.array.count ||
-                                     !p->fast_array ||
-                                     !can_extend_fast_array(p))) {
-                            goto put_array_el_slow_path;
-                        }
-                        if (likely(JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT))
-                            goto put_array_el_slow_path;
-                        /* cannot overflow otherwise the length would not be an integer */
-                        new_len = idx + 1;
-                        if (unlikely(new_len > p->u.array.u1.size))
-                            goto put_array_el_slow_path;
-                        array_len = JS_VALUE_GET_INT(p->prop[0].u.value);
-                        if (new_len > array_len) {
-                            if (unlikely(!(get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE)))
+                    if (likely(p->class_id == JS_CLASS_ARRAY)) {
+                        if (unlikely(idx >= (uint32_t)p->u.array.count)) {
+                            uint32_t new_len, array_len;
+                            if (unlikely(idx != (uint32_t)p->u.array.count ||
+                                         !p->fast_array ||
+                                         !can_extend_fast_array(p))) {
                                 goto put_array_el_slow_path;
-                            p->prop[0].u.value = JS_NewInt32(ctx, new_len);
+                            }
+                            if (unlikely(JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT))
+                                goto put_array_el_slow_path;
+                            /* cannot overflow otherwise the length would not be an integer */
+                            new_len = idx + 1;
+                            if (unlikely(new_len > p->u.array.u1.size))
+                                goto put_array_el_slow_path;
+                            array_len = JS_VALUE_GET_INT(p->prop[0].u.value);
+                            if (new_len > array_len) {
+                                if (unlikely(!(get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE)))
+                                    goto put_array_el_slow_path;
+                                p->prop[0].u.value = JS_NewInt32(ctx, new_len);
+                            }
+                            p->u.array.count = new_len;
+                            p->u.array.u.values[idx] = sp[-1];
+                        } else {
+                            set_value(ctx, &p->u.array.u.values[idx], sp[-1]);
                         }
-                        p->u.array.count = new_len;
-                        p->u.array.u.values[idx] = sp[-1];
+                    } else if (p->class_id >= JS_CLASS_UINT8C_ARRAY &&
+                               p->class_id <= JS_CLASS_FLOAT64_ARRAY) {
+                        uint32_t vtag = JS_VALUE_GET_TAG(sp[-1]);
+                        if (unlikely(idx >= (uint32_t)p->u.array.count))
+                            goto put_array_el_slow_path;
+                        if (likely(vtag == JS_TAG_INT)) {
+                            int32_t iv = JS_VALUE_GET_INT(sp[-1]);
+                            switch (p->class_id) {
+                            case JS_CLASS_UINT8C_ARRAY:
+                                p->u.array.u.uint8_ptr[idx] =
+                                    (uint8_t)(iv < 0 ? 0 : (iv > 255 ? 255 : iv));
+                                break;
+                            case JS_CLASS_INT8_ARRAY:
+                            case JS_CLASS_UINT8_ARRAY:
+                                p->u.array.u.uint8_ptr[idx] = (uint8_t)iv;
+                                break;
+                            case JS_CLASS_INT16_ARRAY:
+                            case JS_CLASS_UINT16_ARRAY:
+                                p->u.array.u.uint16_ptr[idx] = (uint16_t)iv;
+                                break;
+                            case JS_CLASS_INT32_ARRAY:
+                            case JS_CLASS_UINT32_ARRAY:
+                                p->u.array.u.uint32_ptr[idx] = (uint32_t)iv;
+                                break;
+                            case JS_CLASS_FLOAT32_ARRAY:
+                                p->u.array.u.float_ptr[idx] = (float)iv;
+                                break;
+                            case JS_CLASS_FLOAT64_ARRAY:
+                                p->u.array.u.double_ptr[idx] = (double)iv;
+                                break;
+                            default:
+                                goto put_array_el_slow_path;
+                            }
+                        } else if (JS_TAG_IS_FLOAT64(vtag)) {
+                            double dv = JS_VALUE_GET_FLOAT64(sp[-1]);
+                            if (p->class_id == JS_CLASS_FLOAT64_ARRAY) {
+                                p->u.array.u.double_ptr[idx] = dv;
+                            } else if (p->class_id == JS_CLASS_FLOAT32_ARRAY) {
+                                p->u.array.u.float_ptr[idx] = (float)dv;
+                            } else {
+                                goto put_array_el_slow_path;
+                            }
+                        } else {
+                            goto put_array_el_slow_path;
+                        }
                     } else {
-                        set_value(ctx, &p->u.array.u.values[idx], sp[-1]);
+                        goto put_array_el_slow_path;
                     }
                     JS_FreeValue(ctx, sp[-3]);
                     sp -= 3;
