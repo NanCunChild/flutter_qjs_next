@@ -1,3 +1,20 @@
+## 2.2.0
+
+* **100% API-compatible with `2.0.0` / `2.1.0`** — zero breaking changes to `package:flutter_qjs_next/flutter_qjs_next.dart` (28 symbols) or `package:flutter_qjs_next/diagnostics.dart` (12 symbols).
+* **Perf (bridge review hardening & nested zero-copy steal):**
+  * Connected `evalJson()` to the same fused single-FFI call frame (`jsEvalJsonFast`, `<= 64 KiB` single-FFI fast path) and updated all EN/zh-CN docs and Dartdoc to clarify that `QuickJsRuntime.eval()` outperforms `evalJson()` on large arrays and nested objects.
+  * Eliminated cold `malloc`/page-fault overhead on Dart→JS TypedData/ArrayBuffer calls: buffers `<= 2 KiB` are inlined directly into `FastBridgeFrame`, while `> 2 KiB .. 16 MiB` reuse the tiered native external buffer pool (`jsAllocPooledBuffer` / `jsFreePooledBuffer`) with round-trip `QJS_STEAL_POOLED` support.
+  * Upgraded `JsExternalBufferPool` to a two-tier LIFO design: small/medium tier `<= 2 MiB` raised to `32` entries / `16 MiB` total with reverse LIFO exact-size lookup (preserving L3 cache locality and slashing steady-state variance), plus a dedicated single-slot `<= 16 MiB` large tier auto-evicted after 2 s idle or immediately on `runGC()` / `dispose()` / `trimNativeHeap()`.
+  * Extended zero-copy JS→Dart TypedArray ownership steal (`qjs_steal_array_buffer`) into the iterative binary wire codec (`qjs_encode_wire` with `QjsWireExternalOps` and ancestor-chain exclusivity tracking), so ephemeral nested objects/arrays like `{ data: new Uint8Array(1048576) }` transfer with **0 copies / 0 `memcpy`**, while retained/aliased containers safely copy via the tiered external buffer pool.
+* **Perf (QuickJS Tier 1 & Tier 2 VM execution optimizations):**
+  * **Tier 1 (`cxx/quickjs/quickjs.c`, `cxx/ffi.cpp`, `cxx/quickjs.cmake`):** inline TypedArray element access in `GET_ARRAY_EL_INLINE`, `OP_get_array_el3`, and `OP_put_array_el` (**1.30×–1.40×** faster in pure-C `-O3` TypedArray loops); non-numeric property skip for fast arrays/TypedArrays + `OP_get_length` fast path for TypedArrays and strings/ropes; bounded 16-slot per-context compiled eval script LRU cache (`<= 4 KiB` global scripts, disabled under `scrub_memory_on_free`, cleared on GC/teardown/`>= 75%` `memoryLimit`); enabled `-O3` for non-Debug GCC/Clang builds (`cxx/quickjs.cmake`).
+  * **Tier 2 (`cxx/quickjs/qjs_opt_vm.h`, standalone & upgrade-isolated):** isolated all Tier 2 VM fast paths in a single standalone header with **zero** struct/GC/bytecode-format changes and only 6 toggleable (`-DQJS_OPT_VM=0`) macro hooks inside `JS_CallInternal()`: direct C-function call dispatch bypassing the 512-byte recursive `JS_CallInternal` trampoline plus leaf fast paths (`Math.*` `f_f`/`f_f_f`/`min`/`max`/`imul`, fast `Array.push`/`pop`, `String.charCodeAt`, `Map.get`/`has`, `Set.has`), primitive `JS_TAG_STRING` / rope prototype method lookup, and interned-atom `dict[key]` / `dict[key] = v` / `dict[key]++` / `str[i]` fast paths (**1.14×–1.46×** faster across real-world JS hot loops on top of Tier 1).
+* **Benchmarks, CI & tests:**
+  * Updated `example/lib/benchmark_runner.dart` to report `median`, `p95`, `min`, `max`, and median MiB/s alongside mean ± σ, and added benchmarks for uncached `eval`, small `evalJson`, nested TypedArray steal/retained, and QuickJS VM hot loops.
+  * Expanded `example/test/bridge_fast_path_test.dart` with adversarial regression tests for tiered pool eviction, nested steal/retained isolation, eval cache invalidation/re-entrancy, and all Tier 1 & Tier 2 VM fast paths.
+  * Hardened `.github/workflows/ci.yml` with Gradle dependency caching (`gradle/actions/setup-gradle@v4`) on Android and `fail-fast: false` across platform matrices.
+  * Synced all Apple SPM native copies (`sh scripts/sync-native.sh`, `128` FFI exports intact, zero QuickJS/codec symbol leaks).
+
 ## 2.1.0
 
 * **100% API-compatible with `2.0.0`** — zero breaking changes to `package:flutter_qjs_next/flutter_qjs_next.dart` (28 symbols) or `package:flutter_qjs_next/diagnostics.dart` (12 symbols).
