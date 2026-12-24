@@ -550,7 +550,7 @@ List<BenchmarkResult> runFlutterQjsBenchmarks({
       nestedRetained.dispose();
     }
 
-    // --- 5c) QuickJS VM Tier 1 hot loops (TypedArray opcodes + array methods) ---
+    // --- 5c) QuickJS VM Tier 1 & Tier 2 hot loops ---
     final taLoop = runtime.eval('''
       (() => {
         const buf = new Uint8Array(65536);
@@ -573,6 +573,30 @@ List<BenchmarkResult> runFlutterQjsBenchmarks({
         return out.length;
       }
     ''') as JsInvokable;
+    final dictHistLoop = runtime.eval('''
+      (() => {
+        const hist = {a:0,b:0,c:0,d:0,e:0,f:0,g:0,h:0};
+        const keys = Object.keys(hist);
+        return () => {
+          for (let i = 0; i < $length; i++) hist[keys[i & 7]]++;
+          return hist.a;
+        };
+      })()
+    ''') as JsInvokable;
+    final builtinMathStrLoop = runtime.eval('''
+      (() => {
+        const str = 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ__';
+        const mp = new Map();
+        for (let i = 0; i < 64; i++) mp.set(i, i * 3);
+        return () => {
+          let s = 0;
+          for (let i = 0; i < $length; i++) {
+            s += str.charCodeAt(i & 63) + Math.min(i, 5000) + mp.get(i & 63);
+          }
+          return s;
+        };
+      })()
+    ''') as JsInvokable;
     try {
       bench('QJS VM: TypedArray sum+write (65536 B)', () {
         taLoop.invoke(const []);
@@ -580,9 +604,17 @@ List<BenchmarkResult> runFlutterQjsBenchmarks({
       bench('QJS VM: Array.push + method loop ($length)', () {
         arrMethodLoop.invoke(const []);
       });
+      bench('QJS VM: dict[key]++ histogram ($length)', () {
+        dictHistLoop.invoke(const []);
+      });
+      bench('QJS VM: charCodeAt+Math+Map.get ($length)', () {
+        builtinMathStrLoop.invoke(const []);
+      });
     } finally {
       taLoop.dispose();
       arrMethodLoop.dispose();
+      dictHistLoop.dispose();
+      builtinMathStrLoop.dispose();
     }
 
     // --- 6) Native memcpy only ---

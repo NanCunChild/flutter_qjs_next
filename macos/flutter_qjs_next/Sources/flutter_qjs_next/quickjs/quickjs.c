@@ -17810,6 +17810,8 @@ typedef enum {
 #pragma GCC diagnostic ignored "-Wunused-label"
 #endif
 
+#include "qjs_opt_vm.h"
+
 /* argv[] is modified if (flags & JS_CALL_FLAG_COPY_ARGV) = 0. */
 static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                                JSValueConst this_obj, JSValueConst new_target,
@@ -18270,8 +18272,15 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             has_call_argc:
                 call_argv = sp - call_argc;
                 sf->cur_pc = pc;
-                ret_val = JS_CallInternal(ctx, call_argv[-1], JS_UNDEFINED,
-                                          JS_UNDEFINED, call_argc, call_argv, 0);
+                if (QJS_OPT_IS_CFUNC(call_argv[-1])) {
+                    ret_val = QJS_OPT_CALL_CFUNC_PLAIN(
+                        ctx, call_argv[-1], call_argc,
+                        (JSValueConst *)call_argv);
+                } else {
+                    ret_val = JS_CallInternal(ctx, call_argv[-1], JS_UNDEFINED,
+                                              JS_UNDEFINED, call_argc,
+                                              call_argv, 0);
+                }
                 if (unlikely(JS_IsException(ret_val)))
                     goto exception;
                 if (opcode == OP_tail_call)
@@ -18306,8 +18315,15 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 pc += 2;
                 call_argv = sp - call_argc;
                 sf->cur_pc = pc;
-                ret_val = JS_CallInternal(ctx, call_argv[-1], call_argv[-2],
-                                          JS_UNDEFINED, call_argc, call_argv, 0);
+                if (QJS_OPT_IS_CFUNC(call_argv[-1])) {
+                    ret_val = QJS_OPT_CALL_CFUNC_METHOD(
+                        ctx, call_argv[-1], call_argv[-2], call_argc,
+                        (JSValueConst *)call_argv);
+                } else {
+                    ret_val = JS_CallInternal(ctx, call_argv[-1], call_argv[-2],
+                                              JS_UNDEFINED, call_argc,
+                                              call_argv, 0);
+                }
                 if (unlikely(JS_IsException(ret_val)))
                     goto exception;
                 if (opcode == OP_tail_call_method)
@@ -19262,10 +19278,18 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                             break;                                      \
                         }                                               \
                     }                                                   \
-                } else if (is_length && JS_VALUE_GET_TAG(obj) == JS_TAG_STRING) { \
-                    val = JS_NewInt32(ctx, JS_VALUE_GET_STRING(obj)->len); \
-                } else if (is_length && JS_VALUE_GET_TAG(obj) == JS_TAG_STRING_ROPE) { \
-                    val = JS_NewInt32(ctx, JS_VALUE_GET_STRING_ROPE(obj)->len); \
+                } else if (JS_VALUE_GET_TAG(obj) == JS_TAG_STRING) {    \
+                    if (is_length) {                                    \
+                        val = JS_NewInt32(ctx, JS_VALUE_GET_STRING(obj)->len); \
+                    } else if (!QJS_OPT_GET_STRING_PROP_FAST(ctx, atom, &val)) { \
+                        goto name ## _slow_path;                        \
+                    }                                                   \
+                } else if (JS_VALUE_GET_TAG(obj) == JS_TAG_STRING_ROPE) { \
+                    if (is_length) {                                    \
+                        val = JS_NewInt32(ctx, JS_VALUE_GET_STRING_ROPE(obj)->len); \
+                    } else if (!QJS_OPT_GET_STRING_PROP_FAST(ctx, atom, &val)) { \
+                        goto name ## _slow_path;                        \
+                    }                                                   \
                 } else {                                                \
                 name ## _slow_path:                                     \
                     sf->cur_pc = pc;                                    \
@@ -19567,6 +19591,15 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     } else {                                            \
                         goto name ## _slow_path;                        \
                     }                                                   \
+                } else if (QJS_OPT_GET_ARRAY_EL_EXTRA(ctx, rt, obj, prop, &val)) { \
+                    JS_FreeValue(ctx, prop);                            \
+                    if (unlikely(JS_IsException(val))) {                \
+                        if (keep)                                       \
+                            sp[-1] = JS_UNDEFINED;                      \
+                        else                                            \
+                            sp--;                                       \
+                        goto exception;                                 \
+                    }                                                   \
                 } else {                                                \
                     name ## _slow_path:                                 \
                     sf->cur_pc = pc;                                    \
@@ -19646,6 +19679,9 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     } else {
                         goto get_array_el3_slow_path;
                     }
+                } else if (QJS_OPT_GET_ARRAY_EL_EXTRA(ctx, rt, sp[-2], sp[-1], &val)) {
+                    if (unlikely(JS_IsException(val)))
+                        goto exception;
                 } else {
                 get_array_el3_slow_path:
                     switch (JS_VALUE_GET_TAG(sp[-1])) {
@@ -19818,6 +19854,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     } else {
                         goto put_array_el_slow_path;
                     }
+                    JS_FreeValue(ctx, sp[-3]);
+                    sp -= 3;
+                } else if (QJS_OPT_PUT_ARRAY_EL_STR(ctx, rt, sp[-3], sp[-2], sp[-1])) {
+                    JS_FreeValue(ctx, sp[-2]);
                     JS_FreeValue(ctx, sp[-3]);
                     sp -= 3;
                 } else {

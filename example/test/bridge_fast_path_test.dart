@@ -841,5 +841,644 @@ void main() {
         rt.dispose();
       }
     });
+
+    test(
+        'property lookup, prototype chains, descriptor transitions, and invalidation',
+        () {
+      final rt = QuickJsRuntime();
+      try {
+        // 1. Monomorphic own GET + PUT + bimorphic (2-shape) + megamorphic (4-shape)
+        expect(rt.eval('''
+          (() => {
+            function sumAndBump(arr) {
+              let s = 0;
+              for (let r = 0; r < 20; r++) {
+                for (let i = 0; i < arr.length; i++) {
+                  const o = arr[i];
+                  s += o.x + o.y;
+                  o.x = o.x + 1;
+                }
+              }
+              return s;
+            }
+            const mono = [{x:1, y:2}, {x:3, y:4}, {x:5, y:6}];
+            const sMono = sumAndBump(mono);
+            const bi = [{x:1, y:2, a:0}, {b:0, x:3, y:4}, {x:5, y:6, a:1}];
+            const sBi = sumAndBump(bi);
+            const mega = [
+              {a:1, x:1, y:2}, {b:1, c:2, x:3, y:4},
+              {x:5, d:1, y:6}, {e:1, f:2, g:3, x:7, y:8}
+            ];
+            const sMega = sumAndBump(mega);
+            return [sMono, mono[0].x, sBi, bi[1].x, sMega, mega[3].x];
+          })()
+        '''), [990, 21, 990, 23, 1480, 27]);
+
+        // 2. Prototype depth-1 & depth-2 dispatch + live prototype value mutation
+        //    + own-property shadowing + intermediate prototype shadowing
+        expect(rt.eval('''
+          (() => {
+            class Base {
+              compute(k) { return this.x * 10 + k; }
+            }
+            class Derived extends Base {
+              constructor(x) { super(); this.x = x; }
+            }
+            const a = new Derived(2);
+            const b = new Derived(3);
+            function callCompute(obj) {
+              let s = 0;
+              for (let i = 0; i < 10; i++) s += obj.compute(1);
+              return s;
+            }
+            const r1 = callCompute(a); // 10 * 21 = 210
+
+            // Live method replacement on Base.prototype (same shape, value mutated)
+            Base.prototype.compute = function(k) { return this.x * 100 + k; };
+            const r2 = callCompute(a); // 10 * 201 = 2010
+
+            // Intermediate prototype shadowing (Derived.prototype shadows Base.prototype)
+            Derived.prototype.compute = function(k) { return this.x * 1000 + k; };
+            const r3 = callCompute(a); // 10 * 2001 = 20010
+
+            // Own-property shadowing on `a` only (sibling `b` still uses Derived.prototype)
+            a.compute = function(k) { return 77 + k; };
+            const r4a = callCompute(a); // 10 * 78 = 780
+            const r4b = callCompute(b); // 10 * 3001 = 30010
+
+            // Delete shadowing properties (unwinds back to Base.prototype)
+            delete a.compute;
+            delete Derived.prototype.compute;
+            const r5 = callCompute(a); // 10 * 201 = 2010
+
+            return [r1, r2, r3, r4a, r4b, r5];
+          })()
+        '''), [210, 2010, 20010, 780, 30010, 2010]);
+
+        // 3. Delete + compact_properties (re-indexes property slots!)
+        expect(rt.eval('''
+          (() => {
+            const obj = {
+              p0:0, p1:1, p2:2, p3:3, p4:4, p5:5, p6:6, p7:7,
+              p8:8, p9:9, p10:10, p11:11, p12:12, p13:13, p14:14, p15:15
+            };
+            function read15(o) { return o.p15; }
+            function write15(o, v) { o.p15 = v; }
+            let before = 0;
+            for (let i = 0; i < 10; i++) {
+              before = read15(obj);
+              write15(obj, 15 + i);
+            }
+            // Delete 10 of 16 properties to trigger compact_properties()
+            for (let i = 0; i < 10; i++) delete obj['p' + i];
+            const afterDelete = read15(obj); // 24
+            write15(obj, 999);
+            const afterWrite = read15(obj); // 999
+            delete obj.p15;
+            const afterDelete15 = read15(obj); // undefined
+            return [before, afterDelete, afterWrite, afterDelete15 === undefined];
+          })()
+        '''), [23, 24, 999, true]);
+
+        // 4. Descriptor transitions: writable->false, freeze, data<->getter/setter
+        expect(rt.eval('''
+          (() => {
+            'use strict';
+            const obj = { x: 10, y: 20 };
+            function getX(o) { return o.x; }
+            function setX(o, v) { o.x = v; }
+            for (let i = 0; i < 10; i++) { setX(obj, i); getX(obj); }
+            // Make non-writable -> strict PUT must throw TypeError
+            Object.defineProperty(obj, 'x', { writable: false });
+            let threwReadOnly = false;
+            try { setX(obj, 123); } catch (e) { threwReadOnly = e instanceof TypeError; }
+            const afterRo = getX(obj); // 9
+
+            // Convert own data prop to getter/setter
+            let backing = 50;
+            let getCalls = 0, setCalls = 0;
+            Object.defineProperty(obj, 'x', {
+              configurable: true,
+              get() { getCalls++; return backing; },
+              set(v) { setCalls++; backing = v * 2; }
+            });
+            const g1 = getX(obj);
+            setX(obj, 30);
+            const g2 = getX(obj);
+
+            // Convert back to writable data prop
+            Object.defineProperty(obj, 'x', { value: 7, writable: true, configurable: true });
+            setX(obj, 8);
+            const g3 = getX(obj);
+
+            // Freeze -> strict PUT must throw TypeError
+            const f = { x: 1 };
+            for (let i = 0; i < 10; i++) setX(f, i + 1);
+            Object.freeze(f);
+            let threwFrozen = false;
+            try { setX(f, 99); } catch (e) { threwFrozen = e instanceof TypeError; }
+
+            return [threwReadOnly, afterRo, g1, g2, getCalls, setCalls, g3, threwFrozen, f.x];
+          })()
+        '''), [true, 9, 50, 60, 2, 1, 8, true, 10]);
+
+        // 5. Sloppy-mode non-writable PUT must silently fail, not write
+        expect(rt.eval('''
+          (function() {
+            var o = { x: 1 };
+            function setX(obj, v) { obj.x = v; }
+            for (var i = 0; i < 10; i++) setX(o, i);
+            Object.defineProperty(o, 'x', { writable: false });
+            setX(o, 999);
+            return o.x;
+          })()
+        '''), 9);
+
+        // 6. Prototype descriptor data -> getter, Object.setPrototypeOf, and Proxy proto
+        expect(rt.eval('''
+          (() => {
+            const p1 = { m: 10 };
+            const p2 = { m: 20 };
+            const mid = Object.create(p1);
+            const obj = Object.create(mid);
+            obj.tag = 3;
+            function readM(o) { return o.m; }
+            let sum = 0;
+            for (let i = 0; i < 10; i++) sum += readM(obj); // 100
+
+            // Mutate p1.m from data to getter
+            Object.defineProperty(p1, 'm', {
+              configurable: true,
+              get() { return this.tag * 100; }
+            });
+            const fromGetter = readM(obj); // 300
+
+            // Change intermediate prototype's prototype (depth-2 invalidation)
+            Object.setPrototypeOf(mid, p2);
+            const fromP2 = readM(obj); // 20
+
+            // Change receiver prototype to a Proxy
+            const proxyProto = new Proxy({}, {
+              get(_, prop) { return prop === 'm' ? 4242 : undefined; }
+            });
+            Object.setPrototypeOf(obj, proxyProto);
+            const fromProxy = readM(obj); // 4242
+
+            return [sum, fromGetter, fromP2, fromProxy];
+          })()
+        '''), [100, 300, 20, 4242]);
+
+        // 7. Shared empty-shape exotic vs non-exotic safety (TypedArray, Proxy, Array)
+        expect(rt.eval('''
+          (() => {
+            function getLen(x) { return x.length; }
+            const ta = new Uint8Array(12);
+            const fakeTa = Object.create(Uint8Array.prototype);
+            let s = 0;
+            for (let i = 0; i < 10; i++) s += getLen(ta); // 120
+            let fakeThrew = false;
+            try { getLen(fakeTa); } catch (e) { fakeThrew = e instanceof TypeError; }
+
+            // Polymorphic .length across Array, TypedArray, String, plain object
+            const poly = [[1, 2], new Uint8Array(5), 'hello!', { length: 9 }];
+            const lens = [];
+            for (let r = 0; r < 5; r++) {
+              lens.length = 0;
+              for (const item of poly) lens.push(getLen(item));
+            }
+
+            // Array.length write MUST truncate (must never hit PUT_OWN)
+            function setLen(a, n) { a.length = n; }
+            const arr = [1, 2, 3, 4, 5];
+            for (let i = 5; i >= 2; i--) setLen(arr, i);
+
+            // Object.create(null) vs Proxy sharing null-proto empty shape
+            function readFoo(o) { return o.foo; }
+            const bare = Object.create(null);
+            const px = new Proxy({}, { get(_, k) { return 'px:' + String(k); } });
+            for (let i = 0; i < 10; i++) readFoo(bare);
+            const pxVal = readFoo(px);
+
+            return [s, fakeThrew, lens.join(','), arr.length, arr[2] === undefined, pxVal];
+          })()
+        '''), [120, true, '2,5,6,9', 2, true, 'px:foo']);
+
+        // 8. Global function redeclaration mutating global_obj flags directly
+        expect(rt.eval('''
+          globalThis.__icGlobalTarget = 10;
+          function readG() { return globalThis.__icGlobalTarget; }
+          let before = 0;
+          for (let i = 0; i < 10; i++) before += readG();
+          eval('function __icGlobalTarget() { return 77; }');
+          [before, typeof readG(), readG()()];
+        '''), [100, 'function', 77]);
+
+        // 9. Compiled bytecode (stripped and unstripped) + GC cycle + softReset
+        final bc = rt.compile(
+          '''
+          (() => {
+            class Box { constructor(v) { this.v = v; } get() { return this.v; } }
+            const b = new Box(41);
+            let out = 0;
+            for (let i = 0; i < 20; i++) {
+              b.v = i + 1;
+              out += b.get();
+            }
+            return out;
+          })()
+        ''',
+          '<compiled>',
+        );
+        expect(rt.evalBytecode(bc), 210);
+        rt.runGC();
+        expect(rt.evalBytecode(bc), 210);
+        rt.softReset();
+        expect(rt.evalBytecode(bc), 210);
+      } finally {
+        rt.dispose();
+      }
+
+      // 10. Mutating TypedArray.prototype.length getter in isolated runtime
+      final iso = QuickJsRuntime();
+      try {
+        expect(iso.eval('''
+          (() => {
+            function getLen(x) { return x.length; }
+            const ta = new Uint8Array(16);
+            let before = 0;
+            for (let i = 0; i < 10; i++) before = getLen(ta);
+            const taProto = Object.getPrototypeOf(Uint8Array.prototype);
+            Object.defineProperty(taProto, 'length', {
+              configurable: true,
+              get() { return 7777; }
+            });
+            const after = getLen(ta);
+            return [before, after];
+          })()
+        '''), [16, 7777]);
+      } finally {
+        iso.dispose();
+      }
+
+      // 11. Tight memoryLimit: IC allocation OOM must degrade silently, never throw
+      final tight = QuickJsRuntime(memoryLimit: 512 * 1024);
+      try {
+        expect(tight.eval('''
+          (() => {
+            const o = { a: 1, b: 2 };
+            let s = 0;
+            for (let i = 0; i < 200; i++) {
+              s += o.a + o.b;
+              o.a = (i & 7);
+            }
+            return s;
+          })()
+        '''), isA<int>());
+      } finally {
+        tight.dispose();
+      }
+    });
+
+    test(
+        'Tier 2 VM fast paths: C-func calls, string proto/index, and dict[atom]',
+        () {
+      final rt = QuickJsRuntime();
+      try {
+        // 1. Dynamic dictionary dict[key], dict[key] = v, dict[key]++, dict[key]()
+        expect(rt.eval('''
+          (() => {
+            'use strict';
+            const d = { alpha: 10, beta: 20, gamma: 30, fn() { return this.alpha + 1; } };
+            const ks = Object.keys(d);
+            let sum = 0;
+            for (let i = 0; i < 30; i++) sum += d[ks[i % 3]];
+            for (let i = 0; i < 15; i++) d[ks[i % 3]]++;
+            d[ks[0]] = 100;
+            const callRes = d[ks[3]]();
+
+            // Dynamically concatenated non-atom key still resolves
+            const dynKey = 'al' + 'pha';
+            const dynRead = d[dynKey];
+            d[dynKey] = 105;
+
+            // Array['length'] read and write (truncation must work, not bypass JS_PROP_LENGTH)
+            const arr = [1, 2, 3, 4];
+            const lenKey = 'length';
+            const arrLenBefore = arr[lenKey];
+            arr[lenKey] = 2;
+
+            // Read-only / frozen write via dict[key] must throw TypeError in strict mode
+            const ro = Object.freeze({ alpha: 7 });
+            let threwFrozen = false;
+            try { ro[ks[0]] = 8; } catch (e) { threwFrozen = e instanceof TypeError; }
+
+            // Getter / setter via dict[key]
+            let gCount = 0, sVal = 0;
+            const acc = {};
+            Object.defineProperty(acc, 'alpha', {
+              get() { gCount++; return 55; },
+              set(v) { sVal = v * 2; }
+            });
+            const accGet = acc[ks[0]];
+            acc[ks[0]] = 9;
+
+            // Proxy get/set traps via dict[key]
+            let pxSet = '';
+            const px = new Proxy({}, {
+              get(_, k) { return 'px:' + String(k); },
+              set(_, k, v) { pxSet = String(k) + '=' + v; return true; }
+            });
+            const pxGet = px[ks[1]];
+            px[ks[1]] = 42;
+
+            // Prototype-inherited property via dict[key]
+            const child = Object.create({ alpha: 88 });
+            const inh = child[ks[0]];
+
+            // null / undefined dynamic access still throws TypeError
+            let threwNull = false;
+            try { const n = null; n[ks[0]]; } catch (e) { threwNull = e instanceof TypeError; }
+
+            return [
+              sum, d.alpha, d.beta, d.gamma, callRes, dynRead,
+              arrLenBefore, arr.length, arr[2] === undefined,
+              threwFrozen, accGet, gCount, sVal,
+              pxGet, pxSet, inh, threwNull
+            ];
+          })()
+        '''), [
+          600,
+          105,
+          25,
+          35,
+          101,
+          100,
+          4,
+          2,
+          true,
+          true,
+          55,
+          1,
+          18,
+          'px:beta',
+          'beta=42',
+          88,
+          true,
+        ]);
+
+        // 2. String indexing str[i], charCodeAt, rope methods, and .length edge cases
+        expect(rt.eval('''
+          (() => {
+            const ascii = 'abcdef';
+            const wide = 'A\u4e2d\u6587Z';
+            const rope = ('hello_' + 'world_').repeat(4);
+
+            // str[i] ASCII, UTF-16, negative, OOB
+            const c0 = ascii[0], c5 = ascii[5];
+            const cNeg = ascii[-1] === undefined;
+            const cOob = ascii[99] === undefined;
+            const w1 = wide[1];
+            const r0 = rope[0], r6 = rope[6];
+
+            // charCodeAt fast path + edge cases (negative, OOB, float, no-arg, rope, null this)
+            const cc0 = ascii.charCodeAt(0);
+            const ccW = wide.charCodeAt(1);
+            const ccNeg = Number.isNaN(ascii.charCodeAt(-1));
+            const ccOob = Number.isNaN(ascii.charCodeAt(99));
+            const ccFloat = ascii.charCodeAt(1.9); // truncates to 1 -> 'b' (98)
+            const ccNoArg = ascii.charCodeAt();    // index 0 -> 'a' (97)
+            const ccRope = rope.charCodeAt(6);     // 'w' (119)
+            let ccNullThrew = false;
+            try { String.prototype.charCodeAt.call(null, 0); } catch (e) { ccNullThrew = e instanceof TypeError; }
+
+            // "hello".length() must throw TypeError (not resolve String.prototype.length == 0)
+            let lenCallThrew = false;
+            try { ascii.length(); } catch (e) { lenCallThrew = e instanceof TypeError; }
+
+            // Rope prototype method lookup (indexOf / slice) + inherited Object.prototype method
+            const idx = rope.indexOf('world');
+            const sl = rope.slice(0, 5);
+            const hasOwn = ascii.hasOwnProperty('0');
+
+            return [
+              c0, c5, cNeg, cOob, w1, r0, r6,
+              cc0, ccW, ccNeg, ccOob, ccFloat, ccNoArg, ccRope, ccNullThrew,
+              lenCallThrew, idx, sl, hasOwn
+            ];
+          })()
+        '''), [
+          'a',
+          'f',
+          true,
+          true,
+          '\u4e2d',
+          'h',
+          'w',
+          97,
+          0x4e2d,
+          true,
+          true,
+          98,
+          97,
+          119,
+          true,
+          true,
+          6,
+          'hello',
+          true,
+        ]);
+
+        // 3. Array.push & Array.pop fast paths + non-extensible / frozen / setter edge cases
+        expect(rt.eval('''
+          (() => {
+            const a = [];
+            for (let i = 0; i < 64; i++) a.push(i);
+            const pushedLen = a.length;
+            let poppedSum = 0;
+            for (let i = 0; i < 64; i++) poppedSum += a.pop();
+            const emptyPop = a.pop() === undefined;
+
+            // Multi-arg push & 0-arg push
+            a.push(10, 20, 30);
+            const lenAfter0 = a.push();
+
+            // Non-extensible (but configurable) array: push throws, pop succeeds
+            const ne = Object.preventExtensions([1, 2]);
+            let pushNeThrew = false;
+            try { ne.push(3); } catch (e) { pushNeThrew = e instanceof TypeError; }
+            const nePopped = ne.pop();
+
+            // Frozen array: both push and pop throw TypeError
+            const fr = Object.freeze([5, 6]);
+            let pushFrThrew = false, popFrThrew = false;
+            try { fr.push(7); } catch (e) { pushFrThrew = e instanceof TypeError; }
+            try { fr.pop(); } catch (e) { popFrThrew = e instanceof TypeError; }
+
+            // Non-writable length array: pop throws TypeError
+            const rw = [7, 8];
+            Object.defineProperty(rw, 'length', { writable: false });
+            let popRoLenThrew = false;
+            try { rw.pop(); } catch (e) { popRoLenThrew = e instanceof TypeError; }
+
+            return [
+              pushedLen, poppedSum, emptyPop, lenAfter0,
+              pushNeThrew, nePopped, ne.length,
+              pushFrThrew, popFrThrew, popRoLenThrew
+            ];
+          })()
+        '''), [64, 2016, true, 3, true, 2, 1, true, true, true]);
+
+        // 4. Math f_f, f_f_f, min/max, imul (both OP_call_method & plain OP_call) + edge cases
+        expect(rt.eval('''
+          (() => {
+            const abs = Math.abs;
+            const imul = Math.imul;
+            const pow = Math.pow;
+            const min = Math.min;
+            const max = Math.max;
+
+            return [
+              Math.abs(-42),
+              abs(-7),
+              Math.sqrt(16),
+              Math.abs('-9'),
+              Math.abs({ valueOf() { return -11; } }),
+              Number.isNaN(Math.abs()),
+              Object.is(Math.abs(-0), 0),
+              Math.pow(2, 10),
+              pow(3, 3),
+              Math.pow('2', '5'),
+              Number.isNaN(Math.pow(2)),
+              Math.min(10, 3),
+              Math.max(10, 3),
+              min(4, 9),
+              max(4, 9),
+              Math.min(5, 2, 8),
+              Math.min() === Infinity,
+              Math.max() === -Infinity,
+              Object.is(Math.min(-0, +0), -0),
+              Object.is(Math.max(-0, +0), +0),
+              Number.isNaN(Math.min(1, NaN)),
+              Math.imul(0x7fffffff, 2),
+              imul(-3, 7),
+              Math.imul('6', '7'),
+              Math.imul(5),
+            ];
+          })()
+        '''), [
+          42,
+          7,
+          4,
+          9,
+          11,
+          true,
+          true,
+          1024,
+          27,
+          32,
+          true,
+          3,
+          10,
+          4,
+          9,
+          2,
+          true,
+          true,
+          true,
+          true,
+          true,
+          -2,
+          -21,
+          42,
+          0,
+        ]);
+
+        // 5. Map.get, Map.has, Set.has, WeakMap, WeakSet + edge cases (NaN, -0, wrong this)
+        expect(rt.eval('''
+          (() => {
+            const m = new Map();
+            const kObj = {};
+            m.set(1, 'one');
+            m.set(NaN, 'nan');
+            m.set(-0, 'zero');
+            m.set(undefined, 'undef');
+            m.set(kObj, 'obj');
+
+            const s = new Set([1, NaN, -0, kObj]);
+            const wm = new WeakMap();
+            wm.set(kObj, 99);
+            const ws = new WeakSet([kObj]);
+
+            let mapWrongThis = false, setWrongThis = false;
+            try { Map.prototype.get.call({}, 1); } catch (e) { mapWrongThis = e instanceof TypeError; }
+            try { Set.prototype.has.call(m, 1); } catch (e) { setWrongThis = e instanceof TypeError; }
+
+            return [
+              m.get(1), m.get(NaN), m.get(+0), m.get(), m.get(kObj), m.get(999) === undefined,
+              m.has(NaN), m.has(999),
+              s.has(1), s.has(NaN), s.has(+0), s.has(kObj), s.has(2),
+              wm.get(kObj), wm.has(kObj), wm.get(1) === undefined,
+              ws.has(kObj), ws.has(1),
+              mapWrongThis, setWrongThis,
+            ];
+          })()
+        '''), [
+          'one',
+          'nan',
+          'zero',
+          'undef',
+          'obj',
+          true,
+          true,
+          false,
+          true,
+          true,
+          true,
+          true,
+          false,
+          99,
+          true,
+          true,
+          true,
+          false,
+          true,
+          true,
+        ]);
+
+        // 6. C-function exception stack trace preserves caller PC (sf->cur_pc)
+        JsError? traceErr;
+        try {
+          rt.eval(
+            'function boom() { return Map.prototype.get.call({}, 1); }\nboom();',
+            sourceUrl: 'cfunc_trace.js',
+          );
+        } on JsError catch (e) {
+          traceErr = e;
+        }
+        expect(traceErr, isNotNull);
+        expect(traceErr!.stack, contains('cfunc_trace.js'));
+      } finally {
+        rt.dispose();
+      }
+
+      // 7. Isolated runtime: Array.prototype[0] setter disables fast push (is_std_array_prototype == 0)
+      final isoArr = QuickJsRuntime();
+      try {
+        expect(isoArr.eval('''
+          (() => {
+            let setterHit = 0;
+            Object.defineProperty(Array.prototype, 0, {
+              configurable: true,
+              set(v) { setterHit = v; }
+            });
+            const a = [];
+            a.push(77);
+            return [setterHit, a.length];
+          })()
+        '''), [77, 1]);
+      } finally {
+        isoArr.dispose();
+      }
+    });
   });
 }
