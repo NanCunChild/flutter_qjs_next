@@ -212,6 +212,10 @@ extern "C" {
   /* NativeFinalizer callback for pooled JS->Dart external copy buffers. */
   DLLEXPORT void jsReleaseExternalBuffer(void *token);
 
+  /* NativeFinalizer callback for stolen raw QuickJS large ArrayBuffer blocks,
+     recycling warm pages back into the bounded native buffer pool. */
+  DLLEXPORT void jsReleaseRawBuffer(void *ptr);
+
   DLLEXPORT void jsMemcpy(uint8_t *dst, const uint8_t *src, size_t len);
 
   /* Diagnostic counters for bridge allocation and copy paths. */
@@ -307,6 +311,9 @@ extern "C" {
   DLLEXPORT JSValue *jsGetException(JSContext *ctx);
 
   DLLEXPORT int32_t jsExecutePendingJob(JSRuntime *rt);
+
+  DLLEXPORT int32_t jsExecutePendingJobs(JSRuntime *rt, int32_t max_jobs,
+                                         int32_t *out_error);
 
   DLLEXPORT int32_t jsIsJobPending(JSRuntime *rt);
 

@@ -165,14 +165,27 @@ class JsRuntimePool {
     if (!_all.contains(engine)) {
       // Reset failed and engine was destroyed; try to fill an active waiter.
       while (_waiters.isNotEmpty) {
-        final w = _waiters.removeFirst();
-        if (!w.isCompleted && _all.length < maxSize) {
-          final eng = _create();
-          _all.add(eng);
-          _leased.add(eng);
-          w.complete(eng);
-          return;
+        final w = _waiters.first;
+        if (w.isCompleted) {
+          _waiters.removeFirst();
+          continue;
         }
+        if (_all.length >= maxSize) return;
+        final JsRuntime eng;
+        try {
+          eng = _create();
+        } catch (e, st) {
+          // Fail this waiter instead of dropping it: it was already dequeued
+          // in the old code and its acquire() hung forever.
+          _waiters.removeFirst();
+          w.completeError(e, st);
+          continue;
+        }
+        _waiters.removeFirst();
+        _all.add(eng);
+        _leased.add(eng);
+        w.complete(eng);
+        return;
       }
       return;
     }

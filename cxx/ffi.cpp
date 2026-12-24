@@ -72,6 +72,8 @@ struct RuntimeMetrics {
     malloc_limit.store(normalized, std::memory_order_relaxed);
   }
 
+  /* Single-writer (JS runtime thread) relaxed updates; cross-thread readers
+     load relaxed snapshots. */
   void add_external(int64_t delta) {
     int64_t cur = external_owned_bytes.load(std::memory_order_relaxed) + delta;
     if (cur < 0)
@@ -210,6 +212,10 @@ struct JSInterruptHandle {
   int64_t wall_active_since_us{0};
   uint64_t budget_generation{0};
   bool active{false};
+  /* Pad across a full 64-byte cache line to separate worker-thread allocation
+     counters from host-polled interrupt state (mu / fast_stop) without
+     requiring C++17 over-aligned operator new on older Apple/Android ABIs. */
+  uint8_t cache_line_pad[64]{};
   RuntimeMetrics metrics;
 };
 
@@ -319,14 +325,25 @@ extern "C"
 
   DLLEXPORT void jsSecureZero(void *ptr, size_t len)
   {
-    if (!ptr)
+    if (!ptr || len == 0)
       return;
-    /* Volatile stores work on every supported compiler and Android API 21,
-       without a dependency on newer libc explicit_bzero implementations. */
+#if defined(_WIN32)
+    SecureZeroMemory(ptr, len);
+#elif defined(__GNUC__) || defined(__clang__)
+    /* memset runs at full store bandwidth; the empty asm that takes ptr as an
+       input and clobbers memory makes the zeroed bytes observable, so the
+       compiler cannot elide the store as dead (same idiom as glibc's
+       explicit_bzero, but available on Android API 21). */
+    memset(ptr, 0, len);
+    __asm__ __volatile__("" : : "r"(ptr) : "memory");
+#else
+    /* Volatile stores work on every supported compiler without a dependency
+       on newer libc explicit_bzero implementations. */
     volatile uint8_t *bytes = static_cast<volatile uint8_t *>(ptr);
     while (len-- != 0)
       *bytes++ = 0;
     std::atomic_signal_fence(std::memory_order_seq_cst);
+#endif
   }
 
   static size_t js_tracked_malloc_usable_size(const void *ptr)
@@ -344,84 +361,58 @@ extern "C"
 #endif
   }
 
-  static void *js_tracked_malloc(JSMallocState *s, size_t size)
-  {
-    if (size == 0 || size > SIZE_MAX - QJS_MALLOC_OVERHEAD)
-      return nullptr;
-    if (s->malloc_size > s->malloc_limit || size > s->malloc_limit - s->malloc_size)
-      return nullptr;
-    void *ptr = malloc(size);
-    if (!ptr)
-      return nullptr;
-    s->malloc_count++;
-    s->malloc_size += js_tracked_malloc_usable_size(ptr) + QJS_MALLOC_OVERHEAD;
-    if (auto *tracker = static_cast<RuntimeAllocTracker *>(s->opaque))
-      tracker->record_alloc_state(s->malloc_size, s->malloc_count);
-    return ptr;
-  }
-
-  static void js_tracked_free(JSMallocState *s, void *ptr)
-  {
-    if (!ptr)
-      return;
-    size_t delta = js_tracked_malloc_usable_size(ptr) + QJS_MALLOC_OVERHEAD;
-    s->malloc_count--;
-    s->malloc_size = s->malloc_size >= delta ? s->malloc_size - delta : 0;
-    if (auto *tracker = static_cast<RuntimeAllocTracker *>(s->opaque))
-      tracker->record_free_state(s->malloc_size, s->malloc_count);
-    free(ptr);
-  }
-
-  /* Same accounting update as js_tracked_free without calling free(ptr), used
-     when ownership of a QuickJS large ArrayBuffer block transfers to Dart GC. */
-  static void js_tracked_untrack(JSMallocState *s, void *ptr)
-  {
-    if (!s || !ptr)
-      return;
-    size_t delta = js_tracked_malloc_usable_size(ptr) + QJS_MALLOC_OVERHEAD;
-    s->malloc_count--;
-    s->malloc_size = s->malloc_size >= delta ? s->malloc_size - delta : 0;
-    if (auto *tracker = static_cast<RuntimeAllocTracker *>(s->opaque))
-      tracker->record_free_state(s->malloc_size, s->malloc_count);
-  }
-
-  /* ---- Tiered external buffer recycle pool for bridge binary transfers ---- */
+  /* ---- Tiered native buffer recycle pool (external + raw large blocks) ---- */
   struct alignas(16) ExtBufHeader {
     size_t cap;
     size_t pad;
   };
 
   struct ExtBufPoolEntry {
-    ExtBufHeader *hdr;
+    void *ptr;    /* ExtBufHeader* when !is_raw; raw malloc ptr when is_raw */
     size_t cap;
+    bool is_raw;
   };
 
   static constexpr size_t kExtPoolMaxEntries = 32;
   static constexpr size_t kExtPoolMaxBlockBytes = 2 * 1024 * 1024;
   static constexpr size_t kExtPoolMaxTotalBytes = 16 * 1024 * 1024;
   static constexpr size_t kExtPoolLargeMaxBytes = 16 * 1024 * 1024;
+  /* Raw QuickJS large blocks (>= 64 KiB) share the same bounded pool budget so
+     stolen / freed ArrayBuffers recycle warm already-mapped pages instead of
+     hitting kernel mmap / munmap / zero-page faults on every allocation. The
+     +64 KiB slack absorbs OS page rounding (4 KiB / 16 KiB / 64 KiB pages)
+     plus sizeof(JSMallocLargeBlockHeader). */
+  static constexpr size_t kRawPoolMinBlockBytes = 64 * 1024;
+  static constexpr size_t kRawPoolMaxBlockBytes = kExtPoolMaxBlockBytes + 64 * 1024;
+  static constexpr size_t kRawPoolLargeMaxBytes = kExtPoolLargeMaxBytes + 64 * 1024;
   static constexpr int64_t kExtPoolLargeIdleUs = 2000000; /* 2 seconds */
 
   static std::mutex g_ext_pool_mu;
   static ExtBufPoolEntry g_ext_pool[kExtPoolMaxEntries];
   static size_t g_ext_pool_count = 0;
   static size_t g_ext_pool_bytes = 0;
-  static ExtBufHeader *g_ext_large_hdr = nullptr;
+  static void *g_ext_large_ptr = nullptr;
   static size_t g_ext_large_cap = 0;
+  static bool g_ext_large_is_raw = false;
   static int64_t g_ext_large_returned_us = 0;
   static std::atomic<bool> g_ext_pool_alive{true};
+  static std::atomic<bool> g_ext_large_present{false};
+  static std::atomic<size_t> g_ext_pool_count_approx{0};
 
   static bool js_ext_buf_pool_drain_large()
   {
-    if (!g_ext_pool_alive.load(std::memory_order_acquire))
+    if (!g_ext_pool_alive.load(std::memory_order_acquire) ||
+        !g_ext_large_present.load(std::memory_order_relaxed))
       return false;
-    ExtBufHeader *large = nullptr;
+    void *large = nullptr;
     {
       std::lock_guard<std::mutex> lock(g_ext_pool_mu);
-      large = g_ext_large_hdr;
-      g_ext_large_hdr = nullptr;
+      large = g_ext_large_ptr;
+      g_ext_large_ptr = nullptr;
       g_ext_large_cap = 0;
+      g_ext_large_is_raw = false;
       g_ext_large_returned_us = 0;
+      g_ext_large_present.store(false, std::memory_order_relaxed);
     }
     if (large) {
       free(large);
@@ -430,24 +421,29 @@ extern "C"
     return false;
   }
 
-  static bool js_ext_buf_pool_drain()
+  static bool js_ext_buf_pool_drain_impl(bool shutdown)
   {
     if (!g_ext_pool_alive.load(std::memory_order_acquire))
       return false;
-    ExtBufHeader *to_free[kExtPoolMaxEntries];
-    ExtBufHeader *large = nullptr;
+    void *to_free[kExtPoolMaxEntries];
+    void *large = nullptr;
     size_t n = 0;
     {
       std::lock_guard<std::mutex> lock(g_ext_pool_mu);
+      if (shutdown)
+        g_ext_pool_alive.store(false, std::memory_order_release);
       n = g_ext_pool_count;
       for (size_t i = 0; i < n; ++i)
-        to_free[i] = g_ext_pool[i].hdr;
+        to_free[i] = g_ext_pool[i].ptr;
       g_ext_pool_count = 0;
       g_ext_pool_bytes = 0;
-      large = g_ext_large_hdr;
-      g_ext_large_hdr = nullptr;
+      g_ext_pool_count_approx.store(0, std::memory_order_relaxed);
+      large = g_ext_large_ptr;
+      g_ext_large_ptr = nullptr;
       g_ext_large_cap = 0;
+      g_ext_large_is_raw = false;
       g_ext_large_returned_us = 0;
+      g_ext_large_present.store(false, std::memory_order_relaxed);
     }
     for (size_t i = 0; i < n; ++i)
       free(to_free[i]);
@@ -456,77 +452,177 @@ extern "C"
     return n > 0 || large != nullptr;
   }
 
+  static bool js_ext_buf_pool_drain()
+  {
+    return js_ext_buf_pool_drain_impl(false);
+  }
+
   struct ExtBufPoolShutdownGuard {
     ~ExtBufPoolShutdownGuard()
     {
-      js_ext_buf_pool_drain();
-      g_ext_pool_alive.store(false, std::memory_order_release);
+      js_ext_buf_pool_drain_impl(true);
     }
   };
   static ExtBufPoolShutdownGuard g_ext_pool_guard;
 
-  static uint8_t *js_ext_buf_alloc(size_t size, void **out_token)
+  /* Pop a matching small/medium or large block from the shared pool.
+     Never calls free() while holding g_ext_pool_mu, and skips reading the
+     monotonic clock when no large block is cached. */
+  static void *js_pool_try_pop(size_t size, size_t max_usable, bool want_raw,
+                               size_t *out_cap)
   {
-    ExtBufHeader *expired_large = nullptr;
-    if (g_ext_pool_alive.load(std::memory_order_acquire)) {
+    if (!g_ext_pool_alive.load(std::memory_order_acquire))
+      return nullptr;
+    const size_t small_max = want_raw ? kRawPoolMaxBlockBytes : kExtPoolMaxBlockBytes;
+    const size_t large_max = want_raw ? kRawPoolLargeMaxBytes : kExtPoolLargeMaxBytes;
+    const bool large_present = g_ext_large_present.load(std::memory_order_relaxed);
+    if (size <= small_max &&
+        g_ext_pool_count_approx.load(std::memory_order_relaxed) == 0 &&
+        !large_present) {
+      return nullptr;
+    }
+    if (size > small_max && (size > large_max || !large_present))
+      return nullptr;
+
+    const int64_t now_us = large_present ? js_monotonic_us() : 0;
+    void *hit = nullptr;
+    size_t hit_cap = 0;
+    void *expired_large = nullptr;
+    {
       std::lock_guard<std::mutex> lock(g_ext_pool_mu);
       size_t max_acceptable = size + (size >> 2);
-      if (size <= kExtPoolMaxBlockBytes) {
+      if (max_acceptable > max_usable)
+        max_acceptable = max_usable;
+      if (size <= small_max) {
         size_t best = kExtPoolMaxEntries;
         /* Scan backwards (LIFO) so exact-size hits immediately return the
            most recently recycled (cache-hot) block instead of churning cold
            entries across the pool. */
         for (size_t i = g_ext_pool_count; i > 0;) {
           --i;
+          if (g_ext_pool[i].is_raw != want_raw)
+            continue;
           size_t cap = g_ext_pool[i].cap;
-          if (cap == size) {
+          if (cap == size && cap <= max_acceptable) {
             best = i;
             break;
           }
-          if (cap > size && cap <= max_acceptable) {
+          if (cap >= size && cap <= max_acceptable) {
             if (best == kExtPoolMaxEntries || cap < g_ext_pool[best].cap)
               best = i;
           }
         }
-        if (g_ext_large_hdr != nullptr &&
-            js_monotonic_us() - g_ext_large_returned_us > kExtPoolLargeIdleUs) {
-          expired_large = g_ext_large_hdr;
-          g_ext_large_hdr = nullptr;
+        if (g_ext_large_ptr != nullptr && now_us != 0 &&
+            now_us - g_ext_large_returned_us > kExtPoolLargeIdleUs) {
+          expired_large = g_ext_large_ptr;
+          g_ext_large_ptr = nullptr;
           g_ext_large_cap = 0;
+          g_ext_large_is_raw = false;
           g_ext_large_returned_us = 0;
+          g_ext_large_present.store(false, std::memory_order_relaxed);
         }
         if (best != kExtPoolMaxEntries) {
-          ExtBufHeader *hdr = g_ext_pool[best].hdr;
-          g_ext_pool_bytes -= g_ext_pool[best].cap;
+          hit = g_ext_pool[best].ptr;
+          hit_cap = g_ext_pool[best].cap;
+          g_ext_pool_bytes -= hit_cap;
           --g_ext_pool_count;
           if (best < g_ext_pool_count) {
             memmove(&g_ext_pool[best], &g_ext_pool[best + 1],
                     (g_ext_pool_count - best) * sizeof(ExtBufPoolEntry));
           }
-          if (expired_large)
-            free(expired_large);
-          *out_token = hdr;
-          return reinterpret_cast<uint8_t *>(hdr + 1);
+          g_ext_pool_count_approx.store(g_ext_pool_count,
+                                        std::memory_order_relaxed);
         }
-      } else if (size <= kExtPoolLargeMaxBytes && g_ext_large_hdr != nullptr) {
-        if (g_ext_large_cap >= size && g_ext_large_cap <= max_acceptable) {
-          ExtBufHeader *hdr = g_ext_large_hdr;
-          g_ext_large_hdr = nullptr;
+      } else if (size <= large_max && g_ext_large_ptr != nullptr) {
+        if (g_ext_large_is_raw == want_raw &&
+            g_ext_large_cap >= size && g_ext_large_cap <= max_acceptable) {
+          hit = g_ext_large_ptr;
+          hit_cap = g_ext_large_cap;
+          g_ext_large_ptr = nullptr;
           g_ext_large_cap = 0;
+          g_ext_large_is_raw = false;
           g_ext_large_returned_us = 0;
-          *out_token = hdr;
-          return reinterpret_cast<uint8_t *>(hdr + 1);
+          g_ext_large_present.store(false, std::memory_order_relaxed);
+        } else if (now_us != 0 &&
+                   now_us - g_ext_large_returned_us > kExtPoolLargeIdleUs) {
+          expired_large = g_ext_large_ptr;
+          g_ext_large_ptr = nullptr;
+          g_ext_large_cap = 0;
+          g_ext_large_is_raw = false;
+          g_ext_large_returned_us = 0;
+          g_ext_large_present.store(false, std::memory_order_relaxed);
         }
-        if (js_monotonic_us() - g_ext_large_returned_us > kExtPoolLargeIdleUs) {
-          expired_large = g_ext_large_hdr;
-          g_ext_large_hdr = nullptr;
-          g_ext_large_cap = 0;
-          g_ext_large_returned_us = 0;
+      }
+    } /* g_ext_pool_mu released */
+    if (expired_large)
+      free(expired_large);
+    if (hit && out_cap)
+      *out_cap = hit_cap;
+    return hit;
+  }
+
+  /* Return a block to the shared pool; evicts oldest cold small/medium entries
+     when full instead of dropping the hot newly returned block, freeing any
+     displaced blocks outside g_ext_pool_mu. */
+  static void js_pool_return(void *ptr, size_t cap, bool is_raw)
+  {
+    const size_t small_max = is_raw ? kRawPoolMaxBlockBytes : kExtPoolMaxBlockBytes;
+    const size_t large_max = is_raw ? kRawPoolLargeMaxBytes : kExtPoolLargeMaxBytes;
+    void *evicted[kExtPoolMaxEntries];
+    size_t evicted_n = 0;
+    void *to_free = ptr;
+    if (g_ext_pool_alive.load(std::memory_order_acquire)) {
+      if (cap <= small_max && cap <= kExtPoolMaxTotalBytes) {
+        std::lock_guard<std::mutex> lock(g_ext_pool_mu);
+        if (g_ext_pool_alive.load(std::memory_order_relaxed)) {
+          size_t drop = 0;
+          while (drop < g_ext_pool_count &&
+                 ((g_ext_pool_count - drop) >= kExtPoolMaxEntries ||
+                  g_ext_pool_bytes + cap > kExtPoolMaxTotalBytes)) {
+            evicted[evicted_n++] = g_ext_pool[drop].ptr;
+            g_ext_pool_bytes -= g_ext_pool[drop].cap;
+            ++drop;
+          }
+          if (drop > 0) {
+            g_ext_pool_count -= drop;
+            if (g_ext_pool_count > 0) {
+              memmove(&g_ext_pool[0], &g_ext_pool[drop],
+                      g_ext_pool_count * sizeof(ExtBufPoolEntry));
+            }
+          }
+          g_ext_pool[g_ext_pool_count++] = {ptr, cap, is_raw};
+          g_ext_pool_bytes += cap;
+          g_ext_pool_count_approx.store(g_ext_pool_count,
+                                        std::memory_order_relaxed);
+          to_free = nullptr;
+        }
+      } else if (cap <= large_max) {
+        int64_t now_us = js_monotonic_us();
+        std::lock_guard<std::mutex> lock(g_ext_pool_mu);
+        if (g_ext_pool_alive.load(std::memory_order_relaxed)) {
+          to_free = g_ext_large_ptr;
+          g_ext_large_ptr = ptr;
+          g_ext_large_cap = cap;
+          g_ext_large_is_raw = is_raw;
+          g_ext_large_returned_us = now_us;
+          g_ext_large_present.store(true, std::memory_order_relaxed);
         }
       }
     }
-    if (expired_large)
-      free(expired_large);
+    for (size_t i = 0; i < evicted_n; ++i)
+      free(evicted[i]);
+    if (to_free)
+      free(to_free);
+  }
+
+  static uint8_t *js_ext_buf_alloc(size_t size, void **out_token)
+  {
+    void *hit = js_pool_try_pop(size, SIZE_MAX, false, nullptr);
+    if (hit) {
+      auto *hdr = static_cast<ExtBufHeader *>(hit);
+      *out_token = hdr;
+      return reinterpret_cast<uint8_t *>(hdr + 1);
+    }
     if (size > SIZE_MAX - sizeof(ExtBufHeader))
       return nullptr;
     auto *hdr = static_cast<ExtBufHeader *>(malloc(sizeof(ExtBufHeader) + size));
@@ -543,31 +639,80 @@ extern "C"
     if (!token)
       return;
     auto *hdr = static_cast<ExtBufHeader *>(token);
-    size_t cap = hdr->cap;
-    ExtBufHeader *to_free = hdr;
-    if (g_ext_pool_alive.load(std::memory_order_acquire)) {
-      if (cap <= kExtPoolMaxBlockBytes) {
-        std::lock_guard<std::mutex> lock(g_ext_pool_mu);
-        if (g_ext_pool_alive.load(std::memory_order_relaxed) &&
-            g_ext_pool_count < kExtPoolMaxEntries &&
-            g_ext_pool_bytes + cap <= kExtPoolMaxTotalBytes) {
-          g_ext_pool[g_ext_pool_count++] = {hdr, cap};
-          g_ext_pool_bytes += cap;
-          return;
-        }
-      } else if (cap <= kExtPoolLargeMaxBytes) {
-        int64_t now_us = js_monotonic_us();
-        std::lock_guard<std::mutex> lock(g_ext_pool_mu);
-        if (g_ext_pool_alive.load(std::memory_order_relaxed)) {
-          to_free = g_ext_large_hdr;
-          g_ext_large_hdr = hdr;
-          g_ext_large_cap = cap;
-          g_ext_large_returned_us = now_us;
-        }
-      }
+    js_pool_return(hdr, hdr->cap, false);
+  }
+
+  DLLEXPORT void jsReleaseRawBuffer(void *ptr)
+  {
+    if (!ptr)
+      return;
+#if !defined(__EMSCRIPTEN__)
+    size_t usable = js_tracked_malloc_usable_size(ptr);
+    if (usable >= kRawPoolMinBlockBytes && usable <= kRawPoolLargeMaxBytes) {
+      js_pool_return(ptr, usable, true);
+      return;
     }
-    if (to_free)
-      free(to_free);
+#endif
+    free(ptr);
+  }
+
+  static void *js_tracked_malloc(JSMallocState *s, size_t size)
+  {
+    if (size == 0 || size > SIZE_MAX - QJS_MALLOC_OVERHEAD)
+      return nullptr;
+    if (s->malloc_size > s->malloc_limit || size > s->malloc_limit - s->malloc_size)
+      return nullptr;
+    void *ptr = nullptr;
+    size_t usable = 0;
+#if !defined(__EMSCRIPTEN__)
+    if (size >= kRawPoolMinBlockBytes && size <= kRawPoolLargeMaxBytes) {
+      size_t headroom = s->malloc_limit - s->malloc_size;
+      ptr = js_pool_try_pop(size, headroom, true, &usable);
+    }
+#endif
+    if (!ptr) {
+      ptr = malloc(size);
+      if (!ptr)
+        return nullptr;
+      usable = js_tracked_malloc_usable_size(ptr);
+    }
+    s->malloc_count++;
+    s->malloc_size += usable + QJS_MALLOC_OVERHEAD;
+    if (auto *tracker = static_cast<RuntimeAllocTracker *>(s->opaque))
+      tracker->record_alloc_state(s->malloc_size, s->malloc_count);
+    return ptr;
+  }
+
+  static void js_tracked_free(JSMallocState *s, void *ptr)
+  {
+    if (!ptr)
+      return;
+    size_t usable = js_tracked_malloc_usable_size(ptr);
+    size_t delta = usable + QJS_MALLOC_OVERHEAD;
+    s->malloc_count--;
+    s->malloc_size = s->malloc_size >= delta ? s->malloc_size - delta : 0;
+    if (auto *tracker = static_cast<RuntimeAllocTracker *>(s->opaque))
+      tracker->record_free_state(s->malloc_size, s->malloc_count);
+#if !defined(__EMSCRIPTEN__)
+    if (usable >= kRawPoolMinBlockBytes && usable <= kRawPoolLargeMaxBytes) {
+      js_pool_return(ptr, usable, true);
+      return;
+    }
+#endif
+    free(ptr);
+  }
+
+  /* Same accounting update as js_tracked_free without calling free(ptr), used
+     when ownership of a QuickJS large ArrayBuffer block transfers to Dart GC. */
+  static void js_tracked_untrack(JSMallocState *s, void *ptr)
+  {
+    if (!s || !ptr)
+      return;
+    size_t delta = js_tracked_malloc_usable_size(ptr) + QJS_MALLOC_OVERHEAD;
+    s->malloc_count--;
+    s->malloc_size = s->malloc_size >= delta ? s->malloc_size - delta : 0;
+    if (auto *tracker = static_cast<RuntimeAllocTracker *>(s->opaque))
+      tracker->record_free_state(s->malloc_size, s->malloc_count);
   }
 
   static void *js_tracked_realloc(JSMallocState *s, void *ptr, size_t size)
@@ -739,24 +884,63 @@ extern "C"
     }
   }
 
+  static inline uint64_t js_eval_cache_load64(const char *p)
+  {
+    uint64_t v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+  }
+
+  static inline uint64_t js_eval_cache_mix(uint64_t h, uint64_t v)
+  {
+    h ^= v;
+    h *= 0x9E3779B97F4A7C15ULL;
+    return h ^ (h >> 29);
+  }
+
+  /* Word-at-a-time bucket hash. A hit is always confirmed with a full memcmp,
+     so this only needs good dispersion, not cryptographic strength. The old
+     byte-serial FNV-1a cost ~4 cycles/B (~12K cycles for a 4 KiB script on
+     every cached eval); four independent 64-bit lanes run ~1 cycle/8 B. */
+  static uint64_t js_eval_cache_hash_bytes(uint64_t seed, const char *p,
+                                           size_t n)
+  {
+    uint64_t h0 = seed, h1 = seed ^ 0xA0761D6478BD642FULL,
+             h2 = seed ^ 0xE7037ED1A0B428DBULL,
+             h3 = seed ^ 0x8EBC6AF09C88C6E3ULL;
+    while (n >= 32) {
+      h0 = js_eval_cache_mix(h0, js_eval_cache_load64(p));
+      h1 = js_eval_cache_mix(h1, js_eval_cache_load64(p + 8));
+      h2 = js_eval_cache_mix(h2, js_eval_cache_load64(p + 16));
+      h3 = js_eval_cache_mix(h3, js_eval_cache_load64(p + 24));
+      p += 32;
+      n -= 32;
+    }
+    while (n >= 8) {
+      h0 = js_eval_cache_mix(h0, js_eval_cache_load64(p));
+      p += 8;
+      n -= 8;
+    }
+    if (n > 0) {
+      uint64_t tail = 0;
+      memcpy(&tail, p, n);
+      h1 = js_eval_cache_mix(h1, tail ^ (static_cast<uint64_t>(n) << 56));
+    }
+    uint64_t h = js_eval_cache_mix(h0, h1);
+    h = js_eval_cache_mix(h, h2);
+    return js_eval_cache_mix(h, h3);
+  }
+
   static uint64_t js_eval_cache_hash(const char *input, size_t input_len,
                                      const char *filename, size_t fname_len,
                                      int32_t eval_flags, int32_t strip_flags)
   {
-    uint64_t h = 14695981039346656037ULL;
-    auto mix_byte = [&](uint8_t b) {
-      h ^= b;
-      h *= 1099511628211ULL;
-    };
     uint64_t meta = (static_cast<uint64_t>(static_cast<uint32_t>(eval_flags)) << 32) |
                     static_cast<uint32_t>(strip_flags);
-    for (int i = 0; i < 8; ++i)
-      mix_byte(static_cast<uint8_t>((meta >> (i * 8)) & 0xFF));
-    for (size_t i = 0; i < fname_len; ++i)
-      mix_byte(static_cast<uint8_t>(filename[i]));
-    mix_byte(0xFF);
-    for (size_t i = 0; i < input_len; ++i)
-      mix_byte(static_cast<uint8_t>(input[i]));
+    uint64_t h = js_eval_cache_mix(0x243F6A8885A308D3ULL ^ input_len, meta);
+    if (fname_len > 0)
+      h = js_eval_cache_hash_bytes(h ^ fname_len, filename, fname_len);
+    h = js_eval_cache_hash_bytes(h, input, input_len);
     return h ? h : 1;
   }
 
@@ -1003,13 +1187,359 @@ extern "C"
     return m;
   }
 
+  /* Class id of host-backed DartObject wrappers (allocated once per process
+     by jsNewClass; 0 until the first runtime registers the class). */
+  static JSClassID g_dart_object_class_id = 0;
+
+  static bool js_decode_fast_leaf(JSContext *ctx, uint8_t tag,
+                                  const uint8_t *arg_buf, size_t *pos_io,
+                                  size_t arg_bytes, JSValue *out_val,
+                                  uint8_t *out_owned);
+
+  /* Pre-classified host-callback argument (3 x int64, read directly by Dart
+     without any per-argument FFI call). */
+  enum HostArgKind : int64_t {
+    HOST_ARG_NULLISH = 0, /* undefined / null / symbol -> Dart null */
+    HOST_ARG_BOOL = 1,    /* a = 0 / 1 */
+    HOST_ARG_INT = 2,     /* a = int32 value */
+    HOST_ARG_FLOAT64 = 3, /* a = IEEE-754 bits */
+    HOST_ARG_STR8 = 4,    /* a = Latin-1 data ptr, b = length */
+    HOST_ARG_STR16 = 5,   /* a = UTF-16 data ptr, b = length */
+    HOST_ARG_DART_OBJECT = 6, /* a = DartObject opaque id */
+    HOST_ARG_SLOW = 7,    /* convert argv[i] with the generic path */
+    HOST_ARG_WIRE = 8,    /* a = wire data ptr, b = wire length (plain
+                             object / array graph, no deferred handles) */
+    HOST_ARG_TYPED_ARRAY_RAW = 9,   /* a = data ptr, b = (len << 8) | ta_type */
+    HOST_ARG_ARRAY_BUFFER_RAW = 10, /* a = data ptr, b = len */
+    HOST_ARG_TYPED_ARRAY_EXT = 11,  /* a = HostExtRec* */
+    HOST_ARG_ARRAY_BUFFER_EXT = 12, /* a = HostExtRec* */
+  };
+
+  struct HostArgRec {
+    int64_t kind;
+    int64_t a;
+    int64_t b;
+  };
+
+  /* External pooled copy handed off to Dart on a host callback (>= 16 KiB).
+     Dart clears token to 0 immediately upon taking ownership; any remaining
+     non-zero token is released when js_channel returns (e.g. early throw). */
+  struct HostExtRec {
+    int64_t data;
+    int64_t token;
+    int64_t byte_length;
+    int64_t ta_type;
+    int64_t finalizer_kind;
+  };
+
+  struct HostExtRecList {
+    HostExtRec items[4];
+    size_t count = 0;
+    ~HostExtRecList()
+    {
+      for (size_t i = 0; i < count; ++i) {
+        void *tok = reinterpret_cast<void *>(static_cast<uintptr_t>(items[i].token));
+        if (!tok)
+          continue;
+        if (items[i].finalizer_kind == 2)
+          jsReleaseExternalBuffer(tok);
+        else
+          free(tok);
+      }
+    }
+  };
+
+  /* Reply slot: the host may encode a primitive return value (FastArgTag
+     leaf: null/bool/int/float/string/bigint64) into its own scratch buffer and
+     return &HostRet instead of a heap-allocated `new JSValue`. */
+  struct HostRet {
+    const uint8_t *buf;
+    uint64_t len;
+  };
+
+  static inline void js_classify_host_arg(JSContext *ctx, JSValueConst v,
+                                          HostArgRec *r)
+  {
+    int32_t tag = JS_VALUE_GET_TAG(v);
+    r->a = 0;
+    r->b = 0;
+    if (JS_TAG_IS_FLOAT64(tag)) {
+      double d = JS_VALUE_GET_FLOAT64(v);
+      r->kind = HOST_ARG_FLOAT64;
+      memcpy(&r->a, &d, sizeof(d));
+      return;
+    }
+    switch (tag) {
+    case JS_TAG_INT:
+      r->kind = HOST_ARG_INT;
+      r->a = JS_VALUE_GET_INT(v);
+      return;
+    case JS_TAG_BOOL:
+      r->kind = HOST_ARG_BOOL;
+      r->a = JS_VALUE_GET_BOOL(v) ? 1 : 0;
+      return;
+    case JS_TAG_UNDEFINED:
+    case JS_TAG_NULL:
+    case JS_TAG_SYMBOL:
+      r->kind = HOST_ARG_NULLISH;
+      return;
+    case JS_TAG_STRING: {
+      /* argv stays alive for the whole host call, so Dart can read the
+         JSString's internal buffer in place (ropes take the slow path). */
+      const void *ptr = nullptr;
+      uint32_t len = 0;
+      uint8_t is_wide = 0;
+      JSValue owned = JS_UNDEFINED;
+      if (qjs_string_get_raw(ctx, v, &ptr, &len, &is_wide, &owned) == 0) {
+        r->kind = is_wide ? HOST_ARG_STR16 : HOST_ARG_STR8;
+        r->a = static_cast<int64_t>(reinterpret_cast<uintptr_t>(ptr));
+        r->b = len;
+        return;
+      }
+      break;
+    }
+    case JS_TAG_OBJECT:
+      if (g_dart_object_class_id != 0 &&
+          JS_GetClassID(v) == g_dart_object_class_id) {
+        void *op = JS_GetOpaque(v, g_dart_object_class_id);
+        if (op != nullptr) {
+          r->kind = HOST_ARG_DART_OBJECT;
+          r->a = static_cast<int64_t>(reinterpret_cast<uintptr_t>(op));
+          return;
+        }
+      }
+      break;
+    default:
+      break;
+    }
+    r->kind = HOST_ARG_SLOW;
+  }
+
+  /* Heap wire buffers produced for one host call; freed when the call ends
+     (Dart copies everything out while decoding). */
+  struct HostWireHeapList {
+    uint8_t *items[8];
+    size_t count = 0;
+    std::vector<uint8_t *> overflow;
+    void add(uint8_t *p)
+    {
+      if (count < 8) {
+        items[count++] = p;
+      } else {
+        try {
+          overflow.push_back(p);
+        } catch (...) {
+          free(p);
+        }
+      }
+    }
+    ~HostWireHeapList()
+    {
+      for (size_t i = 0; i < count; ++i)
+        free(items[i]);
+      for (uint8_t *p : overflow)
+        free(p);
+    }
+  };
+
+  static uint8_t *js_wire_alloc_ext(void *opaque, size_t size, void **out_token,
+                                    uint8_t *out_finalizer_kind);
+  static void js_wire_free_ext(void *opaque, void *token,
+                               uint8_t finalizer_kind);
+  static void js_wire_sub_external(void *opaque, size_t len);
+  static void js_free_owned_buffer(JSRuntime *rt, void *opaque, void *ptr);
+  static void js_free_pooled_owned_buffer(JSRuntime *rt, void *opaque,
+                                          void *ptr);
+
+  /* Returns 1 if rec was rewritten to HOST_ARG_WIRE, 2 if it is a
+     TypedArray/ArrayBuffer candidate for pass 3, 0 to keep the slow path,
+     -1 with a pending exception. */
+  static int js_host_arg_try_wire(JSContext *ctx, RuntimeOpaque *opaque,
+                                  JSValueConst v, uint8_t *inline_base,
+                                  size_t inline_cap, size_t *inline_used,
+                                  HostWireHeapList *heap, HostArgRec *rec)
+  {
+    QjsObjectInfo info;
+    if (qjs_inspect_object(ctx, v, g_dart_object_class_id, &info) < 0) {
+      JS_FreeValue(ctx, JS_GetException(ctx));
+      return 0;
+    }
+    if (info.kind == QJS_OBJ_TYPED_ARRAY || info.kind == QJS_OBJ_ARRAY_BUFFER)
+      return 2;
+    if (info.kind != QJS_OBJ_ARRAY && info.kind != QJS_OBJ_PLAIN)
+      return 0;
+    QjsWireExternalOps ext_ops = {
+        opaque,
+        js_wire_alloc_ext,
+        js_wire_free_ext,
+        js_tracked_untrack,
+        js_wire_sub_external,
+        js_free_owned_buffer,
+        js_free_pooled_owned_buffer,
+        0,
+        0, /* never steal: argv belongs to the JS caller */
+    };
+    QjsWireOutput wout;
+    /* SIZE_MAX threshold: binary payloads are copied inline into the wire
+       stream, so no external tokens need ownership handoff. */
+    if (qjs_encode_wire(ctx, v, g_dart_object_class_id,
+                        inline_base + *inline_used, inline_cap - *inline_used,
+                        SIZE_MAX, &ext_ops, &wout) < 0)
+      return -1;
+    if (wout.handle_count != 0) {
+      for (uint32_t i = 0; i < wout.handle_count; ++i)
+        JS_FreeValue(ctx, wout.handles[i]);
+      free(wout.handles);
+      if (wout.is_heap)
+        free(wout.data);
+      return 0;
+    }
+    free(wout.handles);
+    if (wout.is_heap)
+      heap->add(wout.data);
+    else
+      *inline_used += wout.len;
+    if (wout.ta_data_calls)
+      bridge_typed_array_data_calls.fetch_add(wout.ta_data_calls,
+                                              std::memory_order_relaxed);
+    if (wout.ta_copy_calls)
+      bridge_copy_calls.fetch_add(wout.ta_copy_calls, std::memory_order_relaxed);
+    if (wout.ta_copy_bytes)
+      bridge_copy_bytes.fetch_add(wout.ta_copy_bytes, std::memory_order_relaxed);
+    rec->kind = HOST_ARG_WIRE;
+    rec->a = static_cast<int64_t>(reinterpret_cast<uintptr_t>(wout.data));
+    rec->b = static_cast<int64_t>(wout.len);
+    return 1;
+  }
+
+  static constexpr size_t kFastExternalCopyThreshold = 16 * 1024;
+
   JSValue js_channel(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic, JSValue *func_data)
   {
     JSRuntime *rt = JS_GetRuntime(ctx);
     RuntimeOpaque *opaque = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
     if (!opaque || !opaque->channel)
       return JS_ThrowInternalError(ctx, "host channel closed");
-    void *data[5];
+    HostArgRec recs_stack[8];
+    std::vector<HostArgRec> recs_heap;
+    HostArgRec *recs = recs_stack;
+    if (argc > 8) {
+      try {
+        recs_heap.resize(static_cast<size_t>(argc));
+      } catch (...) {
+        return JS_ThrowOutOfMemory(ctx);
+      }
+      recs = recs_heap.data();
+    }
+    for (int i = 0; i < argc; ++i)
+      js_classify_host_arg(ctx, argv[i], &recs[i]);
+    /* Plain objects / arrays are serialized with the binary wire codec (one
+       native walk, decoded by Dart without per-property FFI). Graphs that
+       would need deferred JS handles (functions, promises, ...) keep the
+       generic per-value path, preserving its semantics. */
+    uint8_t wire_inline[1024];
+    size_t wire_used = 0;
+    HostWireHeapList wire_heap;
+    bool has_binary_candidate = false;
+    for (int i = 0; i < argc; ++i) {
+      if (recs[i].kind != HOST_ARG_SLOW ||
+          JS_VALUE_GET_TAG(argv[i]) != JS_TAG_OBJECT)
+        continue;
+      int rc = js_host_arg_try_wire(ctx, opaque, argv[i], wire_inline,
+                                    sizeof(wire_inline), &wire_used,
+                                    &wire_heap, &recs[i]);
+      if (rc < 0)
+        return JS_EXCEPTION; /* getter / interrupt threw while walking */
+      if (rc == 2)
+        has_binary_candidate = true;
+    }
+    /* Pass 3 (only when a TypedArray/ArrayBuffer argument is present):
+       runs after all wire-encoding getters above have completed, and skips
+       any argument preceded by a HOST_ARG_SLOW argument (whose Dart-side
+       conversion could execute JS traps and detach this buffer). */
+    HostExtRecList ext_list;
+    if (has_binary_candidate) {
+      bool has_slow_before = false;
+      for (int i = 0; i < argc; ++i) {
+        if (recs[i].kind != HOST_ARG_SLOW)
+          continue;
+        if (has_slow_before || JS_VALUE_GET_TAG(argv[i]) != JS_TAG_OBJECT) {
+          has_slow_before = true;
+          continue;
+        }
+        QjsObjectInfo info;
+        if (qjs_inspect_object(ctx, argv[i], g_dart_object_class_id, &info) < 0) {
+          JS_FreeValue(ctx, JS_GetException(ctx));
+          has_slow_before = true;
+          continue;
+        }
+        if (info.kind != QJS_OBJ_TYPED_ARRAY &&
+            info.kind != QJS_OBJ_ARRAY_BUFFER) {
+          has_slow_before = true;
+          continue;
+        }
+        const bool is_ta = (info.kind == QJS_OBJ_TYPED_ARRAY);
+        if (info.byte_length == 0 || info.data == nullptr) {
+          if (is_ta) {
+            bridge_typed_array_data_calls.fetch_add(1, std::memory_order_relaxed);
+            bridge_copy_calls.fetch_add(1, std::memory_order_relaxed);
+          }
+          recs[i].kind = is_ta ? HOST_ARG_TYPED_ARRAY_RAW
+                               : HOST_ARG_ARRAY_BUFFER_RAW;
+          recs[i].a = 0;
+          recs[i].b = is_ta ? (info.ta_type & 0xFF) : 0;
+        } else if (info.byte_length < kFastExternalCopyThreshold) {
+          if (is_ta) {
+            bridge_typed_array_data_calls.fetch_add(1, std::memory_order_relaxed);
+            bridge_copy_calls.fetch_add(1, std::memory_order_relaxed);
+            bridge_copy_bytes.fetch_add(info.byte_length, std::memory_order_relaxed);
+          }
+          recs[i].kind = is_ta ? HOST_ARG_TYPED_ARRAY_RAW
+                               : HOST_ARG_ARRAY_BUFFER_RAW;
+          recs[i].a = static_cast<int64_t>(reinterpret_cast<uintptr_t>(info.data));
+          recs[i].b = is_ta
+                          ? ((static_cast<int64_t>(info.byte_length) << 8) |
+                             (info.ta_type & 0xFF))
+                          : static_cast<int64_t>(info.byte_length);
+        } else if (ext_list.count < 4) {
+          uint8_t *dst = nullptr;
+          void *token = nullptr;
+          int64_t fk = 0;
+          if (info.byte_length <= kExtPoolLargeMaxBytes) {
+            dst = js_ext_buf_alloc(info.byte_length, &token);
+            fk = 2;
+          } else {
+            dst = static_cast<uint8_t *>(malloc(info.byte_length));
+            token = dst;
+            fk = 0;
+          }
+          if (!dst)
+            return JS_ThrowOutOfMemory(ctx);
+          if (is_ta) {
+            bridge_typed_array_data_calls.fetch_add(1, std::memory_order_relaxed);
+            bridge_copy_calls.fetch_add(1, std::memory_order_relaxed);
+            bridge_copy_bytes.fetch_add(info.byte_length, std::memory_order_relaxed);
+          }
+          bridge_memcpy_calls.fetch_add(1, std::memory_order_relaxed);
+          bridge_memcpy_bytes.fetch_add(info.byte_length, std::memory_order_relaxed);
+          memcpy(dst, info.data, info.byte_length);
+          HostExtRec &er = ext_list.items[ext_list.count++];
+          er.data = static_cast<int64_t>(reinterpret_cast<uintptr_t>(dst));
+          er.token = static_cast<int64_t>(reinterpret_cast<uintptr_t>(token));
+          er.byte_length = static_cast<int64_t>(info.byte_length);
+          er.ta_type = info.ta_type;
+          er.finalizer_kind = fk;
+          recs[i].kind = is_ta ? HOST_ARG_TYPED_ARRAY_EXT
+                               : HOST_ARG_ARRAY_BUFFER_EXT;
+          recs[i].a = static_cast<int64_t>(reinterpret_cast<uintptr_t>(&er));
+          recs[i].b = 0;
+        } else {
+          has_slow_before = true;
+        }
+      }
+    }
+    HostRet hret = {nullptr, 0};
+    void *data[7];
     data[0] = &this_val;
     data[1] = &argc;
     data[2] = argv;
@@ -1017,12 +1547,27 @@ extern "C"
     data[4] = JS_IsObject(*func_data)
                   ? JS_GetOpaque(*func_data, JS_GetClassID(*func_data))
                   : nullptr;
+    data[5] = recs;
+    data[6] = &hret;
     /* The host allocates the reply with `new JSValue` (jsNewString, jsThrow,
        …) and hands over ownership; without this delete every call from JS into
-       Dart leaked the cell. A null reply means the Dart callback itself threw. */
+       Dart leaked the cell. A null reply means the Dart callback itself threw.
+       A reply equal to &hret means a primitive was encoded into hret instead
+       (no heap cell, no extra FFI round trips). */
     JSValue *reply = (JSValue *)opaque->channel(ctx, JSChannelType_METHON, data);
     if (reply == NULL)
       return JS_ThrowInternalError(ctx, "host call failed");
+    if (reply == reinterpret_cast<JSValue *>(&hret)) {
+      if (hret.buf == nullptr || hret.len == 0)
+        return JS_UNDEFINED;
+      size_t pos = 1;
+      JSValue v = JS_UNDEFINED;
+      uint8_t owned = 0;
+      if (!js_decode_fast_leaf(ctx, hret.buf[0], hret.buf, &pos,
+                               static_cast<size_t>(hret.len), &v, &owned))
+        return JS_EXCEPTION;
+      return v;
+    }
     JSValue ret = *reply;
     delete reply;
     return ret;
@@ -1429,8 +1974,7 @@ extern "C"
   {
     /* Allocate the class id once per process: JS_NewClassID only allocates
        while the id is 0, and ids are global and limited to 16 bits. */
-    static JSClassID dartObjectClassId = 0;
-    JSClassID QJSClassId = JS_NewClassID(&dartObjectClassId);
+    JSClassID QJSClassId = JS_NewClassID(&g_dart_object_class_id);
     JSRuntime *rt = JS_GetRuntime(ctx);
     if (!JS_IsRegisteredClass(rt, QJSClassId))
     {
@@ -2142,7 +2686,6 @@ extern "C"
   };
 
   static constexpr size_t kFastResHeaderBytes = 64;
-  static constexpr size_t kFastExternalCopyThreshold = 16 * 1024;
 
   static inline uint32_t fast_read_u32(const uint8_t *p)
   {
@@ -2314,6 +2857,8 @@ extern "C"
       jsReleaseExternalBuffer(token);
     } else if (finalizer_kind == 3) {
       jsFreePooledBuffer(static_cast<uint8_t *>(token));
+    } else if (finalizer_kind == 4) {
+      jsReleaseRawBuffer(token);
     } else {
       free(token);
     }
@@ -2422,7 +2967,9 @@ extern "C"
             int64_t finalizer_kind = 0;
             if (stolen.kind == QJS_STEAL_LIBC) {
               js_tracked_untrack(stolen.malloc_state, stolen.token);
-              finalizer_kind = 0;
+              /* Recycle warm large libc blocks back into the bounded pool on
+                 Dart finalization instead of hitting kernel munmap. */
+              finalizer_kind = 4;
             } else {
               size_t orig_len = reinterpret_cast<uintptr_t>(stolen.orig_opaque);
               if (runtime && runtime->tracker && orig_len > 0)
@@ -2667,17 +3214,8 @@ extern "C"
         JS_ThrowInternalError(ctx, "truncated fast arg str16 payload");
         return false;
       }
-      std::vector<uint16_t> tmp;
-      const uint16_t *u16_ptr = nullptr;
-      if ((reinterpret_cast<uintptr_t>(arg_buf + pos) & 1) == 0) {
-        u16_ptr = reinterpret_cast<const uint16_t *>(arg_buf + pos);
-      } else {
-        tmp.resize(len);
-        if (len > 0)
-          memcpy(tmp.data(), arg_buf + pos, byte_len);
-        u16_ptr = tmp.data();
-      }
-      v = qjs_new_string_utf16(ctx, u16_ptr, len);
+      /* qjs_new_string_utf16 copies bytewise; no alignment bounce needed. */
+      v = qjs_new_string_utf16(ctx, arg_buf + pos, len);
       pos += byte_len;
       is_owned = 1;
       break;
@@ -3034,17 +3572,7 @@ extern "C"
             cleanup();
             return false;
           }
-          std::vector<uint16_t> tmp;
-          const uint16_t *u16_ptr = nullptr;
-          if ((reinterpret_cast<uintptr_t>(arg_buf + pos) & 1) == 0) {
-            u16_ptr = reinterpret_cast<const uint16_t *>(arg_buf + pos);
-          } else {
-            tmp.resize(len);
-            if (len > 0)
-              memcpy(tmp.data(), arg_buf + pos, byte_len);
-            u16_ptr = tmp.data();
-          }
-          JSAtom atom = qjs_new_atom_utf16(ctx, u16_ptr, len);
+          JSAtom atom = qjs_new_atom_utf16(ctx, arg_buf + pos, len);
           pos += byte_len;
           if (atom == JS_ATOM_NULL) {
             *pos_io = pos;
@@ -3354,9 +3882,13 @@ extern "C"
                             int32_t argc, JSValueConst *argv)
   {
     JSRuntime *rt = JS_GetRuntime(ctx);
+    /* Keep the callee alive for the whole call even if a host callback frees
+       the caller's handle mid-call (JS_CallInternal does not own func_obj). */
+    JSValue fn_dup = JS_DupValue(ctx, *func_obj);
     js_begin_call(rt);
-    JSValue *ret = new JSValue(JS_Call(ctx, *func_obj, *this_obj, argc, argv));
+    JSValue *ret = new JSValue(JS_Call(ctx, fn_dup, *this_obj, argc, argv));
     js_end_call(rt);
+    JS_FreeValue(ctx, fn_dup);
     return ret;
   }
 
@@ -3379,6 +3911,46 @@ extern "C"
     int ret = JS_ExecutePendingJob(rt, &ctx);
     js_end_call(rt);
     return ret;
+  }
+
+  /* Runs up to max_jobs pending jobs inside one begin/end accounting window
+     (one FFI transition, one pair of clock reads and interrupt-handle locks
+     instead of one per job). Per-job semantics are preserved: the per-call
+     timeout restarts for every job when this is the outermost host entry, and
+     evalCount still advances once per job. Stops at the first failing job,
+     setting *out_error = 1 with the exception left pending on the job's
+     context. Returns the number of jobs that completed successfully. */
+  DLLEXPORT int32_t jsExecutePendingJobs(JSRuntime *rt, int32_t max_jobs,
+                                         int32_t *out_error)
+  {
+    if (out_error)
+      *out_error = 0;
+    if (!rt || max_jobs <= 0 || !JS_IsJobPending(rt))
+      return 0;
+    js_begin_call(rt);
+    RuntimeOpaque *opaque = static_cast<RuntimeOpaque *>(JS_GetRuntimeOpaque(rt));
+    const bool outermost = opaque && opaque->call_depth == 1;
+    int32_t n = 0;
+    while (n < max_jobs) {
+      if (n > 0 && outermost) {
+        if (opaque->timeout_us > 0)
+          opaque->start_us = js_monotonic_us();
+        if (opaque->tracker)
+          opaque->tracker->inc_eval_count();
+      }
+      JSContext *ctx;
+      int ret = JS_ExecutePendingJob(rt, &ctx);
+      if (ret < 0) {
+        if (out_error)
+          *out_error = 1;
+        break;
+      }
+      if (ret == 0)
+        break;
+      n++;
+    }
+    js_end_call(rt);
+    return n;
   }
 
   DLLEXPORT int32_t jsIsJobPending(JSRuntime *rt)
@@ -3437,8 +4009,8 @@ extern "C"
     }
     if (JS_VALUE_GET_TAG(obj) != JS_TAG_MODULE) {
       JS_FreeValue(ctx, obj);
-      js_end_call(rt);
       JS_ThrowTypeError(ctx, "bytecode is not a module");
+      js_end_call(rt);
       return -1;
     }
     int32_t ret = 0;
@@ -3592,10 +4164,82 @@ extern "C"
     return need + 1;
   }
 
+  static inline size_t js_web_scan_ascii(const uint8_t *p, size_t len)
+  {
+    size_t i = 0;
+    while (i + 8 <= len)
+    {
+      uint64_t w;
+      memcpy(&w, p + i, sizeof(w));
+      if ((w & 0x8080808080808080ULL) != 0)
+        break;
+      i += 8;
+    }
+    while (i < len && p[i] < 0x80)
+      i++;
+    return i;
+  }
+
   // utf8Encode(string) -> Uint8Array
   static JSValue js_web_utf8_encode(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
   {
     JSValueConst input = argc > 0 ? argv[0] : JS_UNDEFINED;
+    int32_t tag = JS_VALUE_GET_TAG(input);
+    if (tag == JS_TAG_STRING || tag == JS_TAG_STRING_ROPE)
+    {
+      const void *sptr = nullptr;
+      uint32_t slen = 0;
+      uint8_t is_wide = 0;
+      JSValue owned = JS_UNDEFINED;
+      if (qjs_string_get_raw(ctx, input, &sptr, &slen, &is_wide, &owned) < 0)
+        return JS_EXCEPTION;
+      if (!is_wide)
+      {
+        const uint8_t *u8 = static_cast<const uint8_t *>(sptr);
+        size_t ascii_prefix = js_web_scan_ascii(u8, slen);
+        if (ascii_prefix == slen)
+        {
+          /* Pure ASCII fast path: single copy, no JS_ToCStringLen, no surrogate scan. */
+          JSValue buffer = JS_NewArrayBufferCopy(ctx, u8, slen);
+          JS_FreeValue(ctx, owned);
+          if (JS_IsException(buffer))
+            return buffer;
+          JSValueConst args[3] = {buffer, JS_UNDEFINED, JS_UNDEFINED};
+          JSValue ta = JS_NewTypedArray(ctx, 3, args, JS_TYPED_ARRAY_UINT8);
+          JS_FreeValue(ctx, buffer);
+          return ta;
+        }
+        if (slen <= 2048)
+        {
+          /* Short Latin-1 fast path: expand directly onto stack, no surrogates possible. */
+          uint8_t stack_buf[4096];
+          memcpy(stack_buf, u8, ascii_prefix);
+          size_t out = ascii_prefix;
+          for (size_t i = ascii_prefix; i < slen; ++i)
+          {
+            uint8_t b = u8[i];
+            if (b < 0x80)
+            {
+              stack_buf[out++] = b;
+            }
+            else
+            {
+              stack_buf[out++] = static_cast<uint8_t>(0xC0 | (b >> 6));
+              stack_buf[out++] = static_cast<uint8_t>(0x80 | (b & 0x3F));
+            }
+          }
+          JS_FreeValue(ctx, owned);
+          JSValue buffer = JS_NewArrayBufferCopy(ctx, stack_buf, out);
+          if (JS_IsException(buffer))
+            return buffer;
+          JSValueConst args[3] = {buffer, JS_UNDEFINED, JS_UNDEFINED};
+          JSValue ta = JS_NewTypedArray(ctx, 3, args, JS_TYPED_ARRAY_UINT8);
+          JS_FreeValue(ctx, buffer);
+          return ta;
+        }
+      }
+      JS_FreeValue(ctx, owned);
+    }
     size_t len = 0;
     const char *str = JS_ToCStringLen(ctx, &len, input);
     if (!str)
@@ -3675,12 +4319,21 @@ extern "C"
     if (js_web_get_bytes(ctx, argv[0], &src, &len) < 0)
       return JS_EXCEPTION;
     int fatal = argc >= 2 ? JS_ToBool(ctx, argv[1]) : 0;
-    size_t i = 0, skip = 0;
+    size_t i = js_web_scan_ascii(src, len);
+    if (i == len)
+    {
+      if (len == 0)
+        return JS_NewStringLen(ctx, "", 0);
+      if (len <= UINT32_MAX)
+        return qjs_new_string_latin1(ctx, src, static_cast<uint32_t>(len));
+      return JS_NewStringLen(ctx, (const char *)src, len);
+    }
+    size_t skip = 0;
     while (i < len)
     {
       if (src[i] < 0x80)
       {
-        i++;
+        i += js_web_scan_ascii(src + i, len - i);
         continue;
       }
       size_t k = js_web_utf8_valid(src + i, len - i, &skip);

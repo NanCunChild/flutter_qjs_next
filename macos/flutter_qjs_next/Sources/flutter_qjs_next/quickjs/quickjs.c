@@ -57981,13 +57981,20 @@ JSValue qjs_new_string_latin1(JSContext *ctx, const uint8_t *buf, uint32_t len)
     return js_new_string8_len(ctx, (const char *)buf, (int)len);
 }
 
-JSValue qjs_new_string_utf16(JSContext *ctx, const uint16_t *buf, uint32_t len)
+JSValue qjs_new_string_utf16(JSContext *ctx, const void *buf, uint32_t len)
 {
+    JSString *str;
     if (len == 0)
         return JS_AtomToString(ctx, JS_ATOM_empty_string);
     if (len > JS_STRING_LEN_MAX)
         return JS_ThrowInternalError(ctx, "string too long");
-    return js_new_string16_len(ctx, buf, (int)len);
+    /* Copy bytewise so callers may pass unaligned wire payloads directly
+       (no bounce buffer). */
+    str = js_alloc_string(ctx, (int)len, 1);
+    if (!str)
+        return JS_EXCEPTION;
+    memcpy(str->u.str16, buf, (size_t)len * 2);
+    return JS_MKPTR(JS_TAG_STRING, str);
 }
 
 JSAtom qjs_new_atom_latin1(JSContext *ctx, const uint8_t *buf, uint32_t len)
@@ -58004,7 +58011,7 @@ JSAtom qjs_new_atom_latin1(JSContext *ctx, const uint8_t *buf, uint32_t len)
     return JS_NewAtomStr(ctx, JS_VALUE_GET_STRING(val));
 }
 
-JSAtom qjs_new_atom_utf16(JSContext *ctx, const uint16_t *buf, uint32_t len)
+JSAtom qjs_new_atom_utf16(JSContext *ctx, const void *buf, uint32_t len)
 {
     JSValue val = qjs_new_string_utf16(ctx, buf, len);
     if (JS_IsException(val))
@@ -58571,7 +58578,9 @@ static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val,
                         if (enc->ext_ops->untrack_libc)
                             enc->ext_ops->untrack_libc(stolen.malloc_state,
                                                        stolen.token);
-                        finalizer_kind = 0;
+                        /* Recycle warm large libc blocks on Dart finalization
+                           (kind 4 -> jsReleaseRawBuffer) instead of munmap. */
+                        finalizer_kind = 4;
                     } else {
                         size_t orig_len = (size_t)(uintptr_t)stolen.orig_opaque;
                         if (enc->ext_ops->sub_external && orig_len > 0)

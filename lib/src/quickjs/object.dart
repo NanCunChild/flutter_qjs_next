@@ -39,11 +39,34 @@ class _DartFunction extends JsInvokable {
   @override
   dynamic invoke(List args, [thisVal]) {
     try {
-      return Function.apply(
-        _func,
-        args,
-        _passThis ? {#thisVal: thisVal} : null,
-      );
+      // Dynamic closure calls for common arities avoid Function.apply's
+      // per-call argument-array / descriptor construction; semantics (arity
+      // and type errors) are the same as Function.apply.
+      final dynamic f = _func;
+      if (!_passThis) {
+        switch (args.length) {
+          case 0:
+            return f();
+          case 1:
+            return f(args[0]);
+          case 2:
+            return f(args[0], args[1]);
+          case 3:
+            return f(args[0], args[1], args[2]);
+          case 4:
+            return f(args[0], args[1], args[2], args[3]);
+        }
+        return Function.apply(_func, args);
+      }
+      switch (args.length) {
+        case 0:
+          return f(thisVal: thisVal);
+        case 1:
+          return f(args[0], thisVal: thisVal);
+        case 2:
+          return f(args[0], args[1], thisVal: thisVal);
+      }
+      return Function.apply(_func, args, {#thisVal: thisVal});
     } finally {
       // Release even when the host function throws.
       JsRef.freeRecursive(args);
@@ -64,11 +87,14 @@ class _DartFunction extends JsInvokable {
 class _DartObject extends JsRef implements JSRefLeakable {
   Object? _obj;
   Pointer<JSContext>? _ctx;
+  RuntimeOpaque? _opaque;
   _DartObject(Pointer<JSContext> ctx, dynamic obj) {
     _ctx = ctx;
     _obj = obj;
     if (obj is JsRef) obj.dup();
-    runtimeOpaques[jsGetRuntime(ctx)]?.addRef(this);
+    final op = runtimeOpaqueForContext(ctx);
+    _opaque = op;
+    op?.addRef(this);
   }
 
   static _DartObject? fromAddress(Pointer<JSRuntime> rt, int val) {
@@ -86,10 +112,12 @@ class _DartObject extends JsRef implements JSRefLeakable {
   void destroy() {
     final ctx = _ctx;
     final obj = _obj;
+    final op = _opaque;
     _ctx = null;
     _obj = null;
+    _opaque = null;
     if (ctx == null) return;
-    runtimeOpaques[jsGetRuntime(ctx)]?.removeRef(this);
+    (op ?? runtimeOpaqueForContext(ctx))?.removeRef(this);
     if (obj is JsRef) obj.free();
   }
 }
@@ -345,11 +373,16 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
         tempHandles.clear();
       }
     }
-    if (opaque != null && opaque.eventLoopActive) {
-      opaque.port?.sendPort.send(#call);
-    }
     final flags = frame.resHeader[7];
-    return _unpackFastResult(ctx, rt, opaque, frame, flags);
+    if (opaque == null || !opaque.eventLoopActive) {
+      return _unpackFastResult(ctx, rt, opaque, frame, flags);
+    }
+    try {
+      return _unpackFastResult(ctx, rt, opaque, frame, flags);
+    } finally {
+      // Coalesced wake-up, only when jobs / deferred finalizers are queued.
+      wakeEventLoop(opaque, hasNativeWork(rt, opaque));
+    }
   }
 
   Pointer<JSValue> _invoke(List<dynamic> args, [dynamic thisVal]) {

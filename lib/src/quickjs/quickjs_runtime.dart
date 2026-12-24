@@ -222,9 +222,16 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
               dynamic thisVal;
               final JsInvokable func;
               final funcOpaque = (pdata + 4).value.address;
+              final opaque = _opaque;
               final directObj = funcOpaque != 0
-                  ? _DartObject.fromAddress(jsGetRuntime(ctx), funcOpaque)
+                  ? (opaque != null
+                        ? _dartObjectById(opaque, funcOpaque)
+                        : _DartObject.fromAddress(jsGetRuntime(ctx), funcOpaque))
                   : null;
+              // Native pre-classified argument records (see HostArgRec in
+              // cxx/ffi.cpp): primitives / strings / DartObjects are read
+              // straight from native memory with zero FFI calls per argument.
+              final recs = (pdata + 5).value.cast<Int64>();
               try {
                 if (directObj != null && directObj._obj is JsInvokable) {
                   func = directObj._obj as JsInvokable;
@@ -233,10 +240,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
                 }
                 final argvBase = (pdata + 2).value.address;
                 for (var i = 0; i < argc; ++i) {
-                  pargs[i] = _jsToDart(
-                    ctx,
-                    Pointer.fromAddress(argvBase + sizeOfJSValue * i),
-                  );
+                  pargs[i] = _readHostArg(ctx, opaque, recs, i, argvBase);
                 }
                 if (func is! _DartFunction || func._passThis) {
                   thisVal = _jsToDart(ctx, (pdata + 0).value);
@@ -246,7 +250,12 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
                 JsRef.freeRecursive(thisVal);
                 rethrow;
               }
-              return _dartToJs(ctx, func.invoke(pargs, thisVal));
+              final result = func.invoke(pargs, thisVal);
+              final retSlot = (pdata + 6).value;
+              if (retSlot.address != 0 && _isFastHostReturn(result)) {
+                return _writeFastHostReturn(ctx, retSlot, result);
+              }
+              return _dartToJs(ctx, result);
             case JSChannelType.MODULE:
               if (moduleHandler == null) throw JsError('No ModuleHandler');
               // Ownership transferred to native js_module_loader (free(str)).
@@ -433,23 +442,25 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     } catch (_) {}
   }
 
+  /// Upper bound of jobs run per dispatch() wake-up, so a self-rescheduling
+  /// Promise chain yields back to the Dart event loop between batches.
+  static const int _kDispatchJobBatch = 10000;
+
   void _executePendingJob() {
     final rt = _rt;
     final ctx = _ctx;
+    final opaque = _opaque;
+    opaque?.drainScheduled = false;
     if (rt == null || ctx == null) return;
-    while (true) {
-      int err = jsExecutePendingJob(rt);
-      if (err <= 0) {
-        if (err < 0) {
-          JsLogger.error(
-            'Pending JavaScript job failed',
-            _parseJSException(ctx),
-          );
-        }
-        break;
-      }
+    final (_, failed) = jsExecutePendingJobsBatch(rt, _kDispatchJobBatch);
+    if (failed) {
+      JsLogger.error('Pending JavaScript job failed', _parseJSException(ctx));
     }
-    drainFreedDartObjects(rt, _opaque);
+    drainFreedDartObjects(rt, opaque);
+    // A failing job used to end the drain, stranding every job queued behind
+    // it until some unrelated eval/call woke the loop again. Re-arm instead
+    // (asynchronously, so a permanently failing queue cannot spin).
+    wakeEventLoop(opaque, hasNativeWork(rt, opaque));
   }
 
   /// Stops an active [dispatch] event loop cleanly without disposing the
@@ -466,6 +477,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
       final opaque = runtimeOpaques[rt];
       if (opaque != null) {
         opaque.eventLoopActive = false;
+        opaque.drainScheduled = false;
         opaque.port = null;
       }
     }
@@ -499,6 +511,9 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     if (opaque != null) {
       opaque.port = port;
       opaque.eventLoopActive = true;
+      opaque.drainScheduled = false;
+      // Pick up work queued before the loop started.
+      wakeEventLoop(opaque, hasNativeWork(rt!, opaque));
     }
     try {
       await for (final _ in port) {
@@ -513,6 +528,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
             : runtimeOpaques[currentRt];
         if (currentOpaque != null && identical(currentOpaque.port, port)) {
           currentOpaque.eventLoopActive = false;
+          currentOpaque.drainScheduled = false;
         }
       }
     }
@@ -604,20 +620,25 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
         (kind == FastResKind.wireInline || kind == FastResKind.wireAlloc) &&
         frame.resHeader[2] != 0;
     final flags = frame.resHeader[7];
-    if (opaque != null && opaque.eventLoopActive) {
-      opaque.port?.sendPort.send(#eval);
-    }
-    final result = _unpackFastResult(ctx, rt, opaque, frame, flags);
-    if (autoExecutePendingJobs && !_disposed) {
-      if ((flags & 1) != 0 ||
-          ((kind == FastResKind.handle || hasWireHandles) &&
-              jsIsJobPending(rt) != 0)) {
-        try {
-          executePendingJobs();
-        } catch (_) {}
+    try {
+      final result = _unpackFastResult(ctx, rt, opaque, frame, flags);
+      if (autoExecutePendingJobs && !_disposed) {
+        if ((flags & 1) != 0 ||
+            ((kind == FastResKind.handle || hasWireHandles) &&
+                jsIsJobPending(rt) != 0)) {
+          try {
+            executePendingJobs();
+          } catch (_) {}
+        }
+      }
+      return result;
+    } finally {
+      // Wake a running dispatch() loop only if work is actually left over
+      // (coalesced to one in-flight message), instead of once per eval.
+      if (opaque != null && opaque.eventLoopActive && !_disposed) {
+        wakeEventLoop(opaque, hasNativeWork(rt, opaque));
       }
     }
-    return result;
   }
 
   /// Evaluates [code] and returns the converted Dart value directly.
@@ -660,16 +681,19 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
       rethrow;
     }
     final flags = frame.resHeader[7];
-    if (opaque != null && opaque.eventLoopActive) {
-      opaque.port?.sendPort.send(#eval);
+    try {
+      final dynamic unpacked = _unpackFastResult(ctx, rt, opaque, frame, flags);
+      if (autoExecutePendingJobs && !_disposed && (flags & 1) != 0) {
+        try {
+          executePendingJobs();
+        } catch (_) {}
+      }
+      return unpacked is String ? unpacked : null;
+    } finally {
+      if (opaque != null && opaque.eventLoopActive && !_disposed) {
+        wakeEventLoop(opaque, hasNativeWork(rt, opaque));
+      }
     }
-    final dynamic unpacked = _unpackFastResult(ctx, rt, opaque, frame, flags);
-    if (autoExecutePendingJobs && !_disposed && (flags & 1) != 0) {
-      try {
-        executePendingJobs();
-      } catch (_) {}
-    }
-    return unpacked is String ? unpacked : null;
   }
 
   /// Evaluates [code] and returns the result decoded via native `JSON.stringify`
@@ -820,6 +844,23 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     }
     drainFreedDartObjects(rt, _opaque);
     return err;
+  }
+
+  /// Batched override: runs the jobs in native chunks (one FFI transition and
+  /// one accounting window per chunk instead of per job) with the same
+  /// observable semantics as the per-job loop in [JsRuntime]: stops at the
+  /// first failing job (logged, not counted) and returns the number of jobs
+  /// that completed.
+  @override
+  int executePendingJobs({int maxJobs = 10000}) {
+    final rt = _rt;
+    if (rt == null || maxJobs <= 0) return 0;
+    final (n, failed) = jsExecutePendingJobsBatch(rt, maxJobs);
+    if (failed && _ctx != null) {
+      JsLogger.error('Pending JavaScript job failed', _parseJSException(_ctx!));
+    }
+    drainFreedDartObjects(rt, _opaque);
+    return n;
   }
 
   /// True if QuickJS has at least one pending job (Promise reactions, etc.).

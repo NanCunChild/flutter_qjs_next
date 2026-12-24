@@ -179,8 +179,12 @@ TypedData _wrapCopiedBytesAsTypedData(Uint8List copy, int type) {
   }
 }
 
-void _checkBridgeBufferLimit(Pointer<JSContext> ctx, int byteLength) {
-  final limit = runtimeOpaques[jsGetRuntime(ctx)]?.memoryLimit;
+void _checkBridgeBufferLimit(
+  Pointer<JSContext> ctx,
+  int byteLength, [
+  RuntimeOpaque? opaque,
+]) {
+  final limit = (opaque ?? runtimeOpaqueForContext(ctx))?.memoryLimit;
   if (limit != null && limit > 0 && byteLength > limit) {
     throw JsError('Bridge buffer exceeds the runtime memory limit');
   }
@@ -344,7 +348,7 @@ Pointer<JSValue> _dartToJs(
   // wrap Function to JsInvokable
   final valWrap = JsInvokable._wrap(val);
   final dartObjectClassId =
-      runtimeOpaques[jsGetRuntime(ctx)]?.dartObjectClassId ?? 0;
+      runtimeOpaqueForContext(ctx)?.dartObjectClassId ?? 0;
   if (dartObjectClassId == 0) return jsUNDEFINED();
   final dartObjectRef = _DartObject(ctx, valWrap);
   final dartObject = jsNewObjectClass(
@@ -406,8 +410,8 @@ dynamic _jsToDart(
           jsEndCall(ctx);
         }
       }
-      final rt = jsGetRuntime(ctx);
-      final dartObjectClassId = runtimeOpaques[rt]?.dartObjectClassId ?? 0;
+      final opaque = runtimeOpaqueForContext(ctx);
+      final dartObjectClassId = opaque?.dartObjectClassId ?? 0;
       if (jsInspectObject(ctx, val, dartObjectClassId, jsObjectInfoOut) < 0) {
         throw _parseJSException(ctx);
       }
@@ -423,7 +427,9 @@ dynamic _jsToDart(
       final valptr = jsObjectInfoView[7];
 
       if (kind == QjsObjKind.dartObject) {
-        final dartObject = _DartObject.fromAddress(rt, opaqueId);
+        final dartObject = opaque != null
+            ? _dartObjectById(opaque, opaqueId)
+            : _DartObject.fromAddress(jsGetRuntime(ctx), opaqueId);
         if (dartObject != null) return dartObject._obj;
       } else if (kind == QjsObjKind.arrayBuffer) {
         return byteLength == 0 || dataAddr == 0
@@ -584,6 +590,166 @@ dynamic _jsToDart(
     default:
   }
   return null;
+}
+
+/// Host-callback argument kinds aligned with `HostArgKind` in `cxx/ffi.cpp`.
+abstract final class _HostArgKind {
+  static const int nullish = 0;
+  static const int boolean = 1;
+  static const int int32 = 2;
+  static const int float64 = 3;
+  static const int str8 = 4;
+  static const int str16 = 5;
+  static const int dartObject = 6;
+  static const int wire = 8;
+  static const int typedArrayRaw = 9;
+  static const int arrayBufferRaw = 10;
+  static const int typedArrayExt = 11;
+  static const int arrayBufferExt = 12;
+}
+
+_DartObject? _dartObjectById(RuntimeOpaque opaque, int id) {
+  final ref = opaque.refById(id);
+  return ref is _DartObject ? ref : null;
+}
+
+/// Decodes host-callback argument [i] from the native pre-classified record
+/// table [recs] (3 x int64 per argument), falling back to the generic
+/// [_jsToDart] conversion of `argv[i]` for objects and other slow kinds.
+dynamic _readHostArg(
+  Pointer<JSContext> ctx,
+  RuntimeOpaque? opaque,
+  Pointer<Int64> recs,
+  int i,
+  int argvBase,
+) {
+  if (recs.address != 0) {
+    final base = i * 3;
+    switch (recs[base]) {
+      case _HostArgKind.nullish:
+        return null;
+      case _HostArgKind.boolean:
+        return recs[base + 1] != 0;
+      case _HostArgKind.int32:
+        return recs[base + 1];
+      case _HostArgKind.float64:
+        return recs.cast<Double>()[base + 1];
+      case _HostArgKind.str8:
+        final len = recs[base + 2];
+        return len == 0
+            ? ''
+            : String.fromCharCodes(
+                Pointer<Uint8>.fromAddress(recs[base + 1]).asTypedList(len),
+              );
+      case _HostArgKind.str16:
+        final len = recs[base + 2];
+        return len == 0
+            ? ''
+            : String.fromCharCodes(
+                Pointer<Uint16>.fromAddress(recs[base + 1]).asTypedList(len),
+              );
+      case _HostArgKind.dartObject:
+        if (opaque != null) {
+          final obj = _dartObjectById(opaque, recs[base + 1]);
+          if (obj != null) return obj._obj;
+        }
+      case _HostArgKind.wire:
+        // Native-owned wire stream (valid for the duration of the host
+        // call); every value is copied into Dart objects while decoding.
+        final len = recs[base + 2];
+        final bytes = Pointer<Uint8>.fromAddress(recs[base + 1]).asTypedList(
+          len,
+        );
+        return _decodeWireStream(
+          bytes,
+          ByteData.sublistView(bytes),
+          len,
+          opaque,
+          null,
+        );
+      case _HostArgKind.typedArrayRaw:
+        final packed = recs[base + 2];
+        final byteLen = packed >> 8;
+        final taType = packed & 0xFF;
+        final copy = Uint8List(byteLen);
+        if (byteLen > 0) {
+          copy.setRange(
+            0,
+            byteLen,
+            Pointer<Uint8>.fromAddress(recs[base + 1]).asTypedList(byteLen),
+          );
+        }
+        return _wrapCopiedBytesAsTypedData(copy, taType);
+      case _HostArgKind.arrayBufferRaw:
+        final byteLen = recs[base + 2];
+        final copy = Uint8List(byteLen);
+        if (byteLen > 0) {
+          copy.setRange(
+            0,
+            byteLen,
+            Pointer<Uint8>.fromAddress(recs[base + 1]).asTypedList(byteLen),
+          );
+        }
+        return copy;
+      case _HostArgKind.typedArrayExt:
+      case _HostArgKind.arrayBufferExt:
+        final ext = Pointer<Int64>.fromAddress(recs[base + 1]);
+        final dataPtr = Pointer<Uint8>.fromAddress(ext[0]);
+        final tokenPtr = Pointer<Void>.fromAddress(ext[1]);
+        final byteLen = ext[2];
+        final taType = ext[3];
+        final finalizerKind = ext[4];
+        // Transfer ownership to Dart before attaching so C cleanup does not
+        // double-free; _attachExternal* releases tokenPtr if attach throws.
+        ext[1] = 0;
+        return recs[base] == _HostArgKind.typedArrayExt
+            ? _attachExternalTypedData(
+                dataPtr,
+                byteLen,
+                tokenPtr,
+                finalizerKind,
+                taType,
+              )
+            : _attachExternalBytes(dataPtr, byteLen, tokenPtr, finalizerKind);
+    }
+  }
+  return _jsToDart(
+    ctx,
+    Pointer<JSValue>.fromAddress(argvBase + sizeOfJSValue * i),
+  );
+}
+
+/// Host return values encodable as a single FastArgTag leaf without creating
+/// temporary JS handles or native buffers (so nothing needs releasing after
+/// the native side decodes them).
+bool _isFastHostReturn(dynamic v) =>
+    v == null ||
+    v is bool ||
+    v is int ||
+    v is double ||
+    v is String ||
+    (v is BigInt && v.bitLength <= 63);
+
+/// Encodes [result] into a scratch [FastBridgeFrame] and publishes it through
+/// the native `HostRet` slot, returning the slot address as the sentinel the
+/// native `js_channel` recognizes. The frame is released before returning:
+/// native decodes it immediately, with no Dart code running in between.
+Pointer<JSValue> _writeFastHostReturn(
+  Pointer<JSContext> ctx,
+  Pointer<JSValue> retSlot,
+  dynamic result,
+) {
+  final frame = acquireFastBridgeFrame();
+  final int len;
+  try {
+    len = _encodeFastArg(ctx, frame, 0, result);
+  } finally {
+    releaseFastBridgeFrame();
+  }
+  final slot = retSlot.cast<Uint64>();
+  slot[0] = frame.argPtr.address;
+  slot[1] = len;
+  return retSlot;
 }
 
 final Map<Object, int> _reusableArgContainerIds = Map<Object, int>.identity();
@@ -863,22 +1029,14 @@ int _encodeFastGraph(
     frame.argBytes[offset] = FastArgTag.map;
     frame.argData.setUint32(offset + 1, len, Endian.host);
     offset += 5;
-    for (final entry in val.entries) {
-      final k = entry.key;
+    val.forEach((k, v) {
       if (k is String) {
         offset = _encodeFastStringPayload(frame, offset, k);
       } else {
         offset = _encodeFastGraph(ctx, frame, offset, k, seen, depth + 1);
       }
-      offset = _encodeFastGraph(
-        ctx,
-        frame,
-        offset,
-        entry.value,
-        seen,
-        depth + 1,
-      );
-    }
+      offset = _encodeFastGraph(ctx, frame, offset, v, seen, depth + 1);
+    });
     return offset;
   }
   final jsVal = _dartToJs(ctx, val);
@@ -985,30 +1143,146 @@ String _readWireUtf16(ByteData data, int pos, int charLen) {
   return String.fromCharCodes(units);
 }
 
+Pointer<NativeFinalizerFunction> _externalFinalizerForKind(int finalizerKind) =>
+    switch (finalizerKind) {
+      1 => jsFreeBufferFinalizer,
+      2 => jsReleaseExternalBufferFinalizer,
+      3 => jsFreePooledBufferFinalizer,
+      4 => jsReleaseRawBufferFinalizer,
+      _ => malloc.nativeFree,
+    };
+
+void _releaseExternalToken(Pointer<Void> tokenPtr, int finalizerKind) {
+  if (finalizerKind == 1) {
+    jsFreeBuffer(tokenPtr.cast<Uint8>());
+  } else if (finalizerKind == 2) {
+    jsReleaseExternalBuffer(tokenPtr);
+  } else if (finalizerKind == 3) {
+    jsFreePooledBuffer(tokenPtr.cast<Uint8>());
+  } else if (finalizerKind == 4) {
+    jsReleaseRawBuffer(tokenPtr);
+  } else {
+    malloc.free(tokenPtr);
+  }
+}
+
 Uint8List _attachExternalBytes(
   Pointer<Uint8> dataPtr,
   int byteLen,
   Pointer<Void> tokenPtr,
   int finalizerKind,
 ) {
-  final Pointer<NativeFinalizerFunction> finalizer = switch (finalizerKind) {
-    1 => jsFreeBufferFinalizer,
-    2 => jsReleaseExternalBufferFinalizer,
-    3 => jsFreePooledBufferFinalizer,
-    _ => malloc.nativeFree,
-  };
+  final finalizer = _externalFinalizerForKind(finalizerKind);
   try {
     return dataPtr.asTypedList(byteLen, finalizer: finalizer, token: tokenPtr);
   } catch (_) {
-    if (finalizerKind == 1) {
-      jsFreeBuffer(tokenPtr.cast<Uint8>());
-    } else if (finalizerKind == 2) {
-      jsReleaseExternalBuffer(tokenPtr);
-    } else if (finalizerKind == 3) {
-      jsFreePooledBuffer(tokenPtr.cast<Uint8>());
-    } else {
-      malloc.free(tokenPtr);
+    _releaseExternalToken(tokenPtr, finalizerKind);
+    rethrow;
+  }
+}
+
+/// Attaches a native external backing buffer directly as the matching
+/// [TypedData] type when pointer & length alignment permit, avoiding the extra
+/// `_ByteBuffer` + typed-view wrapper allocations of
+/// `_attachExternalBytes(...).buffer.asXxxList()`.
+TypedData _attachExternalTypedData(
+  Pointer<Uint8> dataPtr,
+  int byteLen,
+  Pointer<Void> tokenPtr,
+  int finalizerKind,
+  int taType,
+) {
+  final kind = jsTypedArrayKindFromNative(taType);
+  if (kind == JsTypedArrayKind.uint8 ||
+      kind == JsTypedArrayKind.float16 ||
+      kind == null) {
+    return _attachExternalBytes(dataPtr, byteLen, tokenPtr, finalizerKind);
+  }
+  final finalizer = _externalFinalizerForKind(finalizerKind);
+  final addr = dataPtr.address;
+  try {
+    switch (kind) {
+      case JsTypedArrayKind.int8:
+        return dataPtr.cast<Int8>().asTypedList(
+          byteLen,
+          finalizer: finalizer,
+          token: tokenPtr,
+        );
+      case JsTypedArrayKind.int16:
+        if ((addr & 1) == 0 && (byteLen & 1) == 0) {
+          return dataPtr.cast<Int16>().asTypedList(
+            byteLen >> 1,
+            finalizer: finalizer,
+            token: tokenPtr,
+          );
+        }
+      case JsTypedArrayKind.uint16:
+        if ((addr & 1) == 0 && (byteLen & 1) == 0) {
+          return dataPtr.cast<Uint16>().asTypedList(
+            byteLen >> 1,
+            finalizer: finalizer,
+            token: tokenPtr,
+          );
+        }
+      case JsTypedArrayKind.int32:
+        if ((addr & 3) == 0 && (byteLen & 3) == 0) {
+          return dataPtr.cast<Int32>().asTypedList(
+            byteLen >> 2,
+            finalizer: finalizer,
+            token: tokenPtr,
+          );
+        }
+      case JsTypedArrayKind.uint32:
+        if ((addr & 3) == 0 && (byteLen & 3) == 0) {
+          return dataPtr.cast<Uint32>().asTypedList(
+            byteLen >> 2,
+            finalizer: finalizer,
+            token: tokenPtr,
+          );
+        }
+      case JsTypedArrayKind.bigInt64:
+        if ((addr & 7) == 0 && (byteLen & 7) == 0) {
+          return dataPtr.cast<Int64>().asTypedList(
+            byteLen >> 3,
+            finalizer: finalizer,
+            token: tokenPtr,
+          );
+        }
+      case JsTypedArrayKind.bigUint64:
+        if ((addr & 7) == 0 && (byteLen & 7) == 0) {
+          return dataPtr.cast<Uint64>().asTypedList(
+            byteLen >> 3,
+            finalizer: finalizer,
+            token: tokenPtr,
+          );
+        }
+      case JsTypedArrayKind.float32:
+        if ((addr & 3) == 0 && (byteLen & 3) == 0) {
+          return dataPtr.cast<Float>().asTypedList(
+            byteLen >> 2,
+            finalizer: finalizer,
+            token: tokenPtr,
+          );
+        }
+      case JsTypedArrayKind.float64:
+        if ((addr & 7) == 0 && (byteLen & 7) == 0) {
+          return dataPtr.cast<Double>().asTypedList(
+            byteLen >> 3,
+            finalizer: finalizer,
+            token: tokenPtr,
+          );
+        }
+      case JsTypedArrayKind.uint8Clamped:
+      case JsTypedArrayKind.uint8:
+      case JsTypedArrayKind.float16:
+        break;
     }
+    return _wrapCopiedBytesAsTypedData(
+      dataPtr.asTypedList(byteLen, finalizer: finalizer, token: tokenPtr),
+      taType,
+    );
+  } catch (_) {
+    _releaseExternalToken(tokenPtr, finalizerKind);
     rethrow;
   }
 }
@@ -1225,13 +1499,13 @@ dynamic _decodeWireStream(
           );
           final finalizerKind = buf[pos + 28];
           pos += 29;
-          final bytes = _attachExternalBytes(
+          val = _attachExternalTypedData(
             dataPtr,
             byteLen,
             tokenPtr,
             finalizerKind,
+            taType,
           );
-          val = _wrapCopiedBytesAsTypedData(bytes, taType);
           break;
         case QjsWireTag.arrayBufferExternal:
           final byteLen = data.getUint64(pos, Endian.host);
@@ -1416,37 +1690,36 @@ dynamic _unpackFastResult(
   final hdr = frame.resHeader;
   final kind = hdr[0];
   var frameReleased = false;
-  void releaseOnce() {
-    if (!frameReleased) {
-      frameReleased = true;
-      releaseFastBridgeFrame();
-    }
-  }
 
   try {
     switch (kind) {
       case FastResKind.nullOrUndef:
-        releaseOnce();
+        frameReleased = true;
+        releaseFastBridgeFrame();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
         return null;
       case FastResKind.boolean:
         final b = hdr[1] != 0;
-        releaseOnce();
+        frameReleased = true;
+        releaseFastBridgeFrame();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
         return b;
       case FastResKind.int64:
         final i = hdr[1];
-        releaseOnce();
+        frameReleased = true;
+        releaseFastBridgeFrame();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
         return i;
       case FastResKind.float64:
         final d = frame.resFloat64[1];
-        releaseOnce();
+        frameReleased = true;
+        releaseFastBridgeFrame();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
         return d;
       case FastResKind.bigInt64:
         final b = BigInt.from(hdr[1]);
-        releaseOnce();
+        frameReleased = true;
+        releaseFastBridgeFrame();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
         return b;
       case FastResKind.str8Inline:
@@ -1454,7 +1727,8 @@ dynamic _unpackFastResult(
         final s = len == 0
             ? ''
             : String.fromCharCodes(frame.resPayloadBytes, 0, len);
-        releaseOnce();
+        frameReleased = true;
+        releaseFastBridgeFrame();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
         return s;
       case FastResKind.str16Inline:
@@ -1462,7 +1736,8 @@ dynamic _unpackFastResult(
         final s = len == 0
             ? ''
             : String.fromCharCodes(frame.resPayloadU16, 0, len);
-        releaseOnce();
+        frameReleased = true;
+        releaseFastBridgeFrame();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
         return s;
       case FastResKind.strLong:
@@ -1470,7 +1745,8 @@ dynamic _unpackFastResult(
         final isWide = hdr[2] != 0;
         final sptrAddr = hdr[3];
         final ownedPtr = Pointer<JSValue>.fromAddress(hdr[4]);
-        releaseOnce();
+        frameReleased = true;
+        releaseFastBridgeFrame();
         try {
           if (len == 0) return '';
           return isWide
@@ -1492,7 +1768,8 @@ dynamic _unpackFastResult(
         if (byteLen > 0) {
           copy.setRange(0, byteLen, frame.resPayloadBytes);
         }
-        releaseOnce();
+        frameReleased = true;
+        releaseFastBridgeFrame();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
         return kind == FastResKind.typedArrayInline
             ? _wrapCopiedBytesAsTypedData(copy, taType)
@@ -1504,44 +1781,26 @@ dynamic _unpackFastResult(
         final dataPtr = Pointer<Uint8>.fromAddress(hdr[3]);
         final tokenPtr = Pointer<Void>.fromAddress(hdr[4]);
         final finalizerKind = hdr[5];
-        releaseOnce();
+        frameReleased = true;
+        releaseFastBridgeFrame();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
-        final Pointer<NativeFinalizerFunction> finalizer =
-            switch (finalizerKind) {
-              1 => jsFreeBufferFinalizer,
-              2 => jsReleaseExternalBufferFinalizer,
-              3 => jsFreePooledBufferFinalizer,
-              _ => malloc.nativeFree,
-            };
-        final Uint8List bytes;
-        try {
-          bytes = dataPtr.asTypedList(
-            byteLen,
-            finalizer: finalizer,
-            token: tokenPtr,
-          );
-        } catch (_) {
-          if (finalizerKind == 1) {
-            jsFreeBuffer(tokenPtr.cast<Uint8>());
-          } else if (finalizerKind == 2) {
-            jsReleaseExternalBuffer(tokenPtr);
-          } else if (finalizerKind == 3) {
-            jsFreePooledBuffer(tokenPtr.cast<Uint8>());
-          } else {
-            malloc.free(tokenPtr);
-          }
-          rethrow;
-        }
         return kind == FastResKind.typedArrayExternal
-            ? _wrapCopiedBytesAsTypedData(bytes, taType)
-            : bytes;
+            ? _attachExternalTypedData(
+                dataPtr,
+                byteLen,
+                tokenPtr,
+                finalizerKind,
+                taType,
+              )
+            : _attachExternalBytes(dataPtr, byteLen, tokenPtr, finalizerKind);
       case FastResKind.dartObject:
         final opaqueId = hdr[1];
         // Read before draining deferred destructors in case JS just released
         // the wrapper's last reference.
         final ref = opaque?.refById(opaqueId);
         final obj = ref is _DartObject ? ref._obj : null;
-        releaseOnce();
+        frameReleased = true;
+        releaseFastBridgeFrame();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
         return obj;
       case FastResKind.wireInline:
@@ -1559,7 +1818,8 @@ dynamic _unpackFastResult(
             deferred,
           );
         } catch (_) {
-          releaseOnce();
+          frameReleased = true;
+          releaseFastBridgeFrame();
           if (handleCount > 0) {
             for (var i = 0; i < handleCount; i++) {
               jsFreeValue(
@@ -1573,7 +1833,8 @@ dynamic _unpackFastResult(
           if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
           rethrow;
         }
-        releaseOnce();
+        frameReleased = true;
+        releaseFastBridgeFrame();
         if (handleCount > 0) {
           root = _resolveDeferredWireHandles(
             ctx,
@@ -1590,7 +1851,8 @@ dynamic _unpackFastResult(
         final handleCount = hdr[2];
         final handlesAddr = hdr[3];
         final wirePtr = Pointer<Uint8>.fromAddress(hdr[4]);
-        releaseOnce();
+        frameReleased = true;
+        releaseFastBridgeFrame();
         final deferred = handleCount > 0 ? <_DeferredWireHandle>[] : null;
         dynamic root;
         try {
@@ -1630,12 +1892,14 @@ dynamic _unpackFastResult(
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
         return root;
       case FastResKind.exception:
-        releaseOnce();
+        frameReleased = true;
+        releaseFastBridgeFrame();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
         throw _parseJSException(ctx);
       case FastResKind.handle:
         final handlePtr = Pointer<JSValue>.fromAddress(hdr[1]);
-        releaseOnce();
+        frameReleased = true;
+        releaseFastBridgeFrame();
         try {
           return _jsToDart(ctx, handlePtr);
         } catch (e) {
@@ -1645,11 +1909,12 @@ dynamic _unpackFastResult(
           drainFreedDartObjects(rt, opaque);
         }
       default:
-        releaseOnce();
+        frameReleased = true;
+        releaseFastBridgeFrame();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
         return null;
     }
   } finally {
-    releaseOnce();
+    if (!frameReleased) releaseFastBridgeFrame();
   }
 }

@@ -50,12 +50,16 @@ abstract class JsRef {
   void destroy();
 
   static void freeRecursive(dynamic obj) {
-    _callRecursive(obj, (ref) => ref.free());
+    // Static tear-offs are canonical constants (no closure per call).
+    _callRecursive(obj, _freeRef);
   }
 
   static void dupRecursive(dynamic obj) {
-    _callRecursive(obj, (ref) => ref.dup());
+    _callRecursive(obj, _dupRef);
   }
+
+  static void _freeRef(JsRef ref) => ref.free();
+  static void _dupRef(JsRef ref) => ref.dup();
 
   static void _callRecursive(
     dynamic obj,
@@ -75,6 +79,7 @@ abstract class JsRef {
       return;
     }
     if (obj is List) {
+      if (cache == null && _flatListFastPath(obj, cb)) return;
       cache ??= Set<Object>.identity();
       if (!cache.add(obj)) return;
       final len = obj.length;
@@ -91,6 +96,30 @@ abstract class JsRef {
       }
     }
   }
+}
+
+/// Fast path for the overwhelmingly common top-level case of [JsRef]
+/// recursion (host-callback argument lists of primitives): when [list] holds
+/// no nested List/Map and at most one [JsRef], no element can be visited twice,
+/// so the identity `Set` used for cycle/duplicate suppression is unnecessary.
+/// Returns false (having touched nothing) when the general path is needed.
+bool _flatListFastPath(List list, void Function(JsRef) cb) {
+  final len = list.length;
+  JsRef? single;
+  for (var i = 0; i < len; i++) {
+    final e = list[i];
+    if (e == null || e is num || e is bool || e is String || e is TypedData) {
+      continue;
+    }
+    if (e is JsRef) {
+      if (single != null) return false;
+      single = e;
+      continue;
+    }
+    if (e is List || e is Map) return false;
+  }
+  if (single != null) cb(single);
+  return true;
 }
 
 /// Package-internal accessor for [JsRef]'s runtime table id.
@@ -619,6 +648,7 @@ const List<String> _requiredNativeSymbols = [
   'jsAllocPooledBuffer',
   'jsFreePooledBuffer',
   'jsReleaseExternalBuffer',
+  'jsReleaseRawBuffer',
   'jsEvalJson',
   'jsEvalJsonFast',
   'jsSetGlobalProperty',
@@ -630,6 +660,7 @@ const List<String> _requiredNativeSymbols = [
   'jsGetStringRaw',
   'jsEvalFast',
   'jsCallFast',
+  'jsExecutePendingJobs',
 ];
 
 DynamicLibrary _checkNativeAbi(DynamicLibrary library, String origin) {
@@ -808,6 +839,10 @@ class RuntimeOpaque {
   final Map<int, JsRef> _ref = <int, JsRef>{};
   int _nextRefId = 1;
   bool eventLoopActive = false;
+
+  /// True while a wake-up message for the [dispatch] loop is in flight, so
+  /// bursts of evals/calls post at most one message per drain.
+  bool drainScheduled = false;
   ReceivePort? port;
   final int? memoryLimit;
   final Pointer<Int32> freedCountPtr;
@@ -838,6 +873,27 @@ class RuntimeOpaque {
   }
 
   JsRef? refById(int id) => _ref[id];
+}
+
+/// Wakes a running `dispatch()` loop when there is native work to drain
+/// ([pending]: Promise jobs or deferred DartObject finalizers). Coalesced:
+/// at most one message is queued until the loop processes it, and nothing is
+/// posted when there is nothing to do.
+void wakeEventLoop(RuntimeOpaque? opaque, bool pending) {
+  if (!pending || opaque == null || !opaque.eventLoopActive) return;
+  if (opaque.drainScheduled) return;
+  final port = opaque.port;
+  if (port == null) return;
+  opaque.drainScheduled = true;
+  port.sendPort.send(#drain);
+}
+
+/// Whether [rt] has Promise jobs or deferred DartObject finalizers queued.
+bool hasNativeWork(Pointer<JSRuntime> rt, RuntimeOpaque? opaque) {
+  if (opaque == null || !opaque.eventLoopActive) return false;
+  final countPtr = opaque.freedCountPtr;
+  if (countPtr.address != 0 && countPtr.value != 0) return true;
+  return jsIsJobPending(rt) != 0;
 }
 
 int jsRuntimeReferenceCount(Pointer<JSRuntime> rt) {
@@ -941,20 +997,38 @@ late final _evaluateBytecode = _qjsLib
 
 final Map<Pointer<JSRuntime>, RuntimeOpaque> runtimeOpaques = Map();
 
+/// Context-address → [RuntimeOpaque] lookup with a 1-entry inline cache so hot
+/// callbacks and helpers avoid a `jsGetRuntime(ctx)` FFI call + map lookup.
+final Map<int, RuntimeOpaque> _contextOpaques = <int, RuntimeOpaque>{};
+int _lastCtxAddr = 0;
+RuntimeOpaque? _lastCtxOpaque;
+
+RuntimeOpaque? runtimeOpaqueForContext(Pointer<JSContext> ctx) {
+  final addr = ctx.address;
+  if (addr == _lastCtxAddr) return _lastCtxOpaque;
+  final op = _contextOpaques[addr] ?? runtimeOpaques[jsGetRuntime(ctx)];
+  if (op != null) {
+    _lastCtxAddr = addr;
+    _lastCtxOpaque = op;
+  }
+  return op;
+}
+
 Pointer<JSValue> channelDispacher(
   Pointer<JSContext> ctx,
   int type,
   Pointer<JSValue> argv,
 ) {
-  final rt = type == JSChannelType.FREE_OBJECT
-      ? ctx.cast<JSRuntime>()
-      : jsGetRuntime(ctx);
-
-  final runtimeOpaque = runtimeOpaques[rt];
+  final RuntimeOpaque? runtimeOpaque;
+  if (type == JSChannelType.FREE_OBJECT) {
+    runtimeOpaque = runtimeOpaques[ctx.cast<JSRuntime>()];
+  } else {
+    runtimeOpaque = runtimeOpaqueForContext(ctx);
+  }
 
   assert(
     runtimeOpaque != null,
-    'The requested runtime opaque does not exist: $rt',
+    'The requested runtime opaque does not exist: $ctx',
   );
 
   return runtimeOpaque!._channel(ctx, type, argv);
@@ -1319,6 +1393,11 @@ void jsFreeRuntime(Pointer<JSRuntime> rt) {
       ref.destroy();
     }
     runtimeOpaques.remove(rt);
+    _contextOpaques.removeWhere((_, op) => identical(op, opaque));
+    if (identical(_lastCtxOpaque, opaque)) {
+      _lastCtxAddr = 0;
+      _lastCtxOpaque = null;
+    }
   }
   _jsFreeRuntime(rt);
   if (referenceleak.isNotEmpty) {
@@ -1353,13 +1432,27 @@ Pointer<JSContext> jsNewContext(Pointer<JSRuntime> rt) {
   final runtimeOpaque = runtimeOpaques[rt];
   if (runtimeOpaque == null) throw Exception('Runtime has been released!');
   runtimeOpaque._dartObjectClassId = jsNewClass(ctx, 'DartObject');
+  final addr = ctx.address;
+  _contextOpaques[addr] = runtimeOpaque;
+  _lastCtxAddr = addr;
+  _lastCtxOpaque = runtimeOpaque;
   return ctx;
 }
 
 /// void jsFreeContext(JSContext *ctx)
-final void Function(Pointer<JSContext>) jsFreeContext = _qjsLib
+final void Function(Pointer<JSContext>) _jsFreeContext = _qjsLib
     .lookup<NativeFunction<Void Function(Pointer<JSContext>)>>('jsFreeContext')
     .asFunction();
+
+void jsFreeContext(Pointer<JSContext> ctx) {
+  final addr = ctx.address;
+  _contextOpaques.remove(addr);
+  if (_lastCtxAddr == addr) {
+    _lastCtxAddr = 0;
+    _lastCtxOpaque = null;
+  }
+  _jsFreeContext(ctx);
+}
 
 /// JSRuntime *jsGetRuntime(JSContext *ctx)
 final Pointer<JSRuntime> Function(Pointer<JSContext>) jsGetRuntime = _qjsLib
@@ -1534,10 +1627,9 @@ Pointer<JSValue> jsEval(
     releaseNativeScratch(inputPtr, freeInput);
     if (utf8filename.address != 0) malloc.free(utf8filename);
   }
-  final opaque = runtimeOpaques[jsGetRuntime(ctx)];
-  if (opaque?.eventLoopActive ?? false) {
-    opaque!.port?.sendPort.send(#eval);
-  }
+  final rt = jsGetRuntime(ctx);
+  final opaque = runtimeOpaques[rt];
+  wakeEventLoop(opaque, hasNativeWork(rt, opaque));
   return val;
 }
 
@@ -1557,10 +1649,9 @@ Pointer<JSValue> jsEvalJson(
     releaseNativeScratch(inputPtr, freeInput);
     if (utf8filename.address != 0) malloc.free(utf8filename);
   }
-  final opaque = runtimeOpaques[jsGetRuntime(ctx)];
-  if (opaque?.eventLoopActive ?? false) {
-    opaque!.port?.sendPort.send(#eval);
-  }
+  final rt = jsGetRuntime(ctx);
+  final opaque = runtimeOpaques[rt];
+  wakeEventLoop(opaque, hasNativeWork(rt, opaque));
   return val;
 }
 
@@ -2112,6 +2203,13 @@ final void Function(Pointer<Void> token) jsReleaseExternalBuffer = _qjsLib
     .lookup<NativeFunction<Void Function(Pointer<Void>)>>(
       'jsReleaseExternalBuffer',
     )
+    .asFunction(isLeaf: true);
+
+final Pointer<NativeFinalizerFunction> jsReleaseRawBufferFinalizer = _qjsLib
+    .lookup<NativeFunction<Void Function(Pointer<Void>)>>('jsReleaseRawBuffer');
+
+final void Function(Pointer<Void> ptr) jsReleaseRawBuffer = _qjsLib
+    .lookup<NativeFunction<Void Function(Pointer<Void>)>>('jsReleaseRawBuffer')
     .asFunction(isLeaf: true);
 
 final void Function(Pointer<Uint8>, Pointer<Uint8>, int) _jsMemcpy = _qjsLib
@@ -2865,18 +2963,16 @@ Pointer<JSValue> jsCall(
     Pointer<JSValue> jsArg = argv[i];
     setJSValueList(jsArgs, i, jsArg);
   }
-  final func1 = jsDupValue(ctx, funcObj);
-  final _thisObj = thisObj;
-  final jsRet = _jsCall(ctx, funcObj, _thisObj, argv.length, jsArgs);
-  jsFreeValue(ctx, func1);
-  malloc.free(jsArgs);
-  // Only wake a running [dispatch] loop. Without the guard the message queues
-  // on a ReceivePort nobody listens to and the engine's port buffer grows for
-  // the life of the runtime (same reason [jsEval] checks this flag).
-  final opaque = runtimeOpaques[jsGetRuntime(ctx)];
-  if (opaque?.eventLoopActive ?? false) {
-    opaque!.port?.sendPort.send(#call);
-  }
+  // Native jsCall dups the callee for the duration of the call, so no extra
+  // Dart-side dup/free round trip (2 FFI + 1 heap cell) is needed.
+  final jsRet = _jsCall(ctx, funcObj, thisObj, argv.length, jsArgs);
+  calloc.free(jsArgs);
+  // Only wake a running [dispatch] loop, and only when there is work for it.
+  // Without the guard the message queues on a ReceivePort nobody listens to
+  // and the engine's port buffer grows for the life of the runtime.
+  final rt = jsGetRuntime(ctx);
+  final opaque = runtimeOpaques[rt];
+  wakeEventLoop(opaque, hasNativeWork(rt, opaque));
   return jsRet;
 }
 
@@ -2898,6 +2994,30 @@ final int Function(Pointer<JSRuntime> ctx) jsExecutePendingJob = _qjsLib
       'jsExecutePendingJob',
     )
     .asFunction();
+
+/// int32_t jsExecutePendingJobs(JSRuntime *rt, int32_t max_jobs,
+///     int32_t *out_error)
+final int Function(Pointer<JSRuntime>, int, Pointer<Int32>)
+_jsExecutePendingJobs = _qjsLib
+    .lookup<
+      NativeFunction<Int32 Function(Pointer<JSRuntime>, Int32, Pointer<Int32>)>
+    >('jsExecutePendingJobs')
+    .asFunction();
+
+/// Reused out-parameter for [jsExecutePendingJobsBatch]. Safe to share: the
+/// value is read right after the native call returns, before any re-entrant
+/// batch could run.
+final Pointer<Int32> _pendingJobsErrorOut = calloc<Int32>();
+
+/// Runs up to [maxJobs] pending jobs in one FFI transition / accounting
+/// window. Returns `(completed, failed)`; when `failed` is true the failing
+/// job's exception is pending on the context.
+(int, bool) jsExecutePendingJobsBatch(Pointer<JSRuntime> rt, int maxJobs) {
+  if (maxJobs <= 0) return (0, false);
+  final clamped = maxJobs > 0x7fffffff ? 0x7fffffff : maxJobs;
+  final n = _jsExecutePendingJobs(rt, clamped, _pendingJobsErrorOut);
+  return (n, _pendingJobsErrorOut.value != 0);
+}
 
 /// JSValue *jsNewPromiseCapability(JSContext *ctx, JSValue *resolving_funcs)
 final Pointer<JSValue> Function(

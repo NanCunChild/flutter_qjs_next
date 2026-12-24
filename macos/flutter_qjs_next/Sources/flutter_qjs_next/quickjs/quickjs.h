@@ -1062,7 +1062,8 @@ JSValue qjs_new_string_latin1(JSContext *ctx, const uint8_t *buf, uint32_t len);
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((visibility("hidden")))
 #endif
-JSValue qjs_new_string_utf16(JSContext *ctx, const uint16_t *buf, uint32_t len);
+/* buf need not be 2-byte aligned: code units are copied with memcpy. */
+JSValue qjs_new_string_utf16(JSContext *ctx, const void *buf, uint32_t len);
 enum {
     QJS_WIRE_NULL = 0,
     QJS_WIRE_FALSE = 1,
@@ -1124,7 +1125,7 @@ JSAtom qjs_new_atom_latin1(JSContext *ctx, const uint8_t *buf, uint32_t len);
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((visibility("hidden")))
 #endif
-JSAtom qjs_new_atom_utf16(JSContext *ctx, const uint16_t *buf, uint32_t len);
+JSAtom qjs_new_atom_utf16(JSContext *ctx, const void *buf, uint32_t len);
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((visibility("hidden")))
 #endif
