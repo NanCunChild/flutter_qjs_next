@@ -347,6 +347,7 @@ recent ops, sample `getMemoryUsage`). Native core dump is optional/external
 - Dispose runtimes you create (`dispose()`) to free native resources.
 - Module sources from `moduleHandler` are copied into QuickJS then **`free`’d in native** (no Dart microtask free race).
 - `JSValue*` returned across the FFI boundary is heap-allocated; callers must free via the package APIs (`JsInvokable.dispose()` / runtime `dispose()`) — double-free of the same handle after dispose is undefined.
+- For supported versions, `v1.x` end-of-life (EOL) notice, and private vulnerability reporting, see [SECURITY.md](SECURITY.md) ([简体中文](SECURITY.zh-CN.md)).
 
 ## References
 

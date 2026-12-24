@@ -332,6 +332,7 @@ flutter test test/soak_stress_test.dart \
 - 释放你创建的运行时（`dispose()`）以释放原生资源。
 - 来自 `moduleHandler` 的模块源会被复制到 QuickJS 中，然后**在原生侧 `free`**（不会出现 Dart 微任务释放竞争）。
 - 跨 FFI 边界返回的 `JSValue*` 是堆分配的；调用方必须通过包 API 释放（`JsInvokable.dispose()` / 运行时 `dispose()`）——释放后对同一句柄重复释放是未定义行为。
+- 有关受支持的版本、`v1.x` 生命支持末尾说明以及安全漏洞私密报告流程，请参见 [安全策略（SECURITY.zh-CN.md）](SECURITY.zh-CN.md)（[English](SECURITY.md)）。
 
 ## 参考资料
 

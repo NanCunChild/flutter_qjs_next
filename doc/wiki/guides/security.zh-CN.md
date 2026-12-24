@@ -66,4 +66,4 @@ final js = createJsRuntime(
 
 ## 报告问题
 
-安全敏感的缺陷：如果尚未发布专门策略，请在项目仓库中提交私密报告或 GitHub issue。
+有关受支持的版本、`v1.x` 生命支持末尾说明与安全漏洞私密报告流程，请参见仓库根目录的[安全策略（`SECURITY.zh-CN.md`）](https://github.com/NanCunChild/flutter_qjs_next/blob/main/SECURITY.zh-CN.md)（[English](https://github.com/NanCunChild/flutter_qjs_next/blob/main/SECURITY.md)）。请勿通过公开 GitHub Issue 披露未修复的安全漏洞。

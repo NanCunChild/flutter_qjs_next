@@ -93,4 +93,4 @@ by `memoryLimit`.
 
 ## Report issues
 
-Security-sensitive bugs: open a private report or GitHub issue at the project repository if no dedicated policy is published yet.
+For supported versions, `v1.x` end-of-life status, and private vulnerability reporting instructions, see the repository [Security Policy (`SECURITY.md`)](https://github.com/NanCunChild/flutter_qjs_next/blob/main/SECURITY.md) ([简体中文](https://github.com/NanCunChild/flutter_qjs_next/blob/main/SECURITY.zh-CN.md)). Do not file public GitHub issues for undisclosed security vulnerabilities.
