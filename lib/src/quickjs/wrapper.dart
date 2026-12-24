@@ -985,6 +985,34 @@ String _readWireUtf16(ByteData data, int pos, int charLen) {
   return String.fromCharCodes(units);
 }
 
+Uint8List _attachExternalBytes(
+  Pointer<Uint8> dataPtr,
+  int byteLen,
+  Pointer<Void> tokenPtr,
+  int finalizerKind,
+) {
+  final Pointer<NativeFinalizerFunction> finalizer = switch (finalizerKind) {
+    1 => jsFreeBufferFinalizer,
+    2 => jsReleaseExternalBufferFinalizer,
+    3 => jsFreePooledBufferFinalizer,
+    _ => malloc.nativeFree,
+  };
+  try {
+    return dataPtr.asTypedList(byteLen, finalizer: finalizer, token: tokenPtr);
+  } catch (_) {
+    if (finalizerKind == 1) {
+      jsFreeBuffer(tokenPtr.cast<Uint8>());
+    } else if (finalizerKind == 2) {
+      jsReleaseExternalBuffer(tokenPtr);
+    } else if (finalizerKind == 3) {
+      jsFreePooledBuffer(tokenPtr.cast<Uint8>());
+    } else {
+      malloc.free(tokenPtr);
+    }
+    rethrow;
+  }
+}
+
 /// Decodes a binary wire payload produced by `qjs_encode_wire` iteratively
 /// (zero Dart recursion, zero per-call list/closure allocations, zero FFI).
 dynamic _decodeWireStream(
@@ -1195,11 +1223,13 @@ dynamic _decodeWireStream(
           final tokenPtr = Pointer<Void>.fromAddress(
             data.getUint64(pos + 20, Endian.host),
           );
-          pos += 28;
-          final bytes = dataPtr.asTypedList(
+          final finalizerKind = buf[pos + 28];
+          pos += 29;
+          final bytes = _attachExternalBytes(
+            dataPtr,
             byteLen,
-            finalizer: malloc.nativeFree,
-            token: tokenPtr,
+            tokenPtr,
+            finalizerKind,
           );
           val = _wrapCopiedBytesAsTypedData(bytes, taType);
           break;
@@ -1211,12 +1241,9 @@ dynamic _decodeWireStream(
           final tokenPtr = Pointer<Void>.fromAddress(
             data.getUint64(pos + 16, Endian.host),
           );
-          pos += 24;
-          val = dataPtr.asTypedList(
-            byteLen,
-            finalizer: malloc.nativeFree,
-            token: tokenPtr,
-          );
+          final finalizerKind = buf[pos + 24];
+          pos += 25;
+          val = _attachExternalBytes(dataPtr, byteLen, tokenPtr, finalizerKind);
           break;
         case QjsWireTag.handle:
           final hidx = data.getUint32(pos, Endian.host);

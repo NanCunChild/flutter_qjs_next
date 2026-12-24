@@ -420,6 +420,171 @@ void main() {
         rt.dispose();
       }
     });
+
+    test(
+        'nested ephemeral TypedArrays steal zero-copy while retained or aliased containers copy safely',
+        () {
+      final rt = QuickJsRuntime();
+      late Uint8List stolenNestedU8;
+      late Float64List stolenDeepF64;
+      late Uint8List stolenNestedAb;
+      try {
+        // 1. Ephemeral object & deeply nested object/array steal zero-copy.
+        resetBridgeStats();
+        final wrapped = rt.eval('''
+          (() => {
+            const a = new Uint8Array(32768);
+            a[0] = 0x41;
+            a[32767] = 0x5A;
+            const ab = new ArrayBuffer(32768);
+            new Uint8Array(ab)[42] = 0x77;
+            const f = new Float64Array(4096);
+            f[0] = 1.5;
+            f[4095] = -4.25;
+            return { data: a, raw: ab, deep: [{ floats: f }] };
+          })()
+        ''') as Map;
+        final stats = readBridgeStatsReport();
+        expect(stats.copyBytes, 0);
+        expect(stats.memcpyBytes, 0);
+        expect(stats.typedArrayDataCalls, 2);
+        stolenNestedU8 = wrapped['data'] as Uint8List;
+        stolenNestedAb = wrapped['raw'] as Uint8List;
+        stolenDeepF64 =
+            ((wrapped['deep'] as List)[0] as Map)['floats'] as Float64List;
+
+        // 2. Retained outer object must NOT detach its nested buffer.
+        rt.eval('''
+          globalThis._retainedObj = { data: new Uint8Array(32768) };
+          globalThis._retainedObj.data[0] = 55;
+        ''');
+        resetBridgeStats();
+        final retainedRes = rt.eval('globalThis._retainedObj') as Map;
+        expect(readBridgeStatsReport().copyBytes, 32768);
+        final retainedCopy = retainedRes['data'] as Uint8List;
+        expect(retainedCopy[0], 55);
+        retainedCopy[0] = 99;
+        expect(rt.eval('globalThis._retainedObj.data.byteLength'), 32768);
+        expect(rt.eval('globalThis._retainedObj.data[0]'), 55);
+
+        // 3. Retained inner object inside an ephemeral wrapper must NOT detach.
+        rt.eval('''
+          globalThis._inner = { buf: new Uint8Array(32768) };
+          globalThis._inner.buf[1] = 88;
+        ''');
+        resetBridgeStats();
+        final mixedRes = rt.eval('({ wrap: globalThis._inner })') as Map;
+        expect(readBridgeStatsReport().copyBytes, 32768);
+        expect(((mixedRes['wrap'] as Map)['buf'] as Uint8List)[1], 88);
+        expect(rt.eval('globalThis._inner.buf.byteLength'), 32768);
+        expect(rt.eval('globalThis._inner.buf[1]'), 88);
+
+        // 4. Aliased sibling TypedArray or shared ArrayBuffer must NOT detach.
+        resetBridgeStats();
+        final aliased = rt.eval('''
+          (() => {
+            const b = new Uint8Array(32768);
+            b[0] = 12;
+            return { x: b, y: b };
+          })()
+        ''') as Map;
+        expect((aliased['x'] as Uint8List)[0], 12);
+        expect((aliased['y'] as Uint8List)[0], 12);
+        expect(readBridgeStatsReport().copyBytes, 65536);
+
+        resetBridgeStats();
+        final sharedAb = rt.eval('''
+          (() => {
+            const ab = new ArrayBuffer(32768);
+            new Uint8Array(ab)[0] = 34;
+            return { x: new Uint8Array(ab), y: new Uint8Array(ab) };
+          })()
+        ''') as Map;
+        expect((sharedAb['x'] as Uint8List)[0], 34);
+        expect((sharedAb['y'] as Uint8List)[0], 34);
+        expect(readBridgeStatsReport().copyBytes, 65536);
+
+        // 5. Mid-walk error after an earlier ephemeral buffer steals cleans up.
+        expect(
+          () => rt.eval('''
+            (() => {
+              const bad = {};
+              Object.defineProperty(bad, 'boom', {
+                enumerable: true,
+                get() { throw new Error('nested wire boom'); },
+              });
+              return { first: new Uint8Array(32768), second: bad };
+            })()
+          '''),
+          throwsA(isA<JsError>()),
+        );
+
+        // 6. Dart -> JS -> Dart round-trip wrapped in an object steals back.
+        final wrapFn = rt.eval('(x) => ({ echoed: x })') as JsInvokable;
+        try {
+          final small = Uint8List(512)
+            ..[0] = 9
+            ..[511] = 10;
+          final smallOut =
+              (wrapFn.invoke([small]) as Map)['echoed'] as Uint8List;
+          expect(smallOut.length, 512);
+          expect(smallOut[0], 9);
+          expect(smallOut[511], 10);
+
+          final med = Uint8List(32768)
+            ..[0] = 21
+            ..[32767] = 22;
+          resetBridgeStats();
+          final medOut = (wrapFn.invoke([med]) as Map)['echoed'] as Uint8List;
+          final rtStats = readBridgeStatsReport();
+          expect(rtStats.copyBytes, 32768); // Dart->JS only
+          expect(rtStats.memcpyBytes, 0); // JS->Dart stolen
+          expect(medOut[0], 21);
+          expect(medOut[32767], 22);
+        } finally {
+          wrapFn.dispose();
+        }
+      } finally {
+        rt.dispose();
+      }
+
+      // Stolen nested buffers remain valid after runtime disposal.
+      expect(stolenNestedU8.length, 32768);
+      expect(stolenNestedU8[0], 0x41);
+      expect(stolenNestedU8[32767], 0x5A);
+      expect(stolenNestedAb.length, 32768);
+      expect(stolenNestedAb[42], 0x77);
+      expect(stolenDeepF64.length, 4096);
+      expect(stolenDeepF64[0], 1.5);
+      expect(stolenDeepF64[4095], -4.25);
+    });
+
+    test(
+        'fused evalJson handles small, Unicode, >64 KiB, undefined, and errors',
+        () {
+      final rt = QuickJsRuntime();
+      try {
+        expect(rt.evalJson('undefined'), isNull);
+        expect(rt.evalJson('() => 1'), isNull);
+        expect(rt.evalJson('({a: 1, s: "你好🚀"})'), {'a': 1, 's': '你好🚀'});
+        final big = rt.evalJson(
+          'Array.from({length: 4000}, (_, i) => ({i, s: "payload_" + i}))',
+        ) as List;
+        expect(big.length, 4000);
+        expect((big.last as Map)['i'], 3999);
+        expect(
+          () =>
+              rt.evalJson('(() => { const a = {}; a.self = a; return a; })()'),
+          throwsA(isA<JsError>()),
+        );
+        expect(
+          () => rt.evalJson('throw new TypeError("json boom")'),
+          throwsA(isA<JsError>()),
+        );
+      } finally {
+        rt.dispose();
+      }
+    });
   });
 
   group('JsIsolateRuntime multiplexed requests and COW data path', () {

@@ -2109,6 +2109,44 @@ extern "C"
     }
   }
 
+  static uint8_t *js_wire_alloc_ext(void *opaque, size_t size, void **out_token,
+                                    uint8_t *out_finalizer_kind)
+  {
+    (void)opaque;
+    if (size <= kExtPoolLargeMaxBytes) {
+      *out_finalizer_kind = 2;
+      return js_ext_buf_alloc(size, out_token);
+    }
+    uint8_t *dst = static_cast<uint8_t *>(malloc(size));
+    *out_token = dst;
+    *out_finalizer_kind = 0;
+    return dst;
+  }
+
+  static void js_wire_free_ext(void *opaque, void *token,
+                               uint8_t finalizer_kind)
+  {
+    (void)opaque;
+    if (!token)
+      return;
+    if (finalizer_kind == 1) {
+      jsFreeBuffer(static_cast<uint8_t *>(token));
+    } else if (finalizer_kind == 2) {
+      jsReleaseExternalBuffer(token);
+    } else if (finalizer_kind == 3) {
+      jsFreePooledBuffer(static_cast<uint8_t *>(token));
+    } else {
+      free(token);
+    }
+  }
+
+  static void js_wire_sub_external(void *opaque, size_t len)
+  {
+    auto *runtime = static_cast<RuntimeOpaque *>(opaque);
+    if (runtime && runtime->tracker && len > 0)
+      runtime->tracker->sub_external(static_cast<int64_t>(len));
+  }
+
   static void js_pack_fast_result(JSContext *ctx, JSValue val,
                                   uint32_t dart_class_id, uint8_t *res_buf,
                                   size_t res_cap)
@@ -2276,9 +2314,22 @@ extern "C"
               reinterpret_cast<uintptr_t>(new JSValue(val)));
         }
       } else if (info.kind == QJS_OBJ_ARRAY || info.kind == QJS_OBJ_PLAIN) {
+        JSRuntime *rt = JS_GetRuntime(ctx);
+        auto *runtime = static_cast<RuntimeOpaque *>(JS_GetRuntimeOpaque(rt));
+        QjsWireExternalOps ext_ops = {
+            runtime,
+            js_wire_alloc_ext,
+            js_wire_free_ext,
+            js_tracked_untrack,
+            js_wire_sub_external,
+            js_free_owned_buffer,
+            js_free_pooled_owned_buffer,
+            64 * 1024,
+            !(runtime && runtime->scrub_memory_on_free) ? 1 : 0,
+        };
         QjsWireOutput wout;
         if (qjs_encode_wire(ctx, val, dart_class_id, payload, payload_cap,
-                            kFastExternalCopyThreshold, &wout) < 0) {
+                            kFastExternalCopyThreshold, &ext_ops, &wout) < 0) {
           JS_FreeValue(ctx, val);
           hdr[0] = FAST_RES_EXCEPTION;
         } else {

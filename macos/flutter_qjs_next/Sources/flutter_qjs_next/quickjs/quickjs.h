@@ -1104,6 +1104,19 @@ typedef struct QjsWireOutput {
     uint64_t memcpy_bytes;
 } QjsWireOutput;
 
+typedef struct QjsWireExternalOps {
+    void *opaque;
+    uint8_t *(*alloc_ext)(void *opaque, size_t size, void **out_token,
+                          uint8_t *out_finalizer_kind);
+    void (*free_ext)(void *opaque, void *token, uint8_t finalizer_kind);
+    void (*untrack_libc)(JSMallocState *s, void *token);
+    void (*sub_external)(void *opaque, size_t len);
+    JSFreeArrayBufferDataFunc *owned_free_func;
+    JSFreeArrayBufferDataFunc *pooled_free_func;
+    size_t steal_max_slack_bytes;
+    int allow_steal;
+} QjsWireExternalOps;
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((visibility("hidden")))
 #endif
@@ -1117,7 +1130,8 @@ __attribute__((visibility("hidden")))
 #endif
 int qjs_encode_wire(JSContext *ctx, JSValueConst root, JSClassID dart_class_id,
                     uint8_t *inline_buf, size_t inline_cap,
-                    size_t external_copy_threshold, QjsWireOutput *out);
+                    size_t external_copy_threshold,
+                    const QjsWireExternalOps *ext_ops, QjsWireOutput *out);
 enum {
     QJS_STEAL_NONE = 0,
     QJS_STEAL_LIBC = 1,   /* stolen QuickJS large block: untrack from malloc_state, free via libc free */

@@ -58050,6 +58050,7 @@ enum {
 
 typedef struct QjsWireFrame {
     uint8_t kind;
+    uint8_t ephemeral;
     JSValue obj;
     uint32_t index;
     uint32_t count;
@@ -58057,10 +58058,16 @@ typedef struct QjsWireFrame {
     JSPropertyEnum *props; /* for QJS_WFRAME_SLOW_OBJ (owned) */
 } QjsWireFrame;
 
+typedef struct QjsWireExtEntry {
+    void *token;
+    uint8_t finalizer_kind;
+} QjsWireExtEntry;
+
 typedef struct QjsWireEncoder {
     JSContext *ctx;
     JSClassID dart_class_id;
     size_t external_copy_threshold;
+    const QjsWireExternalOps *ext_ops;
     QjsWireBuf buf;
     QjsWireObjMap obj_map;
     QjsWireAtomMap atom_map;
@@ -58072,7 +58079,7 @@ typedef struct QjsWireEncoder {
     JSValue *handles;
     uint32_t handle_count;
     uint32_t handle_cap;
-    void **ext_ptrs;
+    QjsWireExtEntry *ext_entries;
     uint32_t ext_count;
     uint32_t ext_cap;
     uint64_t ta_data_calls;
@@ -58123,17 +58130,21 @@ static int qjs_wire_add_handle(QjsWireEncoder *enc, JSValueConst v, uint32_t *ou
     return 0;
 }
 
-static int qjs_wire_track_ext(QjsWireEncoder *enc, void *ptr)
+static int qjs_wire_track_ext(QjsWireEncoder *enc, void *token,
+                              uint8_t finalizer_kind)
 {
     if (enc->ext_count >= enc->ext_cap) {
         uint32_t new_cap = enc->ext_cap ? enc->ext_cap * 2 : 8;
-        void **next = (void **)qjs_wire_libc_realloc(enc->ext_ptrs, new_cap * sizeof(void *));
+        QjsWireExtEntry *next = (QjsWireExtEntry *)qjs_wire_libc_realloc(
+            enc->ext_entries, new_cap * sizeof(QjsWireExtEntry));
         if (!next)
             return -1;
-        enc->ext_ptrs = next;
+        enc->ext_entries = next;
         enc->ext_cap = new_cap;
     }
-    enc->ext_ptrs[enc->ext_count++] = ptr;
+    enc->ext_entries[enc->ext_count].token = token;
+    enc->ext_entries[enc->ext_count].finalizer_kind = finalizer_kind;
+    enc->ext_count++;
     return 0;
 }
 
@@ -58306,7 +58317,8 @@ oom:
 
 /* Returns 1 if a new container frame was pushed onto enc->frames, 0 if handled
    inline, or -1 on exception / OOM. */
-static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val)
+static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val,
+                               int ephemeral)
 {
     JSContext *ctx = enc->ctx;
     int32_t tag = JS_VALUE_GET_TAG(val);
@@ -58327,13 +58339,11 @@ static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val)
 
     if (info.kind == QJS_OBJ_TYPED_ARRAY || info.kind == QJS_OBJ_ARRAY_BUFFER) {
         const int is_ta = (info.kind == QJS_OBJ_TYPED_ARRAY);
-        if (is_ta) {
+        if (is_ta)
             enc->ta_data_calls++;
-            enc->ta_copy_calls++;
-            enc->ta_copy_bytes += info.byte_length;
-        }
         if (info.byte_length == 0 || info.data == NULL) {
             if (is_ta) {
+                enc->ta_copy_calls++;
                 if (unlikely(qjs_wire_buf_reserve(&enc->buf, 9) < 0))
                     goto oom;
                 qjs_wire_put_u8(&enc->buf, QJS_WIRE_TYPED_ARRAY_INLINE);
@@ -58348,35 +58358,86 @@ static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val)
             return 0;
         }
         if (info.byte_length >= enc->external_copy_threshold) {
-            uint8_t *dst = (uint8_t *)qjs_wire_libc_malloc(info.byte_length);
-            if (!dst)
-                goto oom;
-            if (unlikely(qjs_wire_track_ext(enc, dst) < 0)) {
-                qjs_wire_libc_free(dst);
+            uint8_t *dst = NULL;
+            void *token = NULL;
+            uint8_t finalizer_kind = 0;
+            int stolen_ok = 0;
+            if (ephemeral && enc->ext_ops && enc->ext_ops->allow_steal) {
+                QjsStolenBuffer stolen;
+                if (qjs_steal_array_buffer(
+                        ctx, val, enc->external_copy_threshold,
+                        enc->ext_ops->steal_max_slack_bytes,
+                        enc->ext_ops->owned_free_func,
+                        enc->ext_ops->pooled_free_func, &stolen)) {
+                    if (stolen.kind == QJS_STEAL_LIBC) {
+                        if (enc->ext_ops->untrack_libc)
+                            enc->ext_ops->untrack_libc(stolen.malloc_state,
+                                                       stolen.token);
+                        finalizer_kind = 0;
+                    } else {
+                        size_t orig_len = (size_t)(uintptr_t)stolen.orig_opaque;
+                        if (enc->ext_ops->sub_external && orig_len > 0)
+                            enc->ext_ops->sub_external(enc->ext_ops->opaque,
+                                                       orig_len);
+                        finalizer_kind =
+                            (stolen.kind == QJS_STEAL_POOLED) ? 3 : 1;
+                    }
+                    dst = stolen.data;
+                    token = stolen.token;
+                    stolen_ok = 1;
+                }
+            }
+            if (!stolen_ok) {
+                if (is_ta) {
+                    enc->ta_copy_calls++;
+                    enc->ta_copy_bytes += info.byte_length;
+                }
+                if (enc->ext_ops && enc->ext_ops->alloc_ext) {
+                    dst = enc->ext_ops->alloc_ext(enc->ext_ops->opaque,
+                                                  info.byte_length, &token,
+                                                  &finalizer_kind);
+                } else {
+                    dst = (uint8_t *)qjs_wire_libc_malloc(info.byte_length);
+                    token = dst;
+                    finalizer_kind = 0;
+                }
+                if (!dst)
+                    goto oom;
+                enc->memcpy_calls++;
+                enc->memcpy_bytes += info.byte_length;
+                memcpy(dst, info.data, info.byte_length);
+            }
+            if (unlikely(qjs_wire_track_ext(enc, token, finalizer_kind) < 0)) {
+                if (enc->ext_ops && enc->ext_ops->free_ext)
+                    enc->ext_ops->free_ext(enc->ext_ops->opaque, token,
+                                           finalizer_kind);
+                else
+                    qjs_wire_libc_free(token);
                 goto oom;
             }
-            enc->memcpy_calls++;
-            enc->memcpy_bytes += info.byte_length;
-            memcpy(dst, info.data, info.byte_length);
             if (is_ta) {
-                if (unlikely(qjs_wire_buf_reserve(&enc->buf, 29) < 0))
+                if (unlikely(qjs_wire_buf_reserve(&enc->buf, 30) < 0))
                     goto oom;
                 qjs_wire_put_u8(&enc->buf, QJS_WIRE_TYPED_ARRAY_EXTERNAL);
                 qjs_wire_put_i32(&enc->buf, info.ta_type);
                 qjs_wire_put_u64(&enc->buf, (uint64_t)info.byte_length);
                 qjs_wire_put_u64(&enc->buf, (uint64_t)(uintptr_t)dst);
-                qjs_wire_put_u64(&enc->buf, (uint64_t)(uintptr_t)dst);
+                qjs_wire_put_u64(&enc->buf, (uint64_t)(uintptr_t)token);
+                qjs_wire_put_u8(&enc->buf, finalizer_kind);
             } else {
-                if (unlikely(qjs_wire_buf_reserve(&enc->buf, 25) < 0))
+                if (unlikely(qjs_wire_buf_reserve(&enc->buf, 26) < 0))
                     goto oom;
                 qjs_wire_put_u8(&enc->buf, QJS_WIRE_ARRAY_BUFFER_EXTERNAL);
                 qjs_wire_put_u64(&enc->buf, (uint64_t)info.byte_length);
                 qjs_wire_put_u64(&enc->buf, (uint64_t)(uintptr_t)dst);
-                qjs_wire_put_u64(&enc->buf, (uint64_t)(uintptr_t)dst);
+                qjs_wire_put_u64(&enc->buf, (uint64_t)(uintptr_t)token);
+                qjs_wire_put_u8(&enc->buf, finalizer_kind);
             }
             return 0;
         }
         if (is_ta) {
+            enc->ta_copy_calls++;
+            enc->ta_copy_bytes += info.byte_length;
             if (unlikely(qjs_wire_buf_reserve(&enc->buf, 9 + info.byte_length) < 0))
                 goto oom;
             qjs_wire_put_u8(&enc->buf, QJS_WIRE_TYPED_ARRAY_INLINE);
@@ -58471,6 +58532,9 @@ static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val)
             QjsWireFrame frame;
             memset(&frame, 0, sizeof(frame));
             frame.kind = QJS_WFRAME_FAST_ARRAY;
+            frame.ephemeral =
+                (uint8_t)(ephemeral && js_rc(p)->ref_count == 1 &&
+                          p->weakref_count == 0);
             frame.obj = JS_DupValue(ctx, val);
             frame.index = 0;
             frame.count = count;
@@ -58561,6 +58625,9 @@ static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val)
             QjsWireFrame frame;
             memset(&frame, 0, sizeof(frame));
             frame.kind = QJS_WFRAME_FAST_OBJ;
+            frame.ephemeral =
+                (uint8_t)(ephemeral && js_rc(p)->ref_count == 1 &&
+                          p->weakref_count == 0);
             frame.obj = JS_DupValue(ctx, val);
             frame.index = 0;
             frame.count = (uint32_t)sh->prop_count;
@@ -58611,13 +58678,15 @@ oom:
 
 int qjs_encode_wire(JSContext *ctx, JSValueConst root, JSClassID dart_class_id,
                     uint8_t *inline_buf, size_t inline_cap,
-                    size_t external_copy_threshold, QjsWireOutput *out)
+                    size_t external_copy_threshold,
+                    const QjsWireExternalOps *ext_ops, QjsWireOutput *out)
 {
     QjsWireEncoder enc;
     memset(&enc, 0, sizeof(enc));
     enc.ctx = ctx;
     enc.dart_class_id = dart_class_id;
     enc.external_copy_threshold = external_copy_threshold;
+    enc.ext_ops = ext_ops;
     enc.buf.data = inline_buf;
     enc.buf.len = 0;
     enc.buf.cap = inline_cap;
@@ -58630,7 +58699,8 @@ int qjs_encode_wire(JSContext *ctx, JSValueConst root, JSClassID dart_class_id,
     enc.frame_cap = 32;
 
     uint32_t poll_tick = 0;
-    if (qjs_wire_emit_value(&enc, root) < 0)
+    int root_ephemeral = (ext_ops && ext_ops->allow_steal) ? 1 : 0;
+    if (qjs_wire_emit_value(&enc, root, root_ephemeral) < 0)
         goto fail;
 
     while (enc.frame_len > 0) {
@@ -58646,15 +58716,17 @@ int qjs_encode_wire(JSContext *ctx, JSValueConst root, JSClassID dart_class_id,
                 JSObject *cur_p = JS_VALUE_GET_OBJ(f->obj);
                 JSValue child;
                 int child_owned = 0;
+                int child_ephemeral = 0;
                 if (likely(cur_p->fast_array && idx < cur_p->u.array.count)) {
                     child = cur_p->u.array.u.values[idx];
+                    child_ephemeral = f->ephemeral;
                 } else {
                     child = JS_GetPropertyUint32(ctx, f->obj, idx);
                     if (JS_IsException(child))
                         goto fail;
                     child_owned = 1;
                 }
-                int rc = qjs_wire_emit_value(&enc, child);
+                int rc = qjs_wire_emit_value(&enc, child, child_ephemeral);
                 if (child_owned)
                     JS_FreeValue(ctx, child);
                 if (unlikely(rc < 0))
@@ -58679,7 +58751,7 @@ int qjs_encode_wire(JSContext *ctx, JSValueConst root, JSClassID dart_class_id,
                 JSValue child = JS_GetPropertyUint32(ctx, f->obj, idx);
                 if (JS_IsException(child))
                     goto fail;
-                int rc = qjs_wire_emit_value(&enc, child);
+                int rc = qjs_wire_emit_value(&enc, child, 0);
                 JS_FreeValue(ctx, child);
                 if (unlikely(rc < 0))
                     goto fail;
@@ -58711,15 +58783,17 @@ int qjs_encode_wire(JSContext *ctx, JSValueConst root, JSClassID dart_class_id,
                 JSObject *cur_p = JS_VALUE_GET_OBJ(f->obj);
                 JSValue child;
                 int child_owned = 0;
+                int child_ephemeral = 0;
                 if (likely(cur_p->shape == f->shape)) {
                     child = cur_p->prop[slot].u.value;
+                    child_ephemeral = f->ephemeral;
                 } else {
                     child = JS_GetProperty(ctx, f->obj, atom);
                     if (JS_IsException(child))
                         goto fail;
                     child_owned = 1;
                 }
-                int rc = qjs_wire_emit_value(&enc, child);
+                int rc = qjs_wire_emit_value(&enc, child, child_ephemeral);
                 if (child_owned)
                     JS_FreeValue(ctx, child);
                 if (unlikely(rc < 0))
@@ -58748,7 +58822,7 @@ int qjs_encode_wire(JSContext *ctx, JSValueConst root, JSClassID dart_class_id,
                 JSValue child = JS_GetProperty(ctx, f->obj, atom);
                 if (JS_IsException(child))
                     goto fail;
-                int rc = qjs_wire_emit_value(&enc, child);
+                int rc = qjs_wire_emit_value(&enc, child, 0);
                 JS_FreeValue(ctx, child);
                 if (unlikely(rc < 0))
                     goto fail;
@@ -58775,7 +58849,7 @@ int qjs_encode_wire(JSContext *ctx, JSValueConst root, JSClassID dart_class_id,
         qjs_wire_libc_free(enc.atom_map.tab);
     if (enc.frames_is_heap)
         qjs_wire_libc_free(enc.frames);
-    qjs_wire_libc_free(enc.ext_ptrs);
+    qjs_wire_libc_free(enc.ext_entries);
 
     out->data = enc.buf.data;
     out->len = enc.buf.len;
@@ -58801,9 +58875,14 @@ fail:
     for (uint32_t i = 0; i < enc.handle_count; i++)
         JS_FreeValue(ctx, enc.handles[i]);
     qjs_wire_libc_free(enc.handles);
-    for (uint32_t i = 0; i < enc.ext_count; i++)
-        qjs_wire_libc_free(enc.ext_ptrs[i]);
-    qjs_wire_libc_free(enc.ext_ptrs);
+    for (uint32_t i = 0; i < enc.ext_count; i++) {
+        if (enc.ext_ops && enc.ext_ops->free_ext)
+            enc.ext_ops->free_ext(enc.ext_ops->opaque, enc.ext_entries[i].token,
+                                  enc.ext_entries[i].finalizer_kind);
+        else
+            qjs_wire_libc_free(enc.ext_entries[i].token);
+    }
+    qjs_wire_libc_free(enc.ext_entries);
     if (enc.buf.is_heap)
         qjs_wire_libc_free(enc.buf.data);
     if (enc.obj_map.is_heap)
