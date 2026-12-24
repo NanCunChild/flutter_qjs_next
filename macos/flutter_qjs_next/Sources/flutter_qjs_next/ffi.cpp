@@ -696,7 +696,10 @@ extern "C"
     uint64_t last_use = 0;
     std::string filename;
     std::string source;
-    JSValue bfunc = JS_UNDEFINED;
+    /* Zero-init instead of JS_UNDEFINED (C99 compound literal) so MSVC C++20
+       does not ICE (C1903) on a default member initializer; unread while
+       ctx == nullptr. */
+    JSValue bfunc{};
   };
 
   struct RuntimeOpaque {
