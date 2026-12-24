@@ -28,7 +28,7 @@
 
 ### 为什么需要 `evalJson`？
 
-对于大型纯数据，深层 JS→Dart 转换开销很大。原生 `JSON.stringify` + Dart `jsonDecode` 快得多。
+在 `QuickJsRuntime` 上，`2.1.0` 起直接 `eval()`（单次 FFI 二进制线缆编解码器）在大数组与大对象上均已快于 `evalJson()`。`evalJson()` / `evalJsonBatch()` 适用于需要严格 `JSON.stringify` 语义、单次往返批量表达式，或在 `JsIsolateRuntime` 上以单条 JSON 字符串跨 isolate 传输的场景。
 
 ### 我需要释放（dispose）从 JS 返回的函数吗？
 

@@ -173,6 +173,9 @@ extern "C" {
                             const char *filename, int32_t eval_flags,
                             uint32_t dart_class_id, uint8_t *res_buf,
                             size_t res_cap);
+  DLLEXPORT void jsEvalJsonFast(JSContext *ctx, const char *input,
+                                size_t input_len, const char *filename,
+                                uint8_t *res_buf, size_t res_cap);
   DLLEXPORT void jsCallFast(JSContext *ctx, JSValueConst *func_obj,
                             JSValueConst *this_obj, const uint8_t *arg_buf,
                             size_t arg_bytes, int32_t argc,
@@ -200,6 +203,11 @@ extern "C" {
   DLLEXPORT uint8_t *jsAllocBuffer(size_t len);
 
   DLLEXPORT void jsFreeBuffer(uint8_t *buf);
+
+  /* Internal pooled native buffer alloc/free for Dart->JS TypedArray copies. */
+  DLLEXPORT uint8_t *jsAllocPooledBuffer(size_t len);
+
+  DLLEXPORT void jsFreePooledBuffer(uint8_t *buf);
 
   /* NativeFinalizer callback for pooled JS->Dart external copy buffers. */
   DLLEXPORT void jsReleaseExternalBuffer(void *token);

@@ -15,7 +15,8 @@
 | 长期存活的单一功能（共享全局变量也可以） | **一个**复用的 `JsRuntime` |
 | 大量短时 / 并发 / 多租户脚本 | 使用**适中的 `maxSize`** 的 **`JsRuntimePool`** |
 | 不可信或需要隔离的租户 | 池 + **`resetMode: JsResetMode.soft`**（仅在 soft 不足时才用 `hard`） |
-| 大型类 JSON 结果 | **`evalJson`** / **`evalJsonBatch`**（而不是深度 `eval` / `jsToDart`） |
+| `QuickJsRuntime` 上的大数组与嵌套对象 | **`eval`**（`2.1.0` 起采用单次 FFI 二进制线缆编解码器，快于 `evalJson`） |
+| `JsIsolateRuntime` 跨 isolate 大型类 JSON 结果或批量表达式 | **`evalJson`** / **`evalJsonBatch`**（跨 isolate 仅传单条 JSON 字符串） |
 | 二进制 / 缓冲区 | **TypedArray / `Uint8List`**，而不是 `number[]` |
 | 同一脚本运行多次 | 先 `compile` 一次，再 **`evalBytecode`** |
 | 大量同步工作 / 整次运行预算 | **`JsIsolateRuntime`**（脱离 UI 的 isolate，带 `wallDeadline` / `executionBudget` / `interrupt()`） |
@@ -24,7 +25,7 @@
 
 1. **每个请求** / 每帧调用 `createJsRuntime()`  
 2. 把池的 **`JsResetMode.hard` 当作“内存修复”**（每次释放都会重建引擎：吞吐量约降低 19 %，RSS 并不会更低）  
-3. 用 `eval` 而不是 `evalJson` 传输大对象  
+3. 在 `JsIsolateRuntime` 上把数 MiB 深层对象图通过 `eval` 跨 isolate 递归传输，而不是用 `evalJson` 或 `TypedData`  
 4. 把二进制数据表示为嵌套的 JS 数字数组  
 5. 每次调用都新建函数值，而不缓存 `JsInvokable`  
 6. 忽略**进程 RSS**；只盯着 QJS 的 `getMemoryUsage()`  
@@ -73,14 +74,17 @@ final tenantPool = JsRuntimePool(
 
 ## 2. 求值路径
 
-- [ ] 从 JS 输出纯数据 → **`evalJson`**（出错时抛出 `JsError`；结果树中不含函数 / Promise）。  
+- [ ] `QuickJsRuntime` 上的对象、数组、混合结果与可调用对象 → **`eval`**（单次 FFI 二进制线缆编解码，快于 `evalJson`）。  
+- [ ] `JsIsolateRuntime` 跨 isolate JSON 树、批量表达式或需要严格 JSON 语义归一化 → **`evalJson`** / **`evalJsonBatch`**（出错时抛出 `JsError`；结果树中不含函数 / Promise）。  
 - [ ] 二进制 → 双向使用 **TypedArray / `TypedData`**。  
-- [ ] 小型混合结果 / 可调用对象 → `eval` 就足够。  
 - [ ] 热点函数：缓存 **`JsInvokable`**，多次调用，然后 **`dispose()`**。
 
 ```dart
-// JSON-like tree (prefer)
-final data = js.evalJson('buildReport()');
+// Objects & arrays on QuickJsRuntime (single-FFI binary wire codec)
+final data = js.eval('buildReport()');
+
+// Cross-isolate JSON tree or batched expressions
+final batch = js.evalJsonBatch(['buildSummary()', 'buildCounts()']);
 
 // Binary (prefer)
 final bytes = js.eval('new Uint8Array(buf)') as Uint8List;

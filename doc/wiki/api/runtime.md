@@ -102,8 +102,8 @@ Future<dynamic> awaitPromise(
 ```
 
 - **`eval`** converts and returns the JS value directly (or a Dart `Future` for a JS Promise) and **throws `JsError`** on JS exceptions. Use `evalMode: JsEvalMode.global` (default) for classic scripts or `evalMode: JsEvalMode.module` for ES modules.
-- **`evalJson`** runs the script, calls the native `JSON.stringify` captured at context creation (immune to script tampering of `globalThis.JSON`), and `jsonDecode`s in Dart.
-  - **Fast** for large JSON-serializable object trees
+- **`evalJson`** runs the script, calls QuickJS's native `JS_JSONStringify` (immune to script tampering of `globalThis.JSON`), and `jsonDecode`s in Dart.
+  - On `QuickJsRuntime`, direct `eval()` (binary wire codec since `2.1.0`) is typically faster for large arrays and nested objects; prefer `evalJson` / `evalJsonBatch` when you need JSON-normalized output, batched expressions, or single-string cross-isolate transfer on `JsIsolateRuntime`
   - Result must be synchronous and JSON-serializable (functions / `undefined` decode to `null`, Promises serialize as empty objects `{}`, cyclic references throw `JsError`)
   - Throws `JsError` on JS exception
 - **`evalJsonBatch`** evaluates multiple expressions in one native round trip (safely handling expressions ending with `//` single-line comments) and decodes the resulting JSON list.

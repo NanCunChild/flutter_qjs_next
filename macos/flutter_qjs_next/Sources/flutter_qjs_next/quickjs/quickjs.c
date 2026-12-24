@@ -58818,6 +58818,7 @@ fail:
 int qjs_steal_array_buffer(JSContext *ctx, JSValueConst val, size_t min_bytes,
                            size_t max_slack_bytes,
                            JSFreeArrayBufferDataFunc *owned_free_func,
+                           JSFreeArrayBufferDataFunc *pooled_free_func,
                            QjsStolenBuffer *out)
 {
     memset(out, 0, sizeof(*out));
@@ -58909,7 +58910,12 @@ int qjs_steal_array_buffer(JSContext *ctx, JSValueConst val, size_t min_bytes,
         return 1;
     }
 
-    if (owned_free_func != NULL && abuf->free_func == owned_free_func) {
+    if ((owned_free_func != NULL && abuf->free_func == owned_free_func) ||
+        (pooled_free_func != NULL && abuf->free_func == pooled_free_func)) {
+        int32_t steal_kind = (pooled_free_func != NULL &&
+                              abuf->free_func == pooled_free_func)
+                                 ? QJS_STEAL_POOLED
+                                 : QJS_STEAL_OWNED;
         void *orig_ptr = abuf->data;
         void *orig_opaque = abuf->opaque;
         abuf->free_func = NULL;
@@ -58919,7 +58925,7 @@ int qjs_steal_array_buffer(JSContext *ctx, JSValueConst val, size_t min_bytes,
         abuf->detached = TRUE;
         js_array_buffer_update_typed_arrays(abuf);
 
-        out->kind = QJS_STEAL_OWNED;
+        out->kind = steal_kind;
         out->ta_type = ta_type;
         out->data = view_ptr;
         out->token = orig_ptr;

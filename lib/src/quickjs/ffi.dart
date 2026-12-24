@@ -616,8 +616,11 @@ const List<String> _requiredNativeSymbols = [
   'jsModuleSlotWait',
   'jsFreeModuleSource',
   'jsFreeBuffer',
+  'jsAllocPooledBuffer',
+  'jsFreePooledBuffer',
   'jsReleaseExternalBuffer',
   'jsEvalJson',
+  'jsEvalJsonFast',
   'jsSetGlobalProperty',
   'jsInspectObject',
   'jsRuntimeFreedCountPtr',
@@ -1829,6 +1832,10 @@ abstract final class FastArgTag {
   static const int list = 12;
   static const int map = 13;
   static const int backref = 14;
+  static const int typedArrayInline = 15;
+  static const int arrayBufferInline = 16;
+  static const int typedArrayPooled = 17;
+  static const int arrayBufferPooled = 18;
 }
 
 /// Result kinds aligned with `FastResKind` in `cxx/ffi.cpp`.
@@ -1901,6 +1908,7 @@ final class FastBridgeFrame {
   final Uint16List resPayloadU16;
   final List<Pointer<JSValue>> tempHandles = <Pointer<JSValue>>[];
   final List<Pointer<Uint8>> ownedBuffers = <Pointer<Uint8>>[];
+  final List<Pointer<Uint8>> pooledBuffers = <Pointer<Uint8>>[];
 
   FastBridgeFrame._(
     this.argPtr,
@@ -2000,6 +2008,31 @@ jsEvalFast = _qjsLib
     >('jsEvalFast')
     .asFunction();
 
+/// void jsEvalJsonFast(JSContext *ctx, const char *input, size_t input_len,
+///     const char *filename, uint8_t *res_buf, size_t res_cap)
+final void Function(
+  Pointer<JSContext> ctx,
+  Pointer<Utf8> input,
+  int inputLen,
+  Pointer<Utf8> filename,
+  Pointer<Uint8> resBuf,
+  int resCap,
+)
+jsEvalJsonFast = _qjsLib
+    .lookup<
+      NativeFunction<
+        Void Function(
+          Pointer<JSContext>,
+          Pointer<Utf8>,
+          Size,
+          Pointer<Utf8>,
+          Pointer<Uint8>,
+          Size,
+        )
+      >
+    >('jsEvalJsonFast')
+    .asFunction();
+
 /// void jsCallFast(JSContext *ctx, JSValueConst *func_obj,
 ///     JSValueConst *this_obj, const uint8_t *arg_buf, size_t arg_bytes,
 ///     int32_t argc, uint32_t dart_class_id, uint8_t *res_buf, size_t res_cap)
@@ -2054,8 +2087,21 @@ final void Function(Pointer<Uint8> buf) _jsFreeBuffer = _qjsLib
     .lookup<NativeFunction<Void Function(Pointer<Uint8>)>>('jsFreeBuffer')
     .asFunction(isLeaf: true);
 
+final Pointer<Uint8> Function(int len) jsAllocPooledBuffer = _qjsLib
+    .lookup<NativeFunction<Pointer<Uint8> Function(IntPtr)>>(
+      'jsAllocPooledBuffer',
+    )
+    .asFunction(isLeaf: true);
+
+final void Function(Pointer<Uint8> buf) jsFreePooledBuffer = _qjsLib
+    .lookup<NativeFunction<Void Function(Pointer<Uint8>)>>('jsFreePooledBuffer')
+    .asFunction(isLeaf: true);
+
 final Pointer<NativeFinalizerFunction> jsFreeBufferFinalizer = _qjsLib
     .lookup<NativeFunction<Void Function(Pointer<Void>)>>('jsFreeBuffer');
+
+final Pointer<NativeFinalizerFunction> jsFreePooledBufferFinalizer = _qjsLib
+    .lookup<NativeFunction<Void Function(Pointer<Void>)>>('jsFreePooledBuffer');
 
 final Pointer<NativeFinalizerFunction> jsReleaseExternalBufferFinalizer =
     _qjsLib.lookup<NativeFunction<Void Function(Pointer<Void>)>>(

@@ -61,8 +61,8 @@ URL 解析，`const JsWebApis.standard()` 安装除 `fetch` 外的所有模块�
 
 | API | 使用场景 |
 |-----|----------|
-| `eval` | 常规路径；结果直接 JS→Dart 转换（JS 异常时抛出 `JsError`） |
-| `evalJson` / `evalJsonBatch` | 结果是可 JSON 序列化的树；对于大型数组/对象**快得多** |
+| `eval` | 默认路径；`2.1.0` 起采用单次 FFI 迭代式二进制线缆编解码器，在 `QuickJsRuntime` 上对表达式、大数组与大对象均最快（JS 异常时抛出 `JsError`） |
+| `evalJson` / `evalJsonBatch` | 原生 `JSON.stringify` + `jsonDecode`；适合 `JsIsolateRuntime` 跨 isolate 传输纯 JSON、批量表达式或需要严格 JSON 语义归一化 |
 | `compile` + `evalBytecode` | 预编译一次，多次运行字节码 |
 | `JsIsolateRuntime.eval` | 具有 `wallDeadline` / `executionBudget` / `interrupt()` 的非 UI isolate 异步求值 |
 
@@ -86,7 +86,7 @@ QuickJS Promise 反应和其他微任务位于**任务队列**上。
 - `TypedData` ↔ TypedArray（批量拷贝快速路径）  
 - `ByteBuffer` ↔ `ArrayBuffer`  
 
-通过完整 `jsToDart` 处理深层对象图很方便但较慢；当你只需要数据时，优先使用 `evalJson`。
+自 `2.1.0` 起，`QuickJsRuntime.eval` 通过单次 FFI 迭代式二进制线缆编解码器转换对象与数组图，在大数组与大对象上均已快于 `evalJson`；当需要严格 JSON 语义、批量求值或在 `JsIsolateRuntime` 上单字符串跨 isolate 传输时，可使用 `evalJson` / `evalJsonBatch`。
 
 详情：[类型与封送](api/types-and-marshalling.zh-CN.md)。
 

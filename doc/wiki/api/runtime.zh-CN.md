@@ -97,8 +97,8 @@ Future<dynamic> awaitPromise(
 ```
 
 - **`eval`** 直接转换并返回 JS 值（对于 JS Promise 则返回 Dart `Future`），并在 JS 异常时**抛出 `JsError`**。经典脚本使用 `evalMode: JsEvalMode.global`（默认），ES 模块使用 `evalMode: JsEvalMode.module`。
-- **`evalJson`** 运行脚本，调用在上下文创建时捕获的原生 `JSON.stringify`（不受脚本篡改 `globalThis.JSON` 的影响），并在 Dart 中执行 `jsonDecode`。
-  - 对大型可 JSON 序列化的对象树**性能优异**
+- **`evalJson`** 运行脚本，直接调用 QuickJS 原生 `JS_JSONStringify`（不受脚本篡改 `globalThis.JSON` 的影响），并在 Dart 中执行 `jsonDecode`。
+  - 在 `QuickJsRuntime` 上，`2.1.0` 起的直接 `eval()`（二进制线缆编解码）通常在大数组与大对象上更快；`evalJson` / `evalJsonBatch` 更适合需要 JSON 归一化语义、批量表达式或 `JsIsolateRuntime` 跨 isolate 单字符串传输的场景
   - 结果必须是同步且可 JSON 序列化的（函数 / `undefined` 解码为 `null`，Promise 序列化为空对象 `{}`，循环引用抛出 `JsError`）
   - JS 异常时抛出 `JsError`
 - **`evalJsonBatch`** 在一次原生往返中求值多个表达式（可安全处理以 `//` 单行注释结尾的表达式），并解码结果 JSON 列表。

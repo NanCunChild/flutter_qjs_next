@@ -53,6 +53,53 @@ String _newEngineInstanceId() =>
     'qjs-${Isolate.current.hashCode}-${_nextEngineSerial++}-'
     '${DateTime.now().microsecondsSinceEpoch}';
 
+(int, Pointer<Utf8>) _writeEvalInputToFrame(
+  FastBridgeFrame frame,
+  String code,
+  String? sourceUrl,
+) {
+  final hasCustomUrl = sourceUrl != null && sourceUrl != '<eval>';
+  final codeLen = code.length;
+  var inputLen = codeLen;
+  var asciiOk = !hasCustomUrl && codeLen < frame.argCap;
+  if (asciiOk) {
+    final bytes = frame.argBytes;
+    for (var i = 0; i < codeLen; i++) {
+      final c = code.codeUnitAt(i);
+      if (c >= 0x80) {
+        asciiOk = false;
+        break;
+      }
+      bytes[i] = c;
+    }
+    if (asciiOk) {
+      bytes[codeLen] = 0;
+      return (inputLen, nullptr);
+    }
+  }
+  final codeBytes = utf8.encode(code);
+  inputLen = codeBytes.length;
+  if (hasCustomUrl) {
+    final urlBytes = utf8.encode(sourceUrl);
+    final total = inputLen + 1 + urlBytes.length + 1;
+    frame.ensureArgCapacity(total, 0);
+    final bytes = frame.argBytes;
+    if (inputLen > 0) bytes.setRange(0, inputLen, codeBytes);
+    bytes[inputLen] = 0;
+    final urlOff = inputLen + 1;
+    if (urlBytes.isNotEmpty) {
+      bytes.setRange(urlOff, urlOff + urlBytes.length, urlBytes);
+    }
+    bytes[urlOff + urlBytes.length] = 0;
+    return (inputLen, (frame.argPtr + urlOff).cast<Utf8>());
+  }
+  frame.ensureArgCapacity(inputLen + 1, 0);
+  final bytes = frame.argBytes;
+  if (inputLen > 0) bytes.setRange(0, inputLen, codeBytes);
+  bytes[inputLen] = 0;
+  return (inputLen, nullptr);
+}
+
 /// QuickJS runtime for same-thread Dart/Flutter execution.
 class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   Pointer<JSRuntime>? _rt;
@@ -533,48 +580,11 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     final opaque = _opaque;
     final frame = acquireFastBridgeFrame();
     try {
-      final hasCustomUrl = sourceUrl != null && sourceUrl != '<eval>';
-      final codeLen = code.length;
-      var inputLen = codeLen;
-      var asciiOk = !hasCustomUrl && codeLen < frame.argCap;
-      if (asciiOk) {
-        final bytes = frame.argBytes;
-        for (var i = 0; i < codeLen; i++) {
-          final c = code.codeUnitAt(i);
-          if (c >= 0x80) {
-            asciiOk = false;
-            break;
-          }
-          bytes[i] = c;
-        }
-        if (asciiOk) {
-          bytes[codeLen] = 0;
-        }
-      }
-      Pointer<Utf8> filenamePtr = nullptr;
-      if (!asciiOk) {
-        final codeBytes = utf8.encode(code);
-        inputLen = codeBytes.length;
-        if (hasCustomUrl) {
-          final urlBytes = utf8.encode(sourceUrl);
-          final total = inputLen + 1 + urlBytes.length + 1;
-          frame.ensureArgCapacity(total, 0);
-          final bytes = frame.argBytes;
-          if (inputLen > 0) bytes.setRange(0, inputLen, codeBytes);
-          bytes[inputLen] = 0;
-          final urlOff = inputLen + 1;
-          if (urlBytes.isNotEmpty) {
-            bytes.setRange(urlOff, urlOff + urlBytes.length, urlBytes);
-          }
-          bytes[urlOff + urlBytes.length] = 0;
-          filenamePtr = (frame.argPtr + urlOff).cast<Utf8>();
-        } else {
-          frame.ensureArgCapacity(inputLen + 1, 0);
-          final bytes = frame.argBytes;
-          if (inputLen > 0) bytes.setRange(0, inputLen, codeBytes);
-          bytes[inputLen] = 0;
-        }
-      }
+      final (inputLen, filenamePtr) = _writeEvalInputToFrame(
+        frame,
+        code,
+        sourceUrl,
+      );
       jsEvalFast(
         ctx,
         frame.argPtr.cast<Utf8>(),
@@ -628,48 +638,52 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   String? _evalJsonString(String code, {String? sourceUrl}) {
     _ensureEngine();
     final ctx = _ctx!;
-    final jsonVal = jsEvalJson(ctx, code, sourceUrl);
-    if (jsIsException(jsonVal) != 0) {
-      jsFreeValue(ctx, jsonVal);
-      throw _parseJSException(ctx);
-    }
-    final String? jsonStr;
+    final rt = _rt!;
+    final opaque = _opaque;
+    final frame = acquireFastBridgeFrame();
     try {
-      final jsonTag = jsValueGetTag(jsonVal);
-      if (jsonTag != JSTag.STRING && jsonTag != JSTag.STRING_ROPE) {
-        jsonStr = null;
-      } else {
-        jsonStr = jsReadRawString(ctx, jsonVal);
-      }
-    } catch (e) {
-      if (e is JsError) rethrow;
-      final pending = jsGetException(ctx);
-      final pendingTag = jsValueGetTag(pending);
-      if (pendingTag != JSTag.UNDEFINED && pendingTag != JSTag.NULL) {
-        try {
-          throw _parseJSException(ctx, pending);
-        } finally {
-          jsFreeValue(ctx, pending);
-        }
-      }
-      jsFreeValue(ctx, pending);
-      throw JsError(e);
-    } finally {
-      jsFreeValue(ctx, jsonVal);
-      final rt = _rt;
-      if (rt != null) drainFreedDartObjects(rt, _opaque);
+      final (inputLen, filenamePtr) = _writeEvalInputToFrame(
+        frame,
+        code,
+        sourceUrl,
+      );
+      jsEvalJsonFast(
+        ctx,
+        frame.argPtr.cast<Utf8>(),
+        inputLen,
+        filenamePtr,
+        frame.resPtr,
+        kFastResBufBytes,
+      );
+    } catch (_) {
+      releaseFastBridgeFrame();
+      rethrow;
     }
-    _maybeDrainJobs();
-    return jsonStr;
+    final flags = frame.resHeader[7];
+    if (opaque != null && opaque.eventLoopActive) {
+      opaque.port?.sendPort.send(#eval);
+    }
+    final dynamic unpacked = _unpackFastResult(ctx, rt, opaque, frame, flags);
+    if (autoExecutePendingJobs && !_disposed && (flags & 1) != 0) {
+      try {
+        executePendingJobs();
+      } catch (_) {}
+    }
+    return unpacked is String ? unpacked : null;
   }
 
-  /// Evaluate js script and decode the result via a single `JSON.stringify`
-  /// round-trip instead of recursive per-element FFI marshaling.
+  /// Evaluates [code] and returns the result decoded via native `JSON.stringify`
+  /// plus Dart `jsonDecode`.
   ///
-  /// This is dramatically faster for large nested object trees, but the result
-  /// must be JSON-serializable: functions / `undefined` decode to `null`,
-  /// Promises serialize as empty objects (`{}`), and cyclic references throw
-  /// [JsError] (matching `JSON.stringify`).
+  /// On [QuickJsRuntime], direct [eval] (which uses the single-FFI binary wire
+  /// codec since `2.1.0`) is typically faster for large arrays and nested
+  /// objects. Prefer `evalJson` / `evalJsonBatch` when you specifically need
+  /// JSON-normalized semantics, batched expression evaluation, or single-string
+  /// transfer across isolates on `JsIsolateRuntime`.
+  ///
+  /// The result must be JSON-serializable: functions / `undefined` decode to
+  /// `null`, Promises serialize as empty objects (`{}`), and cyclic references
+  /// throw [JsError] (matching `JSON.stringify`).
   @override
   dynamic evalJson(String code, {String? sourceUrl}) {
     final jsonStr = _evalJsonString(code, sourceUrl: sourceUrl);

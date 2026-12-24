@@ -619,6 +619,14 @@ int _encodeFastStringPayload(FastBridgeFrame frame, int offset, String val) {
   return payloadStart + byteLen;
 }
 
+/// Byte ceiling below which Dart → JS TypedData/ByteBuffer payloads are inlined
+/// directly into [FastBridgeFrame.argBytes] to avoid an extra FFI call and
+/// native buffer allocation.
+const int _kFastArgInlineBinaryThreshold = 2048;
+
+/// Upper bound matching `kExtPoolLargeMaxBytes` in `cxx/ffi.cpp`.
+const int _kFastArgPoolMaxBytes = 16 * 1024 * 1024;
+
 /// Encodes one Dart argument into [frame]'s native argument buffer for
 /// [jsCallFast]. Lists and Maps are encoded directly as binary wire graphs
 /// (supporting shared & cyclic references); other complex values fall back to
@@ -668,17 +676,45 @@ int _encodeFastArg(
     if (kind != null) {
       final byteLength = val.lengthInBytes;
       _checkBridgeBufferLimit(ctx, byteLength);
-      final ptr = jsAllocBuffer(byteLength);
+      if (byteLength <= _kFastArgInlineBinaryThreshold) {
+        frame.ensureArgCapacity(offset + 9 + byteLength, offset);
+        final argBytes = frame.argBytes;
+        argBytes[offset] = FastArgTag.typedArrayInline;
+        final data = frame.argData;
+        data.setInt32(
+          offset + 1,
+          jsTypedArrayKindNativeValue(kind),
+          Endian.host,
+        );
+        data.setUint32(offset + 5, byteLength, Endian.host);
+        if (byteLength > 0) {
+          final Uint8List bytes = val is Uint8List
+              ? val
+              : val.buffer.asUint8List(val.offsetInBytes, byteLength);
+          argBytes.setRange(offset + 9, offset + 9 + byteLength, bytes);
+        }
+        return offset + 9 + byteLength;
+      }
+      final usePool = byteLength <= _kFastArgPoolMaxBytes;
+      final ptr = usePool
+          ? jsAllocPooledBuffer(byteLength)
+          : jsAllocBuffer(byteLength);
       if (ptr.address == 0) throw JsError('Out of memory');
-      frame.ownedBuffers.add(ptr);
+      if (usePool) {
+        frame.pooledBuffers.add(ptr);
+      } else {
+        frame.ownedBuffers.add(ptr);
+      }
       if (byteLength > 0) {
         final Uint8List bytes = val is Uint8List
             ? val
             : val.buffer.asUint8List(val.offsetInBytes, byteLength);
-        ptr.asTypedList(byteLength).setAll(0, bytes);
+        ptr.asTypedList(byteLength).setRange(0, byteLength, bytes);
       }
       frame.ensureArgCapacity(offset + 21, offset);
-      frame.argBytes[offset] = FastArgTag.typedArrayOwned;
+      frame.argBytes[offset] = usePool
+          ? FastArgTag.typedArrayPooled
+          : FastArgTag.typedArrayOwned;
       final data = frame.argData;
       data.setInt32(offset + 1, jsTypedArrayKindNativeValue(kind), Endian.host);
       data.setUint64(offset + 5, byteLength, Endian.host);
@@ -700,17 +736,37 @@ int _encodeFastArg(
   }
   if (val is ByteBuffer) {
     final bytes = val.asUint8List();
-    _checkBridgeBufferLimit(ctx, bytes.length);
-    final ptr = jsAllocBuffer(bytes.length);
+    final byteLength = bytes.length;
+    _checkBridgeBufferLimit(ctx, byteLength);
+    if (byteLength <= _kFastArgInlineBinaryThreshold) {
+      frame.ensureArgCapacity(offset + 5 + byteLength, offset);
+      final argBytes = frame.argBytes;
+      argBytes[offset] = FastArgTag.arrayBufferInline;
+      frame.argData.setUint32(offset + 1, byteLength, Endian.host);
+      if (byteLength > 0) {
+        argBytes.setRange(offset + 5, offset + 5 + byteLength, bytes);
+      }
+      return offset + 5 + byteLength;
+    }
+    final usePool = byteLength <= _kFastArgPoolMaxBytes;
+    final ptr = usePool
+        ? jsAllocPooledBuffer(byteLength)
+        : jsAllocBuffer(byteLength);
     if (ptr.address == 0) throw JsError('Out of memory');
-    frame.ownedBuffers.add(ptr);
-    if (bytes.isNotEmpty) {
-      ptr.asTypedList(bytes.length).setAll(0, bytes);
+    if (usePool) {
+      frame.pooledBuffers.add(ptr);
+    } else {
+      frame.ownedBuffers.add(ptr);
+    }
+    if (byteLength > 0) {
+      ptr.asTypedList(byteLength).setRange(0, byteLength, bytes);
     }
     frame.ensureArgCapacity(offset + 17, offset);
-    frame.argBytes[offset] = FastArgTag.arrayBufferOwned;
+    frame.argBytes[offset] = usePool
+        ? FastArgTag.arrayBufferPooled
+        : FastArgTag.arrayBufferOwned;
     final data = frame.argData;
-    data.setUint64(offset + 1, bytes.length, Endian.host);
+    data.setUint64(offset + 1, byteLength, Endian.host);
     data.setUint64(offset + 9, ptr.address, Endian.host);
     return offset + 17;
   }
@@ -1427,6 +1483,7 @@ dynamic _unpackFastResult(
             switch (finalizerKind) {
               1 => jsFreeBufferFinalizer,
               2 => jsReleaseExternalBufferFinalizer,
+              3 => jsFreePooledBufferFinalizer,
               _ => malloc.nativeFree,
             };
         final Uint8List bytes;
@@ -1441,6 +1498,8 @@ dynamic _unpackFastResult(
             jsFreeBuffer(tokenPtr.cast<Uint8>());
           } else if (finalizerKind == 2) {
             jsReleaseExternalBuffer(tokenPtr);
+          } else if (finalizerKind == 3) {
+            jsFreePooledBuffer(tokenPtr.cast<Uint8>());
           } else {
             malloc.free(tokenPtr);
           }

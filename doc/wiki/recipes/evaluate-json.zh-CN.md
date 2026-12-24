@@ -4,7 +4,9 @@
 
 ## 目标
 
-从 JS 中取出大型可 JSON 序列化的结构，而无需深度遍历 FFI 对象图。
+以严格的原生 `JSON.stringify` 语义求值、单次往返批量执行多个表达式，或在 `JsIsolateRuntime` 上以单条 JSON 字符串跨 isolate 传输纯数据。
+
+> 说明：自 `2.1.0` 起，`QuickJsRuntime.eval()` 使用单次 FFI 二进制线缆编解码器，在大数组和大对象上均已快于 `evalJson()`。仅在需要 JSON 归一化语义、批量表达式或跨 isolate 单字符串传输时优先选择 `evalJson()` / `evalJsonBatch()`。
 
 ```dart
 final js = createJsRuntime();

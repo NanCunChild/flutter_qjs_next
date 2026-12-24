@@ -28,7 +28,7 @@ No — reuse one runtime or use `JsRuntimePool`.
 
 ### Why `evalJson`?
 
-Deep JS→Dart conversion is expensive for large pure data. Native `JSON.stringify` + Dart `jsonDecode` is much faster.
+On `QuickJsRuntime`, direct `eval()` (powered by the single-FFI binary wire codec since `2.1.0`) is now faster than `evalJson()` on both large arrays and large objects. Use `evalJson()` / `evalJsonBatch()` when you need strict `JSON.stringify` semantics, single-round-trip expression batches, or transferring a single JSON string across isolates on `JsIsolateRuntime`.
 
 ### Do I need to dispose functions returned from JS?
 

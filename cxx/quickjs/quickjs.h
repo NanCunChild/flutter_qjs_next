@@ -1120,8 +1120,9 @@ int qjs_encode_wire(JSContext *ctx, JSValueConst root, JSClassID dart_class_id,
                     size_t external_copy_threshold, QjsWireOutput *out);
 enum {
     QJS_STEAL_NONE = 0,
-    QJS_STEAL_LIBC = 1,  /* stolen QuickJS large block: untrack from malloc_state, free via libc free */
-    QJS_STEAL_OWNED = 2, /* stolen host-owned buffer: sub_external(orig_opaque), free via jsFreeBuffer */
+    QJS_STEAL_LIBC = 1,   /* stolen QuickJS large block: untrack from malloc_state, free via libc free */
+    QJS_STEAL_OWNED = 2,  /* stolen host-owned buffer: sub_external(orig_opaque), free via jsFreeBuffer */
+    QJS_STEAL_POOLED = 3, /* stolen host-pooled buffer: sub_external(orig_opaque), free via jsFreePooledBuffer */
 };
 
 typedef struct QjsStolenBuffer {
@@ -1140,6 +1141,7 @@ __attribute__((visibility("hidden")))
 int qjs_steal_array_buffer(JSContext *ctx, JSValueConst val, size_t min_bytes,
                            size_t max_slack_bytes,
                            JSFreeArrayBufferDataFunc *owned_free_func,
+                           JSFreeArrayBufferDataFunc *pooled_free_func,
                            QjsStolenBuffer *out);
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((visibility("hidden")))

@@ -285,6 +285,7 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
     final frame = acquireFastBridgeFrame();
     final tempHandles = frame.tempHandles;
     final ownedBuffers = frame.ownedBuffers;
+    final pooledBuffers = frame.pooledBuffers;
     Pointer<JSValue>? tempThis;
     var calledNative = false;
     try {
@@ -317,16 +318,25 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
         kFastResBufBytes,
       );
     } catch (_) {
-      if (!calledNative && ownedBuffers.isNotEmpty) {
-        for (var i = 0; i < ownedBuffers.length; i++) {
-          jsFreeBuffer(ownedBuffers[i]);
+      if (!calledNative) {
+        if (ownedBuffers.isNotEmpty) {
+          for (var i = 0; i < ownedBuffers.length; i++) {
+            jsFreeBuffer(ownedBuffers[i]);
+          }
+        }
+        if (pooledBuffers.isNotEmpty) {
+          for (var i = 0; i < pooledBuffers.length; i++) {
+            jsFreePooledBuffer(pooledBuffers[i]);
+          }
         }
       }
       ownedBuffers.clear();
+      pooledBuffers.clear();
       releaseFastBridgeFrame();
       rethrow;
     } finally {
       ownedBuffers.clear();
+      pooledBuffers.clear();
       if (tempThis != null) jsFreeValue(ctx, tempThis);
       if (tempHandles.isNotEmpty) {
         for (var i = 0; i < tempHandles.length; i++) {

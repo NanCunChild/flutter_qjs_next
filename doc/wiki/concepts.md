@@ -61,8 +61,8 @@ and `const JsWebApis.none()` gives an engine with no Web APIs at all. The same `
 
 | API | Use when |
 |-----|----------|
-| `eval` | Normal path; direct JS→Dart conversion of the result (throws `JsError` on JS exceptions) |
-| `evalJson` / `evalJsonBatch` | Result is a JSON-serializable tree; **much faster** for large arrays/objects |
+| `eval` | Default path; single-FFI binary wire codec since `2.1.0` — fastest for expressions, large arrays, and nested objects on `QuickJsRuntime` (throws `JsError` on JS exceptions) |
+| `evalJson` / `evalJsonBatch` | Native `JSON.stringify` + `jsonDecode`; prefer for cross-isolate JSON payloads (`JsIsolateRuntime`), batched expressions, or strict JSON normalization |
 | `compile` + `evalBytecode` | Precompile once, run bytecode many times |
 | `JsIsolateRuntime.eval` | Off-UI-isolate async evaluation with `wallDeadline` / `executionBudget` / `interrupt()` |
 
@@ -86,7 +86,7 @@ Marshalling converts:
 - `TypedData` ↔ TypedArray (bulk copy fast path)  
 - `ByteBuffer` ↔ `ArrayBuffer`  
 
-Deep object graphs via full `jsToDart` are convenient but slower; prefer `evalJson` when you only need data.
+Since `2.1.0`, `QuickJsRuntime.eval` encodes object and array graphs through a single-FFI iterative binary wire codec that outperforms `evalJson` on both large arrays and large objects; use `evalJson` when you need JSON semantics, batched evaluation, or single-string transfer across isolates on `JsIsolateRuntime`.
 
 Details: [Types & marshalling](api/types-and-marshalling.md).
 

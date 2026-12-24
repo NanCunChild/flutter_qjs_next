@@ -15,7 +15,8 @@ See also: [Performance](performance.md) · [Memory & lifecycle](memory-and-lifec
 | Long-lived single feature (same globals OK) | **One** reused `JsRuntime` |
 | Many short / concurrent / multi-tenant scripts | **`JsRuntimePool`** with modest `maxSize` |
 | Untrusted or isolation-required tenants | Pool + **`resetMode: JsResetMode.soft`** (or `hard` only if soft is insufficient) |
-| Large JSON-like results | **`evalJson`** / **`evalJsonBatch`** (not deep `eval` / `jsToDart`) |
+| Large arrays & nested objects on `QuickJsRuntime` | **`eval`** (single-FFI binary wire codec since `2.1.0`; faster than `evalJson`) |
+| Large JSON-like results across isolates (`JsIsolateRuntime`) or batched expressions | **`evalJson`** / **`evalJsonBatch`** (transfers a single JSON string across isolates) |
 | Binary / buffers | **TypedArray / `Uint8List`**, not `number[]` |
 | Same script many times | `compile` once + **`evalBytecode`** |
 | Heavy sync work / whole-run budgets | **`JsIsolateRuntime`** (off-UI isolate with `wallDeadline` / `executionBudget` / `interrupt()`) |
@@ -24,7 +25,7 @@ See also: [Performance](performance.md) · [Memory & lifecycle](memory-and-lifec
 
 1. `createJsRuntime()` **per request** / per frame  
 2. Pool **`JsResetMode.hard` as a “memory fix”** (it rebuilds the engine on every release: ~19 % less throughput, no lower RSS)  
-3. Large objects via `eval` instead of `evalJson`  
+3. Passing giant multi-MiB graphs across isolates via `JsIsolateRuntime.eval` instead of `evalJson` / `TypedData`  
 4. Binary as nested JS number arrays  
 5. Creating a new function value every call without caching `JsInvokable`  
 6. Ignoring **process RSS**; only watching QJS `getMemoryUsage()`  
@@ -73,14 +74,17 @@ Re-register bridges **inside** each `withRuntime` lease when using soft/hard.
 
 ## 2. Evaluate paths
 
-- [ ] Pure data out of JS → **`evalJson`** (throws `JsError` on error; no functions/Promises in tree).  
+- [ ] Objects, arrays, mixed results, and callables on `QuickJsRuntime` → **`eval`** (uses the single-FFI binary wire codec; faster than `evalJson`).  
+- [ ] Cross-isolate JSON trees (`JsIsolateRuntime`), batched expressions, or strict JSON normalization → **`evalJson`** / **`evalJsonBatch`** (throws `JsError` on error; no functions/Promises in tree).  
 - [ ] Binary → **TypedArray / `TypedData`** both directions.  
-- [ ] Small mixed results / callables → `eval` is fine.  
 - [ ] Hot functions: cache **`JsInvokable`**, call many times, then **`dispose()`**.
 
 ```dart
-// JSON-like tree (prefer)
-final data = js.evalJson('buildReport()');
+// Objects & arrays on QuickJsRuntime (single-FFI binary wire codec)
+final data = js.eval('buildReport()');
+
+// Cross-isolate JSON tree or batched expressions
+final batch = js.evalJsonBatch(['buildSummary()', 'buildCounts()']);
 
 // Binary (prefer)
 final bytes = js.eval('new Uint8Array(buf)') as Uint8List;

@@ -57,8 +57,8 @@ Detection uses QuickJS's internal O(1) `qjs_get_typed_array_type` (immune to tam
 
 | Path | Notes |
 |---|---|
-| Full `eval` + deep `jsToDart` | Correct for graphs with functions / nested objects; cost grows with size |
-| `evalJson` / `evalJsonBatch` | Native `JSON.stringify` + `jsonDecode`; best for pure data |
+| `eval` (binary wire codec) | Fastest path on `QuickJsRuntime` since `2.1.0` for primitives, large arrays, nested objects, cycles, and mixed graphs with functions |
+| `evalJson` / `evalJsonBatch` | Native `JS_JSONStringify` + `jsonDecode`; best for strict JSON normalization, batched expressions, or cross-isolate `JsIsolateRuntime` payloads |
 | TypedArray bulk | Orders-of-magnitude faster than per-element (see README bench table) |
 
 Recipe: [TypedArrays](../recipes/typed-arrays.md), [evalJson](../recipes/evaluate-json.md).

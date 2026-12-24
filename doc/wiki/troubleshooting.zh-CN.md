@@ -39,7 +39,7 @@
 | 症状 | 修复 |
 |---------|-----|
 | OOM / 分配失败 | 降低 JS/载荷大小；谨慎提高每个运行时的 `memoryLimit`；运行 `runGC`；减少引擎数量 |
-| 大型对象变慢 | 使用 `evalJson` 或 TypedArray |
+| 大型对象 / 二进制变慢 | 二进制使用 `TypedArray`；`QuickJsRuntime` 上直接使用 `eval()`（二进制线缆编解码）；`JsIsolateRuntime` 纯 JSON 树使用 `evalJson` |
 | RSS 随时间增长 | 在 1.5.0 之前，长时间存活的引擎上每次调用进入 JS 至少泄漏 32 B（请升级）。否则：`memoryLimit` 不会限制 RSS；检查 `dispose()`、池 `maxSize`、桥接载荷以及原生/Dart 分配；`readNativeHeapUsage()`（`diagnostics.dart`）可区分 C 堆与 Dart 堆；使用泄漏测试 |
 
 ## 模块

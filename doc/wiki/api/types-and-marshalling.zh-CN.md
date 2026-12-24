@@ -57,8 +57,8 @@ TypedArray 会转换为匹配的 Dart 类型化列表；`ArrayBuffer` 以缓冲�
 
 | 路径 | 说明 |
 |---|---|
-| 完整 `eval` + 深度 `jsToDart` | 对包含函数 / 嵌套对象的图是正确的；开销随大小增长 |
-| `evalJson` / `evalJsonBatch` | 原生 `JSON.stringify` + `jsonDecode`；最适合纯数据 |
+| `eval`（二进制线缆编解码） | `2.1.0` 起 `QuickJsRuntime` 上最快路径，支持基本类型、大数组、嵌套对象、循环引用与含函数的混合图 |
+| `evalJson` / `evalJsonBatch` | 原生 `JS_JSONStringify` + `jsonDecode`；适合严格 JSON 归一化、批量表达式或 `JsIsolateRuntime` 跨 isolate 传输 |
 | TypedArray 批量 | 比逐元素快几个数量级（见 README 基准表） |
 
 配方：[TypedArray](../recipes/typed-arrays.zh-CN.md)、[evalJson](../recipes/evaluate-json.zh-CN.md)。
