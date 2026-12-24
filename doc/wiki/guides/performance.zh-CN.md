@@ -17,9 +17,9 @@
 
 | 工作负载 | 优先选择 |
 |----------|--------|
-| `QuickJsRuntime` 上的小表达式、混合类型、函数、大数组与大对象 | `eval`（`2.1.0` 单次 FFI 融合调用帧 + 迭代式二进制线缆编解码器，大数组与大对象上均比 `evalJson` 快 **1.7×–2.7×**） |
-| `JsIsolateRuntime` 上的跨 isolate 大型类 JSON 数据或批量表达式 | **`evalJson`** / **`evalJsonBatch`**（跨 isolate 仅传输单条 JSON 字符串） |
-| 二进制缓冲区 | TypedArray / `Uint8List` 批量路径（`2.1.0` 对临时 `>= 16 KiB` JS→Dart 缓冲区零拷贝移交），而不是嵌套的 JS 数字数组 |
+| `QuickJsRuntime` 上的小表达式、混合类型、函数、大数组与大对象 | `eval`（`2.1.0+`/`2.2.0` 单次 FFI 融合调用帧 + 迭代式二进制线缆编解码器 + 16 槽编译字节码 LRU 缓存，大数组与大对象上均比 `evalJson` 快 **1.7×–2.7×**） |
+| `JsIsolateRuntime` 上的跨 isolate 大型类 JSON 数据或批量表达式 | **`evalJson`** / **`evalJsonBatch`**（`QuickJsRuntime` 上 `<= 64 KiB` 走单次 FFI 融合 `jsEvalJsonFast`；跨 isolate 仅传输单条 JSON 字符串） |
+| 二进制缓冲区 | TypedArray / `Uint8List` 批量路径（`2.2.0` 对顶层与嵌套临时 `>= 16 KiB` JS→Dart 缓冲区零拷贝移交；Dart→JS 走内联帧 / 两层 LIFO 池），而不是嵌套的 JS 数字数组 |
 | 同一脚本重复多次 | `compile` 一次 + `evalBytecode` |
 
 **会消耗 CPU 和内存的误用：** 对多 MiB 的图做深层 `eval`、把二进制当作 `number[]`、在紧密的 UI isolate 循环中进行 Dart→JS 批量复制。
@@ -76,6 +76,43 @@ flutter test test/benchmark_test.dart --dart-define=BENCH_RUNS=1
 - `benchmark_results/1c9561d/optimized_BENCH_RUNS32_clamped.txt`（1.x 批量缓冲区优化基线，32 个随机种子）
 - `benchmark_results/2.0.0/5f1e0f9_BENCH_RUNS32.txt`（`2.0.0` 直接 `eval` + JS→Dart 外部缓冲区 TypedArray 复制基线，32 个随机种子；摘要见 `benchmark_results/2.0.0/README.txt`）
 - `benchmark_results/2.1.0/41146c9_BENCH_RUNS32_debug.txt` 与 `41146c9_BENCH_RUNS32_release.txt`（`2.1.0` 融合调用帧、直连 Latin-1/UTF-16 字符串、单次 FFI 迭代二进制线缆编解码器、JS→Dart TypedArray 零拷贝所有权转移与外部缓冲区池，Debug 与 Release `.so` 均含 32 种子；摘要见 `benchmark_results/2.1.0/README.txt`）
+- `benchmark_results/2.2.0/db7da0c_BENCH_RUNS32_debug.txt` 与 `db7da0c_BENCH_RUNS32_release.txt`（`2.2.0` 融合 `evalJson`、Dart→JS 内联/池化 TypedArray、最高 `16 MiB` 两层 LIFO 原生外部缓冲池、`qjs_encode_wire` 嵌套零拷贝移交以及 `cxx/quickjs/qjs_opt_vm.h` QuickJS Tier 1 + Tier 2 独立 VM 快路径；32 种子包含均值、中位数、p95 与同期 `native memcpy`；摘要见 `benchmark_results/2.2.0/README.txt`）
+
+### <a id="multi-version-benchmarks"></a>多版本基准对比（`BENCH_RUNS=32`）
+
+以下各版本快照均在同一台 22 逻辑核心 Linux x64 宿主（`Intel Core Ultra 7 155H`、`flutter_tester`、`BENCH_RUNS=32`、`length=10000`、`iterations=40`，相同 32 个随机种子）采集。由于主机内存带宽在不同次运行间存在波动，且零拷贝移交与缓冲池路径尾部方差较大，`2.2.0` 同时报告 **均值（中位数 / p95）** 与 **同期 `native memcpy`**。
+
+| 场景（us/op，越低越好） | `flutter_qjs` `3261eb4`（Debug） | `2.0.0` `5f1e0f9`（Debug） | `2.1.0` `41146c9`（Debug） | `2.1.0` `41146c9`（Release `.so`） | `2.2.0` `db7da0c`（Debug，均值 [med / p95]） | `2.2.0` `db7da0c`（Release `.so`，均值 [med / p95]） |
+|---|---:|---:|---:|---:|---:|---:|
+| eval 微型（`1+1`，自动任务开 / 关） | 4.1 | 5.3 / 4.7 | 3.5 / 3.4 | 1.0 / 0.9 | **0.7 / 0.7** [0.7 / 1.0] | **0.2 / 0.3** [0.2 / 0.4] |
+| eval 唯一微型（未命中缓存） | — | — | — | — | **3.9** [3.7 / 5.2] | **1.1** [1.0 / 2.0] |
+| `evalJson` 小对象（`{a:1,b:"x"}`） | — | — | — | — | **5.1** [4.6 / 6.2] | **1.6** [1.2 / 2.4] |
+| host 调用 `(a,b)=>a+b` | 2.4 | 1.2 | 0.4 | 0.2 | **0.4** [0.3 / 0.8] | **0.2** [0.1 / 0.6] |
+| 字符串 Dart→JS→Dart | 3.2 | 2.3 | 0.6 | 0.3 | **0.6** [0.4 / 1.6] | **0.3** [0.2 / 1.0] |
+| 小型 Map Dart→JS→Dart | 21.1 | 15.8 | 7.6 | 4.1 | **6.8** [6.1 / 11.5] | **4.3** [3.3 / 10.5] |
+| Dart `Uint8List`→JS (1 MiB) | 141.6 | 36.2 | 28.7 | 27.7 | **32.3** [30.3 / 45.9] | **29.4** [27.5 / 36.7] |
+| Dart `Uint8List`→JS (16 MiB) | 16102.4 | 949.9 | 761.7 | 778.4 | **642.9** [579.2 / 899.9] | **697.8** [670.7 / 910.6] |
+| Dart `Float64List`→JS (10k) | 1863.5 | 4.0 | 3.1 | 2.1 | **3.2** [2.9 / 5.2] | **2.2** [2.0 / 3.7] |
+| eval 大数组（直连 / `evalJson`） | 3004.1 | 2379.9 / 2955.6 | 1207.1 / 2911.3 | 339.2 / 924.0 | **1229.5** [1220.8 / 1267.0] / 2941.9 | **342.3** [334.9 / 351.8] / 935.9 |
+| eval 大对象（直连 / `evalJson`） | 5934.5 | 2823.3 / 2213.9 | 897.4 / 2147.4 | 366.0 / 607.8 | **876.5** [870.0 / 891.3] / 2264.7 | **352.6** [342.7 / 371.7] / 603.0 |
+| JS `Uint8Array`→Dart (1 KiB) | 602.7 | 4.0 | 1.3 | 0.5 | **1.3** [1.1 / 2.4] | **0.4** [0.3 / 0.9] |
+| JS `Uint8Array`→Dart (64 KiB) | 47392.2 | 12.4 | 8.7 | 7.3 | **8.5** [7.8 / 10.5] | **7.5** [6.7 / 9.1] |
+| JS `Uint8Array`→Dart (1 MiB) | 975550.7 | 136.7 | 105.1 | 105.5 | **116.3** [97.2 / 259.0] | **110.4** [97.0 / 175.6] |
+| JS 新建 `Uint8Array`→Dart (16 MiB) | — † | 3555.1 | 1640.5 | 1696.8 | **1355.7** [1442.7 / 1820.0] | **1401.3** [1493.5 / 1873.6] |
+| 固定 JS `Uint8Array`→Dart (1 MiB) | — † | 325.1 | 141.0 | 171.9 | **150.7** [128.0 / 305.8] | **138.1** [124.0 / 172.3] |
+| 固定 JS `Uint8Array`→Dart (16 MiB) | — † | 1220.6 | 1149.0 | 1115.5 | **1043.5** [1055.3 / 1248.0] | **1078.1** [1122.7 / 1282.9] |
+| 嵌套 `{data: Uint8Array}`→Dart (1 MiB) | — | — | — | — | **135.1** [109.2 / 286.3] | **118.7** [103.9 / 217.0] |
+| 嵌套保留 `{data: TA}`→Dart (1 MiB) | — | — | — | — | **102.3** [94.8 / 133.8] | **101.0** [81.5 / 197.7] |
+| JS `Float64Array`→Dart (10k) | 7844.7 | 26.3 | 19.0 | 15.0 | **13.8** [13.0 / 17.5] | **11.5** [11.5 / 13.5] |
+| JS `Uint8ClampedArray`→Dart（偏移） | 22206.8 | 6.7 | 3.6 | 3.8 | **3.9** [3.4 / 6.4] | **3.1** [2.9 / 4.7] |
+| QJS VM：TypedArray 读写循环 (64 KiB) | — | — | — | — | **11807.3** [med 11810.4] | **2510.1** [2492.8 / 2602.7] |
+| QJS VM：`Array.push` + 方法调用 (10k) | — | — | — | — | **1111.3** [med 1109.9] | **237.6** [236.1 / 243.7] |
+| QJS VM：`dict[key]++` 直方图 (10k) | — | — | — | — | **1211.6** [med 1210.0] | **373.8** [373.7 / 380.7] |
+| QJS VM：`charCodeAt`+`Math`+`Map.get` (10k) | — | — | — | — | **2907.2** [med 2886.7] | **633.8** [629.9 / 648.7] |
+| 同期 `native memcpy` (1 MiB) | — | 36.5 | 25.1 | 24.7 | 26.1 [26.3 / 30.4] | 25.7 [25.7 / 31.4] |
+| 同期 `native memcpy` (16 MiB) | — | 778.4 | 649.8 | 653.7 | 599.3 [570.4 / 794.7] | 684.3 [630.6 / 797.6] |
+
+在独立纯 C `-O3` 绑核 CPU 0 A/B 基准测试（`-DQJS_OPT_VM=0` 对比 `1`）中，源码独立的 Tier 2 头文件（`cxx/quickjs/qjs_opt_vm.h`）在 Tier 1 之上带来 **1.14×–1.46×** 的热循环提速（`String.charCodeAt` 1.46×、`Array.push+pop` 1.44×、`dict[key]++` 1.39×、`dict[key]=v` 1.34×、`dict[key]` 1.30×、`Math.sqrt+abs` 1.25×、`Math.min+max` 1.22×、`Math.imul` 1.22×、`Array.push` 1.19×、`Set.has` 1.17×、`Math.atan2` 1.16×、`Map.get` 1.14×），且对象自有属性读取无回退（`1.00×`）。
 
 `3261eb4` 日志是兼容性基线。那个旧实现无法在实用的 32 种子运行中完成
 16 MiB 的 JS→Dart 用例，因此省略了该用例，其 1 MiB 稳态用例使用两次迭代。

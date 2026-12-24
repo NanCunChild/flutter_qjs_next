@@ -14,7 +14,7 @@ flutter pub get
 | File | Focus |
 |------|--------|
 | `test/typed_array_test.dart` | TypedArray / ArrayBuffer marshalling |
-| `test/bridge_fast_path_test.dart` | 2.1.0 fused fast path, Latin-1/UTF-16 strings, iterative wire codec, zero-copy JS→Dart steal, multiplexed COW isolate IPC |
+| `test/bridge_fast_path_test.dart` | 2.1.0/2.2.0 fused fast path (`eval`, `evalJson`, `call`), Latin-1/UTF-16 strings, iterative wire codec, top-level & nested zero-copy JS→Dart steal, two-tier LIFO pool, multiplexed COW isolate IPC, and QuickJS Tier 1/2 VM fast paths |
 | `test/bridge_diagnostics_test.dart` | Native bridge allocation/copy counters |
 | `test/bridge_counter_benchmark_test.dart` | Counter benchmark for representative bridge paths |
 | `test/leak_and_stress_test.dart` | Jobs, pool, dispose, stress |
@@ -39,7 +39,7 @@ flutter test test/soak_stress_test.dart
 
 - Default seed count can be reduced with `BENCH_RUNS`.  
 - Results are host-dependent; use for **relative** comparisons.  
-- Optional CI artifacts and release snapshots live under `benchmark_results/` (including `benchmark_results/2.0.0/` and `benchmark_results/2.1.0/`).
+- Optional CI artifacts and release snapshots live under `benchmark_results/` (including `benchmark_results/2.0.0/`, `benchmark_results/2.1.0/`, and `benchmark_results/2.2.0/`).
 - Counter benchmark logs are stored under `benchmark_results/<commit-short-hash>/`.
 
 ## Soak / long-haul stress

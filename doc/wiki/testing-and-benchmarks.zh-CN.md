@@ -14,7 +14,7 @@ flutter pub get
 | 文件 | 关注点 |
 |------|--------|
 | `test/typed_array_test.dart` | TypedArray / ArrayBuffer 封送 |
-| `test/bridge_fast_path_test.dart` | 2.1.0 融合快路径、Latin-1/UTF-16 字符串、迭代线缆编解码器、JS→Dart 零拷贝转移与多路复用写时复制 isolate IPC |
+| `test/bridge_fast_path_test.dart` | 2.1.0/2.2.0 融合快路径（`eval`、`evalJson`、`call`）、Latin-1/UTF-16 字符串、迭代线缆编解码器、顶层与嵌套 JS→Dart 零拷贝转移、两层 LIFO 缓冲池、多路复用写时复制 isolate IPC 及 QuickJS Tier 1/2 VM 快路径 |
 | `test/bridge_diagnostics_test.dart` | 原生桥接分配/复制计数器 |
 | `test/bridge_counter_benchmark_test.dart` | 代表性桥接路径的计数器基准测试 |
 | `test/leak_and_stress_test.dart` | 任务、池、释放（dispose）、压力测试 |
@@ -39,7 +39,7 @@ flutter test test/soak_stress_test.dart
 
 - 默认随机种子数量可通过 `BENCH_RUNS` 减少。  
 - 结果取决于宿主；请用于**相对**比较。  
-- 可选的 CI 产物和发布快照位于 `benchmark_results/` 下（包括 `benchmark_results/2.0.0/` 与 `benchmark_results/2.1.0/`）。
+- 可选的 CI 产物和发布快照位于 `benchmark_results/` 下（包括 `benchmark_results/2.0.0/`、`benchmark_results/2.1.0/` 与 `benchmark_results/2.2.0/`）。
 - 计数器基准测试日志存放在 `benchmark_results/<commit-short-hash>/` 下。
 
 ## 浸泡测试 / 长时间压力测试
