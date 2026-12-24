@@ -44,9 +44,13 @@ void main() {
     expect(names, contains('evalJson'));
     expect(names, contains('JS allocate Uint8Array'));
     expect(names, contains('fixed JS Uint8Array'));
+    expect(names, contains('nested {data: Uint8Array}'));
+    expect(names, contains('QJS VM: TypedArray'));
     expect(names, contains('native memcpy'));
     for (final r in suite.results) {
       expect(r.meanUsPerOp, greaterThanOrEqualTo(0));
+      expect(r.medianUsPerOp, greaterThanOrEqualTo(0));
+      expect(r.p95UsPerOp, greaterThanOrEqualTo(r.medianUsPerOp));
       expect(r.runs, runs);
     }
   }, timeout: const Timeout(Duration(minutes: 30)));

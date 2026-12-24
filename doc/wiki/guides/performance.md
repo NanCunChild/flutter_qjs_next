@@ -82,15 +82,20 @@ omitted and its 1 MiB steady cases use two iterations. Use the comparison for
 directional evidence, not product SLOs or exact apples-to-apples ratios.
 
 For TypedArray / ArrayBuffer transfers:
-- **Dart → JS**: copies Dart memory into a native buffer unless you allocate a
-  transfer buffer directly with `JsTypedArrayTransfer.of(kind, elementCount)`
+- **Dart → JS**: buffers `<= 2 KiB` are inlined directly into the fused native
+  call frame, while `> 2 KiB` through `16 MiB` reuse the tiered native external
+  buffer pool; for zero-copy handoff without copying Dart heap memory, allocate
+  a transfer buffer directly with `JsTypedArrayTransfer.of(kind, elementCount)`
   from `package:flutter_qjs_next/diagnostics.dart`.
-- **JS → Dart (`2.1.0`)**: top-level exclusively-owned JS TypedArrays /
-  ArrayBuffers (`>= 16 KiB`, non-shared, non-resizable, non-scrubbed, slack
-  `<= 64 KiB`) are **zero-copy stolen** directly into a Dart GC-owned external
-  `TypedData` view (0 copy bytes, detaching the ephemeral JS buffer). Retained,
+- **JS → Dart**: exclusively-owned JS TypedArrays / ArrayBuffers (`>= 16 KiB`,
+  non-shared, non-resizable, non-scrubbed, slack `<= 64 KiB`) — both top-level
+  and nested inside exclusively-owned plain objects / fast arrays — are
+  **zero-copy stolen** directly into a Dart GC-owned external `TypedData` view
+  (0 copy bytes, detaching the ephemeral JS buffer). Retained, aliased,
   sliced-with-large-slack, shared, resizable, or scrubbed buffers fall back to a
-  bulk `memcpy` backed by a bounded native external buffer pool (drained by
+  bulk `memcpy` backed by the tiered native external buffer pool (small/medium
+  `<= 2 MiB` up to 32 entries / `16 MiB` total, plus a single `<= 16 MiB`
+  large-block slot auto-evicted after 2 s idle or on `runGC()` / `dispose()` /
   `trimNativeHeap()`), preserving full JS mutation isolation and post-`dispose()`
   safety.
 

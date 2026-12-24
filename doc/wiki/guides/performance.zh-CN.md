@@ -82,8 +82,8 @@ flutter test test/benchmark_test.dart --dart-define=BENCH_RUNS=1
 请将对比用于方向性证据，而不是产品 SLO 或精确的同类对比比值。
 
 关于 TypedArray / ArrayBuffer 传输：
-- **Dart → JS**：标准路径将 Dart 内存复制到原生缓冲区；如需零拷贝传入，请直接使用 `package:flutter_qjs_next/diagnostics.dart` 中的 `JsTypedArrayTransfer.of(kind, elementCount)` 分配传输缓冲区。
-- **JS → Dart（`2.1.0`）**：顶层独占持有的 JS TypedArray / ArrayBuffer（`>= 16 KiB`、非共享、不可调整大小、未启用内存擦除且未使用余量 `<= 64 KiB`）会**零拷贝移交所有权**给 Dart GC 管理的外部 `TypedData`（0 字节拷贝，同时安全 detach 临时 JS 缓冲区）。若缓冲区仍被 JS 引用、存在大余量切片、共享、可调整大小或启用擦除，则回退到由有界原生外部缓冲区池（`trimNativeHeap()` 可排空）支撑的批量 `memcpy`，完整保证 JS 修改隔离与 `dispose()` 后安全访问。
+- **Dart → JS**：`<= 2 KiB` 直接内联进融合调用帧，`> 2 KiB` 至 `16 MiB` 复用分层原生外部缓冲区池；如需零拷贝传入，请直接使用 `package:flutter_qjs_next/diagnostics.dart` 中的 `JsTypedArrayTransfer.of(kind, elementCount)` 分配传输缓冲区。
+- **JS → Dart**：独占持有的 JS TypedArray / ArrayBuffer（`>= 16 KiB`、非共享、不可调整大小、未启用内存擦除且未使用余量 `<= 64 KiB`）——无论是顶层返回，还是嵌套在独占持有的普通对象 / 快数组内——均会**零拷贝移交所有权**给 Dart GC 管理的外部 `TypedData`（0 字节拷贝，同时安全 detach 临时 JS 缓冲区）。若缓冲区或其祖先容器仍被 JS 引用、存在多处别名、大余量切片、共享、可调整大小或启用擦除，则回退到由分层原生外部缓冲区池（小中块 `<= 2 MiB` 最多 32 块 / 总计 `16 MiB`，外加 1 个最高 `16 MiB` 单槽大块，空闲 2 秒或在 `runGC()` / `dispose()` / `trimNativeHeap()` 时立即释放）支撑的批量 `memcpy`，完整保证 JS 修改隔离与 `dispose()` 后安全访问。
 
 桥接操作计数器（`diagnostics.dart` 中的 `readBridgeStatsReport()`）在以下测试中得到覆盖：
 

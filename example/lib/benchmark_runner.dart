@@ -31,12 +31,16 @@ class BenchmarkResult {
   }
 }
 
-/// Mean (and optional σ) over [BenchmarkSuite.runs] single-engine suites.
+/// Mean, σ, median, p95, min, and max over [BenchmarkSuite.runs] suites.
 class AggregatedBenchmarkResult {
   AggregatedBenchmarkResult({
     required this.name,
     required this.meanUsPerOp,
     required this.stdevUsPerOp,
+    required this.medianUsPerOp,
+    required this.p95UsPerOp,
+    required this.minUsPerOp,
+    required this.maxUsPerOp,
     required this.runs,
     required this.iterationsPerRun,
     this.bytes,
@@ -45,6 +49,10 @@ class AggregatedBenchmarkResult {
   final String name;
   final double meanUsPerOp;
   final double stdevUsPerOp;
+  final double medianUsPerOp;
+  final double p95UsPerOp;
+  final double minUsPerOp;
+  final double maxUsPerOp;
   final int runs;
   final int iterationsPerRun;
   final int? bytes;
@@ -54,13 +62,25 @@ class AggregatedBenchmarkResult {
     return bytes! / (meanUsPerOp * 1e-6) / (1024 * 1024);
   }
 
+  double? get medianMbPerSec {
+    if (bytes == null || medianUsPerOp <= 0) return null;
+    return bytes! / (medianUsPerOp * 1e-6) / (1024 * 1024);
+  }
+
   @override
   String toString() {
     final thr = mbPerSec;
-    final thrStr = thr == null ? '' : '  ${thr.toStringAsFixed(1)} MiB/s';
-    final sigma = runs > 1 ? ' σ=${stdevUsPerOp.toStringAsFixed(1)}' : '';
+    final medThr = medianMbPerSec;
+    final thrStr = thr == null
+        ? ''
+        : '  ${thr.toStringAsFixed(1)} MiB/s (med ${medThr!.toStringAsFixed(1)})';
+    final dist = runs > 1
+        ? ' σ=${stdevUsPerOp.toStringAsFixed(1)} '
+            'med=${medianUsPerOp.toStringAsFixed(1)} '
+            'p95=${p95UsPerOp.toStringAsFixed(1)}'
+        : '';
     return '$name: ${meanUsPerOp.toStringAsFixed(1)} us/op '
-        '(n=$runs$sigma, $iterationsPerRun iters/run)$thrStr';
+        '(n=$runs$dist, $iterationsPerRun iters/run)$thrStr';
   }
 }
 
@@ -159,8 +179,17 @@ double _stdev(List<double> xs, double mean) {
   return sqrt(acc / (xs.length - 1));
 }
 
+/// Linearly interpolated quantile in `[0.0, 1.0]` over a sorted non-empty list.
+double _quantileSorted(List<double> sorted, double q) {
+  if (sorted.length == 1) return sorted.first;
+  final idx = (sorted.length - 1) * q;
+  final lo = idx.floor();
+  final hi = (lo + 1).clamp(0, sorted.length - 1);
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+}
+
 /// Run the suite [runs] times (default **8**), each with a different seed,
-/// and return per-metric mean ± σ.
+/// and return per-metric mean ± σ plus median/p95/min/max.
 ///
 /// ```dart
 /// // default: 8 seeds
@@ -216,13 +245,20 @@ BenchmarkSuite runFlutterQjsBenchmarkSuite({
   final aggregated = <AggregatedBenchmarkResult>[];
   for (final name in byName.keys) {
     final samples = byName[name]!;
+    final sorted = List<double>.from(samples)..sort();
     final m = _mean(samples);
     final sd = _stdev(samples, m);
+    final med = _quantileSorted(sorted, 0.50);
+    final p95 = _quantileSorted(sorted, 0.95);
     final info = meta[name]!;
     final ar = AggregatedBenchmarkResult(
       name: name,
       meanUsPerOp: m,
       stdevUsPerOp: sd,
+      medianUsPerOp: med,
+      p95UsPerOp: p95,
+      minUsPerOp: sorted.first,
+      maxUsPerOp: sorted.last,
       runs: samples.length,
       iterationsPerRun: info.iterations,
       bytes: info.bytes,
@@ -301,7 +337,14 @@ List<BenchmarkResult> runFlutterQjsBenchmarks({
     bench('eval tiny (auto jobs off)', () {
       runtime.eval('1+1');
     }, iters: iterations * 5);
+    var uniqueSeq = 0;
+    bench('eval unique tiny (uncached compile+run)', () {
+      runtime.eval('1+${uniqueSeq++}');
+    }, iters: iterations * 5);
     runtime.autoExecutePendingJobs = true;
+    bench('evalJson small ({a:1,b:"x"})', () {
+      runtime.evalJson('({a:1,b:"x"})');
+    }, iters: iterations * 5);
 
     final addFn = runtime.eval('(a,b)=>a+b') as JsInvokable;
     try {
@@ -477,6 +520,69 @@ List<BenchmarkResult> runFlutterQjsBenchmarks({
       } finally {
         fixed.dispose();
       }
+    }
+
+    // --- 5b) Nested TypedArray inside JS objects (steal vs retained pool) ---
+    const nestedSize = 1024 * 1024;
+    final nestedEphemeral = runtime
+        .eval('() => ({ data: new Uint8Array($nestedSize) })') as JsInvokable;
+    final nestedRetained = runtime.eval('''
+      (() => {
+        const value = { data: new Uint8Array($nestedSize) };
+        return () => value;
+      })()
+    ''') as JsInvokable;
+    try {
+      bench(
+        'nested {data: Uint8Array}→Dart ($nestedSize B)',
+        () => nestedEphemeral.invoke(const []),
+        bytes: nestedSize,
+        iters: (iterations ~/ 4).clamp(2, 10),
+      );
+      bench(
+        'nested retained {data: Uint8Array}→Dart ($nestedSize B)',
+        () => nestedRetained.invoke(const []),
+        bytes: nestedSize,
+        iters: (iterations ~/ 2).clamp(4, 20),
+      );
+    } finally {
+      nestedEphemeral.dispose();
+      nestedRetained.dispose();
+    }
+
+    // --- 5c) QuickJS VM Tier 1 hot loops (TypedArray opcodes + array methods) ---
+    final taLoop = runtime.eval('''
+      (() => {
+        const buf = new Uint8Array(65536);
+        for (let i = 0; i < buf.length; i++) buf[i] = i & 0xFF;
+        return () => {
+          let sum = 0;
+          for (let i = 0; i < buf.length; i++) {
+            const v = buf[i];
+            sum += v;
+            buf[i] = (v + 1) & 0xFF;
+          }
+          return sum;
+        };
+      })()
+    ''') as JsInvokable;
+    final arrMethodLoop = runtime.eval('''
+      () => {
+        const out = [];
+        for (let i = 0; i < $length; i++) out.push(i);
+        return out.length;
+      }
+    ''') as JsInvokable;
+    try {
+      bench('QJS VM: TypedArray sum+write (65536 B)', () {
+        taLoop.invoke(const []);
+      }, bytes: 65536);
+      bench('QJS VM: Array.push + method loop ($length)', () {
+        arrMethodLoop.invoke(const []);
+      });
+    } finally {
+      taLoop.dispose();
+      arrMethodLoop.dispose();
     }
 
     // --- 6) Native memcpy only ---

@@ -24,6 +24,12 @@ void main() {
     final retained = runtime.eval(
       '(() => { const b = new Uint8Array($size); return () => b; })()',
     ) as JsInvokable;
+    final nestedFactory = runtime.eval(
+      '() => ({ data: new Uint8Array($size) })',
+    ) as JsInvokable;
+    final nestedRetained = runtime.eval(
+      '(() => { const o = { data: new Uint8Array($size) }; return () => o; })()',
+    ) as JsInvokable;
     final cases = <String, Map<String, int>>{};
 
     try {
@@ -38,6 +44,18 @@ void main() {
       resetBridgeStats();
       expect(retained.invoke(const []), isA<Uint8List>());
       cases['js_to_dart_typed_array_retained'] =
+          readBridgeStatsReport().toMap();
+
+      resetBridgeStats();
+      expect((nestedFactory.invoke(const []) as Map)['data'], isA<Uint8List>());
+      cases['js_to_dart_nested_typed_array'] = readBridgeStatsReport().toMap();
+
+      resetBridgeStats();
+      expect(
+        (nestedRetained.invoke(const []) as Map)['data'],
+        isA<Uint8List>(),
+      );
+      cases['js_to_dart_nested_typed_array_retained'] =
           readBridgeStatsReport().toMap();
 
       resetBridgeStats();
@@ -68,9 +86,11 @@ void main() {
       length.dispose();
       factory.dispose();
       retained.dispose();
+      nestedFactory.dispose();
+      nestedRetained.dispose();
     }
 
-    expect(cases, hasLength(5));
+    expect(cases, hasLength(7));
     expect(cases['dart_to_js_typed_array']!['copyBytes'], size);
     // Ephemeral unaliased JS TypedArray (>= 16 KiB) transfers zero-copy.
     expect(cases['js_to_dart_typed_array']!['copyBytes'], 0);
@@ -79,6 +99,15 @@ void main() {
     // Retained JS TypedArray (ref_count > 1) copies safely without detaching JS.
     expect(cases['js_to_dart_typed_array_retained']!['copyBytes'], size);
     expect(cases['js_to_dart_typed_array_retained']!['memcpyBytes'], size);
+    // Nested ephemeral {data: Uint8Array} steals zero-copy; retained copies safely.
+    expect(cases['js_to_dart_nested_typed_array']!['copyBytes'], 0);
+    expect(cases['js_to_dart_nested_typed_array']!['memcpyBytes'], 0);
+    expect(cases['js_to_dart_nested_typed_array']!['typedArrayDataCalls'], 1);
+    expect(cases['js_to_dart_nested_typed_array_retained']!['copyBytes'], size);
+    expect(
+      cases['js_to_dart_nested_typed_array_retained']!['memcpyBytes'],
+      size,
+    );
     expect(cases['native_memcpy']!['memcpyBytes'], size);
   });
 }

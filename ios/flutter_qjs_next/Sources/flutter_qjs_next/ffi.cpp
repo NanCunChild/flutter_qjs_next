@@ -473,9 +473,17 @@ extern "C"
       size_t max_acceptable = size + (size >> 2);
       if (size <= kExtPoolMaxBlockBytes) {
         size_t best = kExtPoolMaxEntries;
-        for (size_t i = 0; i < g_ext_pool_count; ++i) {
+        /* Scan backwards (LIFO) so exact-size hits immediately return the
+           most recently recycled (cache-hot) block instead of churning cold
+           entries across the pool. */
+        for (size_t i = g_ext_pool_count; i > 0;) {
+          --i;
           size_t cap = g_ext_pool[i].cap;
-          if (cap >= size && cap <= max_acceptable) {
+          if (cap == size) {
+            best = i;
+            break;
+          }
+          if (cap > size && cap <= max_acceptable) {
             if (best == kExtPoolMaxEntries || cap < g_ext_pool[best].cap)
               best = i;
           }
@@ -490,7 +498,11 @@ extern "C"
         if (best != kExtPoolMaxEntries) {
           ExtBufHeader *hdr = g_ext_pool[best].hdr;
           g_ext_pool_bytes -= g_ext_pool[best].cap;
-          g_ext_pool[best] = g_ext_pool[--g_ext_pool_count];
+          --g_ext_pool_count;
+          if (best < g_ext_pool_count) {
+            memmove(&g_ext_pool[best], &g_ext_pool[best + 1],
+                    (g_ext_pool_count - best) * sizeof(ExtBufPoolEntry));
+          }
           if (expired_large)
             free(expired_large);
           *out_token = hdr;
