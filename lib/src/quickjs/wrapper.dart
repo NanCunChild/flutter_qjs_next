@@ -657,9 +657,9 @@ dynamic _readHostArg(
         // Native-owned wire stream (valid for the duration of the host
         // call); every value is copied into Dart objects while decoding.
         final len = recs[base + 2];
-        final bytes = Pointer<Uint8>.fromAddress(recs[base + 1]).asTypedList(
-          len,
-        );
+        final bytes = Pointer<Uint8>.fromAddress(
+          recs[base + 1],
+        ).asTypedList(len);
         return _decodeWireStream(
           bytes,
           ByteData.sublistView(bytes),

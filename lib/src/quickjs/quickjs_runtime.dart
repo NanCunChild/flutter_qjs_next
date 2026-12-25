@@ -226,7 +226,10 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
               final directObj = funcOpaque != 0
                   ? (opaque != null
                         ? _dartObjectById(opaque, funcOpaque)
-                        : _DartObject.fromAddress(jsGetRuntime(ctx), funcOpaque))
+                        : _DartObject.fromAddress(
+                            jsGetRuntime(ctx),
+                            funcOpaque,
+                          ))
                   : null;
               // Native pre-classified argument records (see HostArgRec in
               // cxx/ffi.cpp): primitives / strings / DartObjects are read

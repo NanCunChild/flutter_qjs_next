@@ -46,6 +46,9 @@ void main() {
     expect(names, contains('fixed JS Uint8Array'));
     expect(names, contains('nested {data: Uint8Array}'));
     expect(names, contains('QJS VM: TypedArray'));
+    expect(names, contains('JS→Dart host call'));
+    expect(names, contains('Promise drain'));
+    expect(names, contains('TextEncoder.encode'));
     expect(names, contains('native memcpy'));
     for (final r in suite.results) {
       expect(r.meanUsPerOp, greaterThanOrEqualTo(0));

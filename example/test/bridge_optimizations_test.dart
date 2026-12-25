@@ -318,10 +318,13 @@ void main() {
 
     test('complex returns still use the generic path', () {
       final js = _rt();
-      _install(js, 'mk', () => {
-            'list': [1, 2],
-            'bytes': Uint8List.fromList([7, 8]),
-          });
+      _install(
+          js,
+          'mk',
+          () => {
+                'list': [1, 2],
+                'bytes': Uint8List.fromList([7, 8]),
+              });
       _install(js, 'fut', () => Future<int>.value(5));
       expect(js.eval('var m = mk(); m.list[1] + m.bytes[1]'), 10);
       expect(js.eval('fut() instanceof Promise'), isTrue);
@@ -429,7 +432,8 @@ void main() {
 
     test('work queued before dispatch() starts is picked up', () async {
       final js = _rt(autoJobs: false);
-      js.eval('globalThis.early = 0; Promise.resolve().then(() => early = 1); 0');
+      js.eval(
+          'globalThis.early = 0; Promise.resolve().then(() => early = 1); 0');
       final loop = js.dispatch();
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(js.eval('early'), 1);
@@ -479,8 +483,8 @@ void main() {
     test('stolen typed arrays of all element types survive runtime dispose',
         () {
       final js = QuickJsRuntime(webApis: const JsWebApis.none());
-      final u8 = js.eval('var a = new Uint8Array(65536); a[1] = 11; a')
-          as Uint8List;
+      final u8 =
+          js.eval('var a = new Uint8Array(65536); a[1] = 11; a') as Uint8List;
       final i16 = js.eval('var a = new Int16Array(32768); a[1] = -1234; a')
           as Int16List;
       final i32 = js.eval('var a = new Int32Array(16384); a[1] = 987654; a')

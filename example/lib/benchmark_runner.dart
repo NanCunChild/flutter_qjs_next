@@ -644,6 +644,151 @@ List<BenchmarkResult> runFlutterQjsBenchmarks({
   } finally {
     runtime.dispose();
   }
+
+  // --- 7) 2.2.1 bridge hot paths: JS→Dart host callbacks, batched jobs, Web UTF-8 ---
+  final encRt = QuickJsRuntime(
+    webApis: const JsWebApis(modules: {JsWebModule.encoding}),
+  );
+  try {
+    final setHost = encRt.eval('''
+      (add, objFn, echoFn, taFn) => {
+        globalThis.__bHostAdd = add;
+        globalThis.__bHostObj = objFn;
+        globalThis.__bHostEcho = echoFn;
+        globalThis.__bHostTa = taFn;
+      }
+    ''') as JsInvokable;
+    try {
+      setHost.invoke([
+        (int a, int b) => a + b,
+        (Map<dynamic, dynamic> m) => m['id'],
+        (String s) => s,
+        (Uint8List b) => b.length,
+      ]);
+    } finally {
+      setHost.dispose();
+    }
+    final jsHostAddLoop = encRt.eval('''
+      () => {
+        let s = 0;
+        for (let i = 0; i < 200; i++) s += globalThis.__bHostAdd(i, 1);
+        return s;
+      }
+    ''') as JsInvokable;
+    final jsHostObjLoop = encRt.eval('''
+      () => {
+        let s = 0;
+        for (let i = 0; i < 200; i++) {
+          s += globalThis.__bHostObj({id: i, ok: true, tag: 'item'});
+        }
+        return s;
+      }
+    ''') as JsInvokable;
+    final jsHostEchoLoop = encRt.eval('''
+      () => {
+        let s = 0;
+        for (let i = 0; i < 200; i++) {
+          s += globalThis.__bHostEcho('hello-host-callback-0123456789').length;
+        }
+        return s;
+      }
+    ''') as JsInvokable;
+    final jsHostTaLoop = encRt.eval('''
+      (() => {
+        const buf = new Uint8Array(4096);
+        for (let i = 0; i < buf.length; i++) buf[i] = i & 0xFF;
+        return () => {
+          let s = 0;
+          for (let i = 0; i < 50; i++) s += globalThis.__bHostTa(buf);
+          return s;
+        };
+      })()
+    ''') as JsInvokable;
+    final queueJobs = encRt.eval('''
+      () => {
+        const p = Promise.resolve(1);
+        for (let i = 0; i < 1000; i++) p.then((v) => v + 1);
+      }
+    ''') as JsInvokable;
+    final encFn = encRt.eval('''
+      (() => {
+        const enc = new TextEncoder();
+        const str = 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ__'.repeat(64);
+        return () => enc.encode(str).length;
+      })()
+    ''') as JsInvokable;
+    final decFn = encRt.eval('''
+      (() => {
+        const enc = new TextEncoder();
+        const dec = new TextDecoder();
+        const bytes = enc.encode('abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ__'.repeat(64));
+        return () => dec.decode(bytes).length;
+      })()
+    ''') as JsInvokable;
+    try {
+      bench('JS→Dart host call ×200 (2 ints)', () {
+        jsHostAddLoop.invoke(const []);
+      });
+      bench(
+        'JS→Dart host call ×200 (object arg)',
+        () {
+          jsHostObjLoop.invoke(const []);
+        },
+        iters: (iterations ~/ 4).clamp(4, 10),
+      );
+      bench(
+        'JS→Dart host echo ×200 (string)',
+        () {
+          jsHostEchoLoop.invoke(const []);
+        },
+        iters: (iterations ~/ 4).clamp(4, 10),
+      );
+      bench(
+        'JS→Dart host call ×50 (Uint8Array 4096 B)',
+        () {
+          jsHostTaLoop.invoke(const []);
+        },
+        bytes: 50 * 4096,
+        iters: (iterations ~/ 4).clamp(4, 10),
+      );
+      encRt.autoExecutePendingJobs = false;
+      bench(
+        'Promise drain (1000 jobs)',
+        () {
+          queueJobs.invoke(const []);
+          encRt.executePendingJobs(maxJobs: 2000);
+        },
+        iters: (iterations ~/ 4).clamp(4, 10),
+      );
+      encRt.autoExecutePendingJobs = true;
+      bench(
+        'TextEncoder.encode ASCII (4096 B)',
+        () {
+          encFn.invoke(const []);
+        },
+        bytes: 4096,
+        iters: iterations * 5,
+      );
+      bench(
+        'TextDecoder.decode ASCII (4096 B)',
+        () {
+          decFn.invoke(const []);
+        },
+        bytes: 4096,
+        iters: iterations * 5,
+      );
+    } finally {
+      jsHostAddLoop.dispose();
+      jsHostObjLoop.dispose();
+      jsHostEchoLoop.dispose();
+      jsHostTaLoop.dispose();
+      queueJobs.dispose();
+      encFn.dispose();
+      decFn.dispose();
+    }
+  } finally {
+    encRt.dispose();
+  }
   return results;
 }
 
