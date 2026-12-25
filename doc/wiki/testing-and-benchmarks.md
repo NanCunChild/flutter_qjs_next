@@ -40,7 +40,7 @@ flutter test test/soak_stress_test.dart
 
 - Default seed count can be reduced with `BENCH_RUNS`.  
 - Results are host-dependent; use for **relative** comparisons.  
-- Optional CI artifacts and release snapshots live under `benchmark_results/` (including `benchmark_results/2.0.0/`, `benchmark_results/2.1.0/`, and `benchmark_results/2.2.0/`).
+- Optional CI artifacts and release snapshots live under `benchmark_results/` (including `benchmark_results/2.0.0/`, `benchmark_results/2.1.0/`, `benchmark_results/2.2.0/`, and `benchmark_results/2.2.1/`).
 - Counter benchmark logs are stored under `benchmark_results/<commit-short-hash>/`.
 
 ## Soak / long-haul stress

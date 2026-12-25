@@ -234,7 +234,8 @@ Coverage:
 3. Buffer size ladder (1 KiB / 64 KiB / 1 MiB / 16 MiB) for owned TypedArray paths
 4. TypedArray variants and non-zero-offset views in both directions
 5. `evalJson` vs full `eval` (deep jsToDart) on array and object payloads
-6. Multi-seed mean ± σ (`kBenchmarkDefaultSeeds`, default **8** runs) plus OS /
+6. QuickJS VM hot loops, JS→Dart host callbacks (primitives, strings, objects, TypedArrays), batched Promise job drains, and native Web UTF-8 codecs (`TextEncoder`/`TextDecoder`)
+7. Multi-seed mean ± σ, median & p95 (`kBenchmarkDefaultSeeds`, default **8** runs) plus OS /
    CPU / executable banner for cross-commit comparison
 
 Interactive option:
@@ -249,10 +250,10 @@ with `dart run` by mistake.
 
 ### Performance vs `flutter_qjs` baseline
 
-Compared the latest **`flutter_qjs_next` 2.2.0 (`db7da0c`)** against the original
+Compared the latest **`flutter_qjs_next` 2.2.1 (`795291b`)** against the original
 **`flutter_qjs` baseline (`3261eb4`)** using the same **`BENCH_RUNS=32`** 32-seed
 suite (`length=10000`, `iterations=40`). For intermediate version history
-(`2.0.0`, `2.1.0`, `1.5.0`) and full multi-version tables, see
+(`2.0.0`, `2.1.0`, `2.2.0`, `1.5.0`) and full multi-version tables, see
 [Performance](doc/wiki/guides/performance.md#multi-version-benchmarks). The
 `3261eb4` control uses a compatibility runner: its 16 MiB JS→Dart case is
 omitted because it cannot complete a practical multi-seed run, and its 1 MiB
@@ -261,47 +262,52 @@ JS→Dart steady cases use two iterations instead of twenty.
 **Test environment**
 
 - **CPU**: Intel(R) Core(TM) Ultra 7 155H (22 logical CPUs, x86_64)
-- **OS / Kernel**: Arch Linux (`Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC` for `db7da0c`; `Linux 7.1.3-arch1-3` on the same host for `3261eb4`)
-- **SDK / Harness**: Flutter `3.44.1` (stable), Dart `3.12.1`, `flutter_tester` (Debug native `.so` for apples-to-apples comparison, plus Release `-O3` native `.so` for `2.2.0`)
-- **Runs**: `BENCH_RUNS=32` (32 fixed RNG seeds; mean / median / p95 in raw archives; contemporaneous `native memcpy` 1 MiB = `26.1` Debug / `25.7` Release `us/op`, 16 MiB = `599.3` Debug / `684.3` Release `us/op`)
+- **OS / Kernel**: Arch Linux (`Linux 7.3.9-arch1-1 #1 SMP PREEMPT_DYNAMIC` for `795291b`; `Linux 7.1.3-arch1-3` on the same host for `3261eb4`)
+- **SDK / Harness**: Flutter `3.44.1` (stable), Dart `3.12.1`, `flutter_tester` (Debug native `.so` for apples-to-apples comparison, plus Release `-O3` native `.so` for `2.2.1`)
+- **Runs**: `BENCH_RUNS=32` (32 fixed RNG seeds; mean / median / p95 in raw archives; contemporaneous `native memcpy` 1 MiB = `28.1` Debug / `31.9` Release `us/op`, 16 MiB = `755.5` Debug / `889.8` Release `us/op`)
 
-| Scenario | `flutter_qjs` `3261eb4` (Debug, us/op) | `2.2.0` `db7da0c` (Debug, mean / med us/op) | `2.2.0` `db7da0c` (Release `.so`, mean / med us/op) | Speedup vs `3261eb4` (Debug) |
+| Scenario | `flutter_qjs` `3261eb4` (Debug, us/op) | `2.2.1` `795291b` (Debug, mean / med us/op) | `2.2.1` `795291b` (Release `.so`, mean / med us/op) | Speedup vs `3261eb4` (Debug) |
 |----------|---------------------------------------:|--------------------------------------------:|----------------------------------------------------:|-----------------------------:|
-| eval tiny (`1+1`, auto jobs on / off) | 4.1 | **0.7 / 0.7** (med 0.7 / 0.7) | **0.2 / 0.3** (med 0.2 / 0.2) | **5.9×** |
-| eval unique tiny (uncached compile+run) | — | **3.9** (med 3.7) | **1.1** (med 1.0) | — |
-| evalJson small (`{a:1,b:"x"}`) | — | **5.1** (med 4.6) | **1.6** (med 1.2) | — |
-| host invoke `(a,b)=>a+b` | 2.4 | **0.4** (med 0.3) | **0.2** (med 0.1) | **6.0×** |
-| string Dart→JS→Dart | 3.2 | **0.6** (med 0.4) | **0.3** (med 0.2) | **5.3×** |
-| small Map Dart→JS→Dart | 21.1 | **6.8** (med 6.1) | **4.3** (med 3.3) | **3.1×** |
-| Dart `Uint8List`→JS (1 MiB) | 141.6 | **32.3** (med 30.3, `33.1 GiB/s`) | **29.4** (med 27.5, `36.4 GiB/s`) | **4.4×** |
-| Dart `Uint8List`→JS (16 MiB) | 16102.4 | **642.9** (med 579.2, `27.6 GiB/s`) | **697.8** (med 670.7, `23.9 GiB/s`) | **25.0×** |
-| Dart `Float64List`→JS (10k) | 1863.5 | **3.2** (med 2.9, `26.0 GiB/s`) | **2.2** (med 2.0, `39.1 GiB/s`) | **582×** |
-| eval large array (direct jsToDart) | 3004.1 | **1229.5** (med 1220.8) | **342.3** (med 334.9) | **2.4×** |
-| eval large object (direct jsToDart) | 5934.5 | **876.5** (med 870.0) | **352.6** (med 342.7) | **6.8×** |
-| JS `Uint8Array`→Dart (1 KiB) | 602.7 | **1.3** (med 1.1) | **0.4** (med 0.3) | **464×** |
-| JS `Uint8Array`→Dart (64 KiB) | 47392.2 | **8.5** (med 7.8) | **7.5** (med 6.7, `9.3 GiB/s`) | **5576×** |
-| JS `Uint8Array`→Dart (1 MiB) | 975550.7 | **116.3** (med 97.2, `10.3 GiB/s`) | **110.4** (med 97.0, `10.3 GiB/s`) | **8388×** |
-| JS allocate `Uint8Array`→Dart (16 MiB) | — † | **1355.7** (med 1442.7, `11.8 GiB/s`) | **1401.3** (med 1493.5, `11.4 GiB/s`) | zero-copy steal |
-| fixed JS `Uint8Array`→Dart (1 MiB) | — † | **150.7** (med 128.0, `7.8 GiB/s`) | **138.1** (med 124.0, `8.1 GiB/s`) | tiered LIFO pool |
-| fixed JS `Uint8Array`→Dart (16 MiB) | — † | **1043.5** (med 1055.3, `15.3 GiB/s`) | **1078.1** (med 1122.7, `14.8 GiB/s`) | tiered 16 MiB slot |
-| nested `{data: Uint8Array}`→Dart (1 MiB) | — † | **135.1** (med 109.2, `9.2 GiB/s`) | **118.7** (med 103.9, `9.6 GiB/s`) | nested steal |
-| JS `Float64Array`→Dart (10k) | 7844.7 | **13.8** (med 13.0) | **11.5** (med 11.5, `6.6 GiB/s`) | **568×** |
-| JS `Uint8ClampedArray`→Dart (offset) | 22206.8 | **3.9** (med 3.4) | **3.1** (med 2.9, `10.8 GiB/s`) | **5694×** |
-| QJS VM: `Array.push` / `dict[k]++` (10k) | — | **1111.3 / 1211.6** | **237.6 / 373.8** | Tier 1 + 2 VM |
-| native `memcpy` (1 MiB / 16 MiB) | — | 26.1 / 599.3 (med 26.3 / 570.4) | 25.7 / 684.3 (med 25.7 / 630.6) | memory-bandwidth ceiling |
+| eval tiny (`1+1`, auto jobs on / off) | 4.1 | **0.7 / 0.7** (med 0.6 / 0.6) | **0.2 / 0.2** (med 0.2 / 0.2) | **5.9×** |
+| eval unique tiny (uncached compile+run) | — | **4.0** (med 3.8) | **1.1** (med 1.0) | — |
+| evalJson small (`{a:1,b:"x"}`) | — | **5.1** (med 4.7) | **1.6** (med 1.2) | — |
+| host invoke `(a,b)=>a+b` | 2.4 | **0.3** (med 0.2) | **0.2** (med 0.1) | **8.0×** |
+| string Dart→JS→Dart | 3.2 | **0.5** (med 0.4) | **0.3** (med 0.2) | **6.4×** |
+| small Map Dart→JS→Dart | 21.1 | **6.1** (med 5.3) | **3.4** (med 2.4) | **3.5×** |
+| Dart `Uint8List`→JS (1 MiB) | 141.6 | **34.6** (med 29.8, `33.6 GiB/s`) | **33.6** (med 32.5, `30.8 GiB/s`) | **4.1×** |
+| Dart `Uint8List`→JS (16 MiB) | 16102.4 | **817.9** (med 747.5, `21.4 GiB/s`) | **948.1** (med 934.0, `17.1 GiB/s`) | **19.7×** |
+| Dart `Float64List`→JS (10k) | 1863.5 | **3.1** (med 2.8, `27.0 GiB/s`) | **2.2** (med 1.9, `40.7 GiB/s`) | **601×** |
+| eval large array (direct jsToDart) | 3004.1 | **1301.2** (med 1261.0) | **371.8** (med 358.8) | **2.3×** |
+| eval large object (direct jsToDart) | 5934.5 | **913.1** (med 885.1) | **372.7** (med 355.3) | **6.5×** |
+| JS `Uint8Array`→Dart (1 KiB) | 602.7 | **1.3** (med 1.2) | **0.4** (med 0.3) | **464×** |
+| JS `Uint8Array`→Dart (64 KiB) | 47392.2 | **8.8** (med 8.3) | **8.0** (med 7.4, `8.5 GiB/s`) | **5385×** |
+| JS `Uint8Array`→Dart (1 MiB) | 975550.7 | **145.0** (med 116.6, `8.6 GiB/s`) | **132.6** (med 104.5, `9.6 GiB/s`) | **6728×** |
+| JS allocate `Uint8Array`→Dart (16 MiB) | — † | **1092.3** (med 1034.5, `15.5 GiB/s`) | **1158.0** (med 1241.7, `13.8 GiB/s`) | steal + raw pool |
+| fixed JS `Uint8Array`→Dart (1 MiB) | — † | **168.2** (med 149.3, `6.7 GiB/s`) | **155.4** (med 137.4, `7.3 GiB/s`) | unified pool |
+| fixed JS `Uint8Array`→Dart (16 MiB) | — † | **1325.2** (med 1295.3, `12.4 GiB/s`) | **1375.5** (med 1341.4, `11.9 GiB/s`) | tiered 16 MiB slot |
+| nested `{data: Uint8Array}`→Dart (1 MiB) | — † | **128.1** (med 106.9, `9.4 GiB/s`) | **123.4** (med 97.2, `10.3 GiB/s`) | nested steal |
+| JS `Float64Array`→Dart (10k) | 7844.7 | **14.6** (med 14.3) | **13.1** (med 12.7, `6.0 GiB/s`) | **537×** |
+| JS `Uint8ClampedArray`→Dart (offset) | 22206.8 | **4.5** (med 4.1) | **4.6** (med 3.9, `8.0 GiB/s`) | **4935×** |
+| QJS VM: `Array.push` / `dict[k]++` (10k) | — | **1162.5 / 1247.2** | **257.7 / 386.1** | Tier 1 + 2 VM |
+| JS→Dart host call ×200 (2 ints / obj) | — | **89.8 / 449.1** (med 78.7 / 407.7) | **50.5 / 225.7** (med 41.2 / 182.3) | fused `js_channel` |
+| JS→Dart host echo ×200 (string) | — | **124.4** (med 103.8) | **67.7** (med 52.8) | zero-FFI string arg |
+| JS→Dart host call ×50 (`Uint8Array` 4K) | — | **46.8** (med 43.8, `4.5 GiB/s`) | **38.7** (med 35.2, `5.6 GiB/s`) | inline raw TA arg |
+| Promise drain (1000 jobs) | — | **2266.1** (med 2211.8) | **475.8** (med 459.9) | batched jobs |
+| `TextEncoder` / `TextDecoder` ASCII (4K) | — | **1.6 / 4.4** (med 1.5 / 4.3) | **0.5 / 0.9** (med 0.5 / 0.9, `8.5 / 4.4 GiB/s`) | SWAR ASCII |
+| native `memcpy` (1 MiB / 16 MiB) | — | 28.1 / 755.5 (med 26.1 / 700.5) | 31.9 / 889.8 (med 27.6 / 844.4) | memory-bandwidth ceiling |
 
-† `3261eb4` omits the 16 MiB JS→Dart case; `2.2.0` (`db7da0c`) reaches `23.9–27.6 GiB/s` median on 16 MiB Dart→JS (`~94–98%` of contemporaneous bare `native memcpy`), `14.8–15.3 GiB/s` on 16 MiB retained JS→Dart copies via its tiered pool, and **0 bridge copy bytes** on both top-level and nested ephemeral `>= 16 KiB` JS TypedArrays via zero-copy ownership steal.
+† `3261eb4` omits the 16 MiB JS→Dart case; `2.2.1` (`795291b`) reaches `90–94%` of contemporaneous bare `native memcpy` on 16 MiB Dart→JS, cuts `JS allocate Uint8Array→Dart (16 MiB)` to **`1092.3` Debug (med `1034.5`, `15.5 GiB/s`) / `1158.0 us/op` Release** via unified raw-pool recycling + zero-copy ownership steal (down from `1355.7` / `1401.3 us/op` in `2.2.0` even with slower contemporaneous `memcpy`), and transfers **0 bridge copy bytes** on both top-level and nested ephemeral `>= 16 KiB` JS TypedArrays.
 
 **What improved most**
 
-- **Single-FFI binary wire codec & fused call frames (`jsEvalFast` / `jsEvalJsonFast` / `jsCallFast`)** — direct QuickJS Latin-1/UTF-16 string codecs, deferred `FREE_OBJECT` (`isLeaf: true`), and iterative C↔Dart binary wire encoding cut `invoke host` to **`0.2 us/op`** Release (`0.4 us/op` Debug, **6.0×** vs `3261eb4`), `string Dart→JS→Dart` to **`0.3 us/op`** Release (**5.3×** Debug), and `eval large object` to **`352.6 us/op`** Release (**6.8×** Debug), making direct `eval()` **1.7×–2.7× faster than `evalJson()`** on `QuickJsRuntime`.
-- **Top-level & nested zero-copy TypedArray steal + two-tier LIFO buffer pool** — exclusively owned ephemeral `>= 16 KiB` JS TypedArrays / ArrayBuffers (both top-level and nested inside ephemeral plain objects / fast arrays) transfer directly to Dart GC with **0 copies**, while Dart→JS (`> 2 KiB .. 16 MiB`) and retained JS→Dart copies share a two-tier LIFO native pool (`<= 2 MiB` × 32 / 16 MiB + single-slot `<= 16 MiB` with 2 s idle eviction), achieving up to **582×** Dart→JS and **5694×–8388×** JS→Dart speedups vs `3261eb4`.
-- **QuickJS Tier 1 & Tier 2 VM fast paths (`cxx/quickjs/qjs_opt_vm.h`)** — inline TypedArray opcodes (`1.30×–1.40×`), bounded 16-slot compiled eval bytecode LRU cache (`eval tiny` down to **`0.2 us/op`** Release / **`0.7 us/op`** Debug), and standalone upgrade-isolated Tier 2 VM fast paths (`qjs_opt_vm.h`: direct C-function dispatch + `Math.*`/`Array.push`/`pop`/`String.charCodeAt`/`Map`/`Set` leaf fast paths, primitive string prototype lookup, and interned-atom `dict[key]`/`dict[key]++`/`str[i]` fast paths — **1.14×–1.46×** faster on top of Tier 1).
-- **2.2.1 bridge, pool, host-callback & dispatch optimizations** — on top of the archived `2.2.0` 32-seed snapshot above, `2.2.1` unifies QuickJS raw large blocks (`>= 64 KiB`) and stolen `QJS_STEAL_LIBC` buffers into the bounded pool with LRU front-eviction and lock-free `free()` outside `g_ext_pool_mu` (Release `-O3` median `JS allocate Uint8Array 16 MiB` steal down to **`698.4 us/op`**, retained `32 KiB`/`1 MiB` **2.47× / 1.73×** faster), fuses JS→Dart host callback args/returns (**1.94×–2.34×** faster across primitive/string/object callbacks), batches `executePendingJobs()` (**1.12×**), coalesces `dispatch()` wake-ups (**4.79×** faster `eval` with `dispatch()` active, **355×** faster 20k-eval backlog drain), and adds SWAR 8-byte ASCII fast paths to native `TextEncoder` / `TextDecoder`.
+- **Single-FFI binary wire codec & fused call frames (`jsEvalFast` / `jsEvalJsonFast` / `jsCallFast`)** — direct QuickJS Latin-1/UTF-16 string codecs (unaligned UTF-16 wire reads in `2.2.1`), deferred `FREE_OBJECT` (`isLeaf: true`), and iterative C↔Dart binary wire encoding cut `invoke host` to **`0.2 us/op`** Release (`0.3 us/op` Debug, **8.0×** vs `3261eb4`), `string Dart→JS→Dart` to **`0.3 us/op`** Release (**6.4×** Debug), `small Map Dart→JS→Dart` to **`3.4 us/op`** Release (med **`2.4`**, **3.5×** Debug), and `eval large object` to **`372.7 us/op`** Release (**6.5×** Debug), making direct `eval()` **1.7×–2.7× faster than `evalJson()`** on `QuickJsRuntime`.
+- **Top-level & nested zero-copy TypedArray steal + unified external/raw LIFO/LRU buffer pool (`2.2.1`)** — exclusively owned ephemeral `>= 16 KiB` JS TypedArrays / ArrayBuffers transfer directly to Dart GC with **0 copies** via direct typed `Pointer<T>.asTypedList`, while QuickJS raw large blocks (`>= 64 KiB .. 16 MiB + 64 KiB`, non-scrubbed), stolen `QJS_STEAL_LIBC` buffers (`jsReleaseRawBuffer`), Dart→JS (`> 2 KiB .. 16 MiB`), and retained JS→Dart copies share one bounded two-tier pool with LRU front-eviction and lock-free `free()` outside `g_ext_pool_mu` — dropping 16 MiB `JS allocate Uint8Array→Dart` to **`1092.3` Debug / `1158.0 us/op` Release** (**up to 601×** Dart→JS and **4935×–6728×** JS→Dart vs `3261eb4`).
+- **Fused JS→Dart host callbacks, batched jobs, coalesced `dispatch()` & SWAR Web codecs (`2.2.1`)** — pre-classified `HostArgRec` + native wire-encoded object args + `HostRet` primitive returns bring JS→Dart host callbacks to **`0.21 us/call`** med (2 ints), **`0.26 us/call`** med (string echo), and **`0.91 us/call`** med (object arg) in Release (**1.94×–2.34×** vs `2.2.0` in controlled A/B); batched `executePendingJobs()` drains 1000 jobs in **`459.9 us`** med (**1.12×**); coalesced `dispatch()` wake-ups cut `eval` with `dispatch()` active by **4.79×** and 20k-eval backlog drain by **355×**; and SWAR 8-byte ASCII fast paths push native `TextEncoder` / `TextDecoder` 4 KiB ASCII to **`0.5` / `0.9 us/op`** (**`8.5 / 4.4 GiB/s`**).
+- **QuickJS Tier 1 & Tier 2 VM fast paths (`cxx/quickjs/qjs_opt_vm.h`)** — inline TypedArray opcodes (`1.30×–1.40×`), bounded 16-slot compiled eval bytecode LRU cache with 4-lane 64-bit word hash (`eval tiny` down to **`0.2 us/op`** Release / **`0.7 us/op`** Debug; cached ~4 KiB script **1.38×** faster in `2.2.1`), and standalone upgrade-isolated Tier 2 VM fast paths (`qjs_opt_vm.h`, **1.14×–1.46×** faster on top of Tier 1).
 
 Raw logs (full 32-seed suite output + mean, σ, median & p95):  
 `benchmark_results/3261eb4/3261eb4_BENCH_RUNS32.txt`,  
-`benchmark_results/2.2.0/db7da0c_BENCH_RUNS32_debug.txt` & `db7da0c_BENCH_RUNS32_release.txt` (summary in `benchmark_results/2.2.0/README.txt`; earlier `2.0.0` & `2.1.0` archives are documented in [Performance](doc/wiki/guides/performance.md#multi-version-benchmarks)).
+`benchmark_results/2.2.1/795291b_BENCH_RUNS32_debug.txt` & `795291b_BENCH_RUNS32_release.txt` (summary in `benchmark_results/2.2.1/README.txt`; earlier `2.0.0`, `2.1.0` & `2.2.0` archives are documented in [Performance](doc/wiki/guides/performance.md#multi-version-benchmarks)).
 
 Numbers are single-host microbenchmarks (Linux `flutter_tester`); treat them as
 relative, not absolute product SLOs.

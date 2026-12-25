@@ -40,7 +40,7 @@ flutter test test/soak_stress_test.dart
 
 - 默认随机种子数量可通过 `BENCH_RUNS` 减少。  
 - 结果取决于宿主；请用于**相对**比较。  
-- 可选的 CI 产物和发布快照位于 `benchmark_results/` 下（包括 `benchmark_results/2.0.0/`、`benchmark_results/2.1.0/` 与 `benchmark_results/2.2.0/`）。
+- 可选的 CI 产物和发布快照位于 `benchmark_results/` 下（包括 `benchmark_results/2.0.0/`、`benchmark_results/2.1.0/`、`benchmark_results/2.2.0/` 与 `benchmark_results/2.2.1/`）。
 - 计数器基准测试日志存放在 `benchmark_results/<commit-short-hash>/` 下。
 
 ## 浸泡测试 / 长时间压力测试
