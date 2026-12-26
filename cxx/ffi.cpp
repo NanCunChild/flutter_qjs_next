@@ -1251,11 +1251,14 @@ extern "C"
 
   /* Reply slot: the host may encode a primitive return value (FastArgTag
      leaf: null/bool/int/float/string/bigint64) into its own scratch buffer and
-     return &HostRet instead of a heap-allocated `new JSValue`. */
+     return &HostRet instead of a heap-allocated `new JSValue`. Fixed 2xuint64
+     layout matches Dart's Uint64[2] write across both 32-bit and 64-bit ABIs. */
   struct HostRet {
-    const uint8_t *buf;
+    uint64_t buf_addr;
     uint64_t len;
   };
+  static_assert(sizeof(HostRet) == 16 && offsetof(HostRet, len) == 8,
+                "HostRet must match Dart Uint64[2] layout");
 
   static inline void js_classify_host_arg(JSContext *ctx, JSValueConst v,
                                           HostArgRec *r)
@@ -1538,7 +1541,7 @@ extern "C"
         }
       }
     }
-    HostRet hret = {nullptr, 0};
+    HostRet hret = {0, 0};
     void *data[7];
     data[0] = &this_val;
     data[1] = &argc;
@@ -1558,12 +1561,16 @@ extern "C"
     if (reply == NULL)
       return JS_ThrowInternalError(ctx, "host call failed");
     if (reply == reinterpret_cast<JSValue *>(&hret)) {
-      if (hret.buf == nullptr || hret.len == 0)
+      const uint8_t *buf = reinterpret_cast<const uint8_t *>(
+          static_cast<uintptr_t>(hret.buf_addr));
+      if (buf == nullptr || hret.len == 0)
         return JS_UNDEFINED;
+      if (hret.len > SIZE_MAX)
+        return JS_ThrowInternalError(ctx, "host reply exceeds address space");
       size_t pos = 1;
       JSValue v = JS_UNDEFINED;
       uint8_t owned = 0;
-      if (!js_decode_fast_leaf(ctx, hret.buf[0], hret.buf, &pos,
+      if (!js_decode_fast_leaf(ctx, buf[0], buf, &pos,
                                static_cast<size_t>(hret.len), &v, &owned))
         return JS_EXCEPTION;
       return v;
@@ -2421,6 +2428,18 @@ extern "C"
       return;
     bridge_free_calls.fetch_add(1, std::memory_order_relaxed);
     free(buf);
+  }
+
+  DLLEXPORT void *jsLibcAlloc(size_t size)
+  {
+    return malloc(size == 0 ? 1 : size);
+  }
+
+  DLLEXPORT void jsLibcFree(void *ptr)
+  {
+    if (!ptr)
+      return;
+    free(ptr);
   }
 
   DLLEXPORT uint8_t *jsAllocPooledBuffer(size_t len)
