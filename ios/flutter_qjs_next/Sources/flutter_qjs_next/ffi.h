@@ -1,4 +1,11 @@
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wshorten-64-to-32"
+#endif
 #include "quickjs/quickjs.h"
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 
 #ifdef _MSC_VER
 #define DLLEXPORT __declspec(dllexport)

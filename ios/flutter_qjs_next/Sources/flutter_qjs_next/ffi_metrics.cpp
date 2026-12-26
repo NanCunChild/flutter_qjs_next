@@ -443,6 +443,7 @@ extern "C"
     static MalloptFn mallopt_fn = (MalloptFn)dlsym(RTLD_DEFAULT, "mallopt");
     return ((mallopt_fn != nullptr && mallopt_fn(M_PURGE, 0)) || drained) ? 1 : 0;
 #elif defined(__APPLE__)
+    (void)drained;
     malloc_zone_pressure_relief(NULL, 0);
     return 1;
 #else
