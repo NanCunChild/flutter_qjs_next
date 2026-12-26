@@ -1065,7 +1065,63 @@ void main() {
         await iso.dispose();
       }
     });
+
+    test(
+      'fast-call invoke unpacks returned non-TypedArray Dart objects before draining freed temps without leaking refs',
+      () {
+        final js = QuickJsRuntime(webApis: const JsWebApis.none());
+        addTearDown(js.dispose);
+
+        final identity = js.eval('(x) => x') as JsInvokable;
+        final wrapInGraph = js.eval('(x) => ({ nested: [x] })') as JsInvokable;
+        final returnThis =
+            js.eval('(function() { return this; })') as JsInvokable;
+        final throwAfterArg =
+            js.eval('(x) => { throw new Error("boom"); }') as JsInvokable;
+        addTearDown(() {
+          identity.dispose();
+          wrapInGraph.dispose();
+          returnThis.dispose();
+          throwAfterArg.dispose();
+        });
+
+        final baselineRefs = js.debugReferenceCount;
+
+        for (var i = 0; i < 200; i++) {
+          final box = _SampleOpaqueBox('item-$i');
+          final bd = ByteData(16)..setInt64(0, 0x123456789abcdef + i);
+
+          final directBox = identity.invoke([box]);
+          expect(identical(directBox, box), isTrue);
+
+          final directBd = identity.invoke([bd]);
+          expect(identical(directBd, bd), isTrue);
+
+          final nested = wrapInGraph.invoke([box]) as Map;
+          expect(identical((nested['nested'] as List)[0], box), isTrue);
+
+          final fromThis = returnThis.invoke(const [], box);
+          expect(identical(fromThis, box), isTrue);
+
+          expect(
+            () => throwAfterArg.invoke([box], bd),
+            throwsA(
+              isA<JsError>()
+                  .having((e) => e.message, 'message', contains('boom')),
+            ),
+          );
+        }
+
+        // Every temporary _DartObject wrapper must have been drained after unpacking.
+        expect(js.debugReferenceCount, baselineRefs);
+      },
+    );
   });
+}
+
+class _SampleOpaqueBox {
+  final String label;
+  const _SampleOpaqueBox(this.label);
 }
 
 class _CountingQuickJsRuntime extends QuickJsRuntime {

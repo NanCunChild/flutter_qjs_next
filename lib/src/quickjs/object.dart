@@ -350,6 +350,7 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
     }
     final opaque = _opaque;
     if (opaque != null) opaque.activeCallDepth++;
+    var freedTemp = false;
     try {
       final frame = acquireFastBridgeFrame();
       final tempHandles = frame.tempHandles;
@@ -406,14 +407,9 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
         }
         ownedBuffers.clear();
         pooledBuffers.clear();
-        releaseFastBridgeFrame();
-        rethrow;
-      } finally {
-        ownedBuffers.clear();
-        pooledBuffers.clear();
-        var freedTemp = false;
         if (tempThis != null) {
           jsFreeValue(ctx, tempThis);
+          tempThis = null;
           freedTemp = true;
         }
         if (tempHandles.isNotEmpty) {
@@ -423,22 +419,38 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
           tempHandles.clear();
           freedTemp = true;
         }
-        if (freedTemp) {
-          drainFreedDartObjects(rt, opaque);
+        releaseFastBridgeFrame();
+        rethrow;
+      } finally {
+        ownedBuffers.clear();
+        pooledBuffers.clear();
+        if (tempThis != null) {
+          jsFreeValue(ctx, tempThis);
+          tempThis = null;
+          freedTemp = true;
+        }
+        if (tempHandles.isNotEmpty) {
+          for (var i = 0; i < tempHandles.length; i++) {
+            jsFreeValue(ctx, tempHandles[i]);
+          }
+          tempHandles.clear();
+          freedTemp = true;
         }
       }
       final flags = frame.resHeader[7];
-      if (opaque == null || !opaque.eventLoopActive) {
-        return _unpackFastResult(ctx, rt, opaque, frame, flags);
-      }
-      try {
-        return _unpackFastResult(ctx, rt, opaque, frame, flags);
-      } finally {
-        // Coalesced wake-up, only when jobs / deferred finalizers are queued.
-        wakeEventLoop(opaque, hasNativeWork(rt, opaque));
-      }
+      return _unpackFastResult(ctx, rt, opaque, frame, flags);
     } finally {
-      if (opaque != null) opaque.activeCallDepth--;
+      try {
+        if (freedTemp) {
+          drainFreedDartObjects(rt, opaque);
+        }
+        if (opaque != null && opaque.eventLoopActive) {
+          // Coalesced wake-up, only when jobs / deferred finalizers are queued.
+          wakeEventLoop(opaque, hasNativeWork(rt, opaque));
+        }
+      } finally {
+        if (opaque != null) opaque.activeCallDepth--;
+      }
     }
   }
 
