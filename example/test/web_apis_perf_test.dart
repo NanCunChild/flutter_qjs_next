@@ -135,7 +135,9 @@ void main() {
     },
   );
 
-  test('invalid fetch module config throws ArgumentError before creating scratch runtime', () {
+  test(
+      'invalid fetch module config throws ArgumentError before creating scratch runtime',
+      () {
     expect(
       () => WebApiHost.precompileModules(
         const JsWebApis(modules: {JsWebModule.fetch}),

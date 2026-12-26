@@ -165,7 +165,8 @@ void main() {
       expect(eval('out'), ['timeout:TimeoutError', 'any:TimeoutError']);
     });
 
-    test('AbortSignal.timeout validates delay and captures intrinsic setTimeout',
+    test(
+        'AbortSignal.timeout validates delay and captures intrinsic setTimeout',
         () async {
       expect(
         eval(r'''
@@ -191,11 +192,12 @@ void main() {
         List.filled(4, 'TypeError'),
       );
       await wait(40);
-      expect(eval('timeoutSig.aborted && timeoutSig.reason.name'),
-          'TimeoutError');
+      expect(
+          eval('timeoutSig.aborted && timeoutSig.reason.name'), 'TimeoutError');
     });
 
-    test('AbortSignal.any unsubscribes remaining signals and EventTarget cleans signal listeners',
+    test(
+        'AbortSignal.any unsubscribes remaining signals and EventTarget cleans signal listeners',
         () {
       expect(
         eval(r'''
@@ -324,7 +326,8 @@ void main() {
       );
     });
 
-    test('TextDecoder streaming preserves BOM across empty chunk and rejects invalid lead bytes promptly',
+    test(
+        'TextDecoder streaming preserves BOM across empty chunk and rejects invalid lead bytes promptly',
         () {
       expect(
         eval(r'''

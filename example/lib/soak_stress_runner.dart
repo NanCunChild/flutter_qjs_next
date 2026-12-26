@@ -958,7 +958,10 @@ const List<(String, int)> _hotEvalScripts = <(String, int)>[
   ('({ k: "hot", v: 99 }).v', 99),
   ('Math.imul(13, 7) + 9', 100),
   ('"flutter_qjs_next".length * 3', 48),
-  ('(() => { let s = 0; for (let i = 1; i <= 8; i++) s += i; return s; })()', 36),
+  (
+    '(() => { let s = 0; for (let i = 1; i <= 8; i++) s += i; return s; })()',
+    36
+  ),
   ('(1 << 10) - 24', 1000),
 ];
 

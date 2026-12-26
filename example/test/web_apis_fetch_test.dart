@@ -46,7 +46,8 @@ void main() {
             }),
           );
         case '/gzip':
-          final payload = gzip.encode(utf8.encode('compressed hello world ' * 8));
+          final payload =
+              gzip.encode(utf8.encode('compressed hello world ' * 8));
           response.headers.set('content-type', 'text/plain; charset=utf-8');
           response.headers.set('content-encoding', 'gzip');
           response.contentLength = payload.length;
@@ -352,7 +353,8 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 120));
   });
 
-  test('User-Agent override does not duplicate and gzip strips stale encoding headers',
+  test(
+      'User-Agent override does not duplicate and gzip strips stale encoding headers',
       () async {
     final runtime = engine();
     expect(
@@ -377,7 +379,8 @@ void main() {
     );
   });
 
-  test('303 preserves HEAD, bad redirect scheme fails cleanly, and non-canonical IPv4 is canonicalized before allowUrl',
+  test(
+      '303 preserves HEAD, bad redirect scheme fails cleanly, and non-canonical IPv4 is canonicalized before allowUrl',
       () async {
     final seenUrls = <Uri>[];
     final runtime = engine(
@@ -408,7 +411,8 @@ void main() {
     expect(seenUrls.last.host, '127.0.0.1');
   });
 
-  test('cross-origin redirect strips authorization, cookie, and proxy-authorization',
+  test(
+      'cross-origin redirect strips authorization, cookie, and proxy-authorization',
       () async {
     final seenRequests = <JsFetchRequest>[];
     final runtime = engine(
@@ -453,7 +457,8 @@ void main() {
     expect(secondHeaders['x-safe'], 'keep');
   });
 
-  test('aborting fetch during stalled ReadableStream request body rejects promptly',
+  test(
+      'aborting fetch during stalled ReadableStream request body rejects promptly',
       () async {
     final runtime = engine();
     expect(
@@ -477,7 +482,8 @@ void main() {
     );
   });
 
-  test('synchronous multi-chunk custom handler stream does not stack-overflow and redirect cancels unbounded body',
+  test(
+      'synchronous multi-chunk custom handler stream does not stack-overflow and redirect cancels unbounded body',
       () async {
     var redirectBodyCancelled = false;
     var redirectChunksEmitted = 0;
@@ -502,7 +508,9 @@ void main() {
             );
             return JsFetchResponse(
               status: 302,
-              headers: const [MapEntry('location', 'https://sync.example/many')],
+              headers: const [
+                MapEntry('location', 'https://sync.example/many')
+              ],
               body: controller.stream,
             );
           }
@@ -518,6 +526,7 @@ void main() {
               unawaited(syncCtrl.close());
             }
           }
+
           syncCtrl = StreamController<List<int>>(
             sync: true,
             onListen: pump,

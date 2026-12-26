@@ -128,7 +128,8 @@ void main() {
     );
   });
 
-  test('WritableStreamDefaultController.signal aborts and duplicate close rejects',
+  test(
+      'WritableStreamDefaultController.signal aborts and duplicate close rejects',
       () async {
     expect(
       await run(r"""
@@ -155,7 +156,8 @@ void main() {
     );
   });
 
-  test('TransformStream enforces readable backpressure and unblocks on pull/cancel/abort',
+  test(
+      'TransformStream enforces readable backpressure and unblocks on pull/cancel/abort',
       () async {
     expect(
       await run(r"""
@@ -196,7 +198,8 @@ void main() {
     );
   });
 
-  test('pipeTo awaits final write on preventClose and races stalled reads/ready against signal',
+  test(
+      'pipeTo awaits final write on preventClose and races stalled reads/ready against signal',
       () async {
     expect(
       await run(r"""
@@ -230,7 +233,8 @@ void main() {
     );
   });
 
-  test('tee cancel after other branch closes and async iterator return awaits cancel',
+  test(
+      'tee cancel after other branch closes and async iterator return awaits cancel',
       () async {
     expect(
       await run(r"""

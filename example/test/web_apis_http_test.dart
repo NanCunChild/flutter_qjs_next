@@ -120,7 +120,8 @@ void main() {
     );
   });
 
-  test('multipart parsing, Response.json content-type, Request GET/HEAD body, and locked consumeBody',
+  test(
+      'multipart parsing, Response.json content-type, Request GET/HEAD body, and locked consumeBody',
       () async {
     expect(
       await run(r"""

@@ -95,7 +95,8 @@ void main() {
     expect(custom.eval('navigator.userAgent'), 'my-app/2.0');
   });
 
-  test('CryptoKey defensive algorithm copy, usages/JWK validation, and intrinsic capture',
+  test(
+      'CryptoKey defensive algorithm copy, usages/JWK validation, and intrinsic capture',
       () async {
     expect(
       await run(r"""
