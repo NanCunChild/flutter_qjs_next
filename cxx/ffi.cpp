@@ -303,24 +303,42 @@ extern "C"
 #endif
   }
 
+  static inline JSValue *js_box_value(JSContext *ctx, JSValue v)
+  {
+    JSValue *p = new (std::nothrow) JSValue(v);
+    if (!p && ctx) {
+      JS_FreeValue(ctx, v);
+      JS_ThrowOutOfMemory(ctx);
+    }
+    return p;
+  }
+
+  static inline JSValue *js_box_value_rt(JSRuntime *rt, JSValue v)
+  {
+    JSValue *p = new (std::nothrow) JSValue(v);
+    if (!p && rt)
+      JS_FreeValueRT(rt, v);
+    return p;
+  }
+
   DLLEXPORT JSValue *jsThrow(JSContext *ctx, JSValue *obj)
   {
-    return new JSValue(JS_Throw(ctx, JS_DupValue(ctx, *obj)));
+    return js_box_value(ctx, JS_Throw(ctx, JS_DupValue(ctx, *obj)));
   }
 
   DLLEXPORT JSValue *jsEXCEPTION()
   {
-    return new JSValue(JS_EXCEPTION);
+    return new (std::nothrow) JSValue(JS_EXCEPTION);
   }
 
   DLLEXPORT JSValue *jsUNDEFINED()
   {
-    return new JSValue(JS_UNDEFINED);
+    return new (std::nothrow) JSValue(JS_UNDEFINED);
   }
 
   DLLEXPORT JSValue *jsNULL()
   {
-    return new JSValue(JS_NULL);
+    return new (std::nothrow) JSValue(JS_NULL);
   }
 
   DLLEXPORT void jsSecureZero(void *ptr, size_t len)
@@ -387,7 +405,9 @@ extern "C"
   static constexpr size_t kRawPoolLargeMaxBytes = kExtPoolLargeMaxBytes + 64 * 1024;
   static constexpr int64_t kExtPoolLargeIdleUs = 2000000; /* 2 seconds */
 
-  static std::mutex g_ext_pool_mu;
+  /* Immortal heap-allocated mutex so process-exit static destruction cannot
+     destroy the lock while Dart NativeFinalizer threads are still running. */
+  static std::mutex &g_ext_pool_mu = *new std::mutex();
   static ExtBufPoolEntry g_ext_pool[kExtPoolMaxEntries];
   static size_t g_ext_pool_count = 0;
   static size_t g_ext_pool_bytes = 0;
@@ -667,7 +687,10 @@ extern "C"
 #if !defined(__EMSCRIPTEN__)
     if (size >= kRawPoolMinBlockBytes && size <= kRawPoolLargeMaxBytes) {
       size_t headroom = s->malloc_limit - s->malloc_size;
-      ptr = js_pool_try_pop(size, headroom, true, &usable);
+      size_t max_usable =
+          headroom > QJS_MALLOC_OVERHEAD ? (headroom - QJS_MALLOC_OVERHEAD) : 0;
+      if (max_usable >= size)
+        ptr = js_pool_try_pop(size, max_usable, true, &usable);
     }
 #endif
     if (!ptr) {
@@ -831,6 +854,7 @@ extern "C"
 
   static constexpr size_t kEvalCacheEntries = 16;
   static constexpr size_t kEvalCacheMaxSourceBytes = 4096;
+  static constexpr size_t kEvalCacheMaxFilenameBytes = 1024;
 
   struct EvalCacheEntry {
     JSContext *ctx = nullptr;
@@ -862,6 +886,7 @@ extern "C"
     bool cpu_clock_started;
     int32_t freed_dart_count;
     std::vector<uintptr_t> freed_dart_objects;
+    uint64_t observed_budget_generation = 0;
     uint64_t eval_cache_clock = 0;
     EvalCacheEntry eval_cache[kEvalCacheEntries];
   };
@@ -879,7 +904,9 @@ extern "C"
         e.hash = 0;
         e.last_use = 0;
         e.source.clear();
+        e.source.shrink_to_fit();
         e.filename.clear();
+        e.filename.shrink_to_fit();
       }
     }
   }
@@ -952,7 +979,7 @@ extern "C"
   {
     const char *fname = filename ? filename : kDefaultEvalFilename;
     if ((eval_flags & JS_EVAL_TYPE_MASK) != JS_EVAL_TYPE_GLOBAL ||
-        (eval_flags & JS_EVAL_FLAG_COMPILE_ONLY) != 0 ||
+        (eval_flags & (JS_EVAL_FLAG_COMPILE_ONLY | JS_EVAL_FLAG_BACKTRACE_BARRIER)) != 0 ||
         input_len == 0 || input_len > kEvalCacheMaxSourceBytes) {
       return JS_Eval(ctx, input, input_len, fname, eval_flags);
     }
@@ -964,6 +991,9 @@ extern "C"
     int32_t strip_flags = JS_GetStripInfo(rt);
     bool is_default_fn = (filename == nullptr);
     size_t fname_len = is_default_fn ? 0 : strlen(filename);
+    if (fname_len > kEvalCacheMaxFilenameBytes) {
+      return JS_Eval(ctx, input, input_len, fname, eval_flags);
+    }
     uint64_t hash = js_eval_cache_hash(input, input_len,
                                        is_default_fn ? "" : filename, fname_len,
                                        eval_flags, strip_flags);
@@ -1064,9 +1094,9 @@ extern "C"
     return JSInterruptReason_NONE;
   }
 
-  static void js_flush_active_metrics(RuntimeOpaque *op,
-                                      int64_t now_us,
-                                      bool end_window) {
+  static void js_flush_active_metrics_locked(RuntimeOpaque *op,
+                                             int64_t now_us,
+                                             bool end_window) {
     if (!op || !op->local_active)
       return;
     int64_t delta_wall = now_us > op->local_active_since_us
@@ -1091,10 +1121,11 @@ extern "C"
       delta_cpu = delta_wall;
     }
     if (op->interrupt) {
-      std::lock_guard<std::mutex> lock(op->interrupt->mu);
       op->interrupt->metrics.add_wall_us(delta_wall);
       op->interrupt->metrics.add_cpu_us(delta_cpu);
       if (op->interrupt->active) {
+        if (op->interrupt->budget_generation != op->observed_budget_generation)
+          op->observed_budget_generation = op->interrupt->budget_generation;
         if (now_us > op->interrupt->active_since_us)
           op->interrupt->budget_used_us += now_us - op->interrupt->active_since_us;
         if (end_window) {
@@ -1102,8 +1133,10 @@ extern "C"
           op->interrupt->active_since_us = 0;
           op->interrupt->wall_active_since_us = 0;
         } else {
-          op->interrupt->active_since_us = now_us;
-          op->interrupt->wall_active_since_us = now_us;
+          if (now_us > op->interrupt->active_since_us)
+            op->interrupt->active_since_us = now_us;
+          if (now_us > op->interrupt->wall_active_since_us)
+            op->interrupt->wall_active_since_us = now_us;
         }
       }
     } else if (op->tracker) {
@@ -1121,6 +1154,20 @@ extern "C"
     }
   }
 
+  static int64_t js_flush_active_metrics(RuntimeOpaque *op, bool end_window) {
+    if (!op)
+      return js_monotonic_us();
+    if (op->interrupt) {
+      std::lock_guard<std::mutex> lock(op->interrupt->mu);
+      int64_t now_us = js_monotonic_us();
+      js_flush_active_metrics_locked(op, now_us, end_window);
+      return now_us;
+    }
+    int64_t now_us = js_monotonic_us();
+    js_flush_active_metrics_locked(op, now_us, end_window);
+    return now_us;
+  }
+
   JSModuleDef *js_module_loader(
       JSContext *ctx,
       const char *module_name, void *opaque)
@@ -1133,11 +1180,10 @@ extern "C"
     bool had_start = false;
     bool paused = false;
     if (op && op->local_active) {
-      int64_t pause_us = js_monotonic_us();
+      int64_t pause_us = js_flush_active_metrics(op, true);
       had_start = op->start_us > 0;
       if (had_start && pause_us > op->start_us)
         elapsed_before_module = pause_us - op->start_us;
-      js_flush_active_metrics(op, pause_us, true);
       op->start_us = 0;
       paused = true;
     }
@@ -1145,7 +1191,19 @@ extern "C"
                     ? (char *)op->channel(ctx, JSChannelType_MODULE, (void *)module_name)
                     : nullptr;
     if (paused) {
-      int64_t resume_us = js_monotonic_us();
+      int64_t resume_us = 0;
+      if (op->interrupt) {
+        std::lock_guard<std::mutex> lock(op->interrupt->mu);
+        resume_us = js_monotonic_us();
+        op->interrupt->active = true;
+        op->interrupt->active_since_us = resume_us;
+        op->interrupt->wall_active_since_us = resume_us;
+        op->observed_budget_generation = op->interrupt->budget_generation;
+        if (js_interrupt_effective_reason_locked(op->interrupt, resume_us, true) != 0)
+          qjs_force_interrupt_poll_rt(rt);
+      } else {
+        resume_us = js_monotonic_us();
+      }
       if (had_start) {
         op->start_us = resume_us > elapsed_before_module
                            ? (resume_us - elapsed_before_module)
@@ -1155,14 +1213,6 @@ extern "C"
       op->local_active_since_us = resume_us;
       op->local_active_cpu_since_us = 0;
       op->cpu_clock_started = false;
-      if (op->interrupt) {
-        std::lock_guard<std::mutex> lock(op->interrupt->mu);
-        op->interrupt->active = true;
-        op->interrupt->active_since_us = resume_us;
-        op->interrupt->wall_active_since_us = resume_us;
-        if (js_interrupt_effective_reason_locked(op->interrupt, resume_us, true) != 0)
-          qjs_force_interrupt_poll_rt(rt);
-      }
     }
     if (str == 0)
     {
@@ -1189,12 +1239,14 @@ extern "C"
 
   /* Class id of host-backed DartObject wrappers (allocated once per process
      by jsNewClass; 0 until the first runtime registers the class). */
-  static JSClassID g_dart_object_class_id = 0;
+  static std::atomic<JSClassID> g_dart_object_class_id{0};
+  static std::mutex &g_dart_class_id_mu = *new std::mutex();
 
   static bool js_decode_fast_leaf(JSContext *ctx, uint8_t tag,
                                   const uint8_t *arg_buf, size_t *pos_io,
                                   size_t arg_bytes, JSValue *out_val,
-                                  uint8_t *out_owned);
+                                  uint8_t *out_owned,
+                                  bool *out_pos_aligned = nullptr);
 
   /* Pre-classified host-callback argument (3 x int64, read directly by Dart
      without any per-argument FFI call). */
@@ -1235,16 +1287,20 @@ extern "C"
   struct HostExtRecList {
     HostExtRec items[4];
     size_t count = 0;
+    bool scrub = false;
     ~HostExtRecList()
     {
       for (size_t i = 0; i < count; ++i) {
         void *tok = reinterpret_cast<void *>(static_cast<uintptr_t>(items[i].token));
         if (!tok)
           continue;
-        if (items[i].finalizer_kind == 2)
+        if (items[i].finalizer_kind == 2) {
           jsReleaseExternalBuffer(tok);
-        else
+        } else {
+          if (scrub && items[i].byte_length > 0)
+            jsSecureZero(tok, static_cast<size_t>(items[i].byte_length));
           free(tok);
+        }
       }
     }
   };
@@ -1301,10 +1357,11 @@ extern "C"
       }
       break;
     }
-    case JS_TAG_OBJECT:
-      if (g_dart_object_class_id != 0 &&
-          JS_GetClassID(v) == g_dart_object_class_id) {
-        void *op = JS_GetOpaque(v, g_dart_object_class_id);
+    case JS_TAG_OBJECT: {
+      JSClassID dart_class_id =
+          g_dart_object_class_id.load(std::memory_order_acquire);
+      if (dart_class_id != 0 && JS_GetClassID(v) == dart_class_id) {
+        void *op = JS_GetOpaque(v, dart_class_id);
         if (op != nullptr) {
           r->kind = HOST_ARG_DART_OBJECT;
           r->a = static_cast<int64_t>(reinterpret_cast<uintptr_t>(op));
@@ -1312,6 +1369,7 @@ extern "C"
         }
       }
       break;
+    }
     default:
       break;
     }
@@ -1324,16 +1382,18 @@ extern "C"
     uint8_t *items[8];
     size_t count = 0;
     std::vector<uint8_t *> overflow;
-    void add(uint8_t *p)
+    bool add(uint8_t *p)
     {
       if (count < 8) {
         items[count++] = p;
-      } else {
-        try {
-          overflow.push_back(p);
-        } catch (...) {
-          free(p);
-        }
+        return true;
+      }
+      try {
+        overflow.push_back(p);
+        return true;
+      } catch (...) {
+        free(p);
+        return false;
       }
     }
     ~HostWireHeapList()
@@ -1362,8 +1422,10 @@ extern "C"
                                   size_t inline_cap, size_t *inline_used,
                                   HostWireHeapList *heap, HostArgRec *rec)
   {
+    JSClassID dart_class_id =
+        g_dart_object_class_id.load(std::memory_order_acquire);
     QjsObjectInfo info;
-    if (qjs_inspect_object(ctx, v, g_dart_object_class_id, &info) < 0) {
+    if (qjs_inspect_object(ctx, v, dart_class_id, &info) < 0) {
       JS_FreeValue(ctx, JS_GetException(ctx));
       return 0;
     }
@@ -1385,7 +1447,7 @@ extern "C"
     QjsWireOutput wout;
     /* SIZE_MAX threshold: binary payloads are copied inline into the wire
        stream, so no external tokens need ownership handoff. */
-    if (qjs_encode_wire(ctx, v, g_dart_object_class_id,
+    if (qjs_encode_wire(ctx, v, dart_class_id,
                         inline_base + *inline_used, inline_cap - *inline_used,
                         SIZE_MAX, &ext_ops, &wout) < 0)
       return -1;
@@ -1398,10 +1460,14 @@ extern "C"
       return 0;
     }
     free(wout.handles);
-    if (wout.is_heap)
-      heap->add(wout.data);
-    else
+    if (wout.is_heap) {
+      if (!heap->add(wout.data)) {
+        JS_ThrowOutOfMemory(ctx);
+        return -1;
+      }
+    } else {
       *inline_used += wout.len;
+    }
     if (wout.ta_data_calls)
       bridge_typed_array_data_calls.fetch_add(wout.ta_data_calls,
                                               std::memory_order_relaxed);
@@ -1461,7 +1527,10 @@ extern "C"
        any argument preceded by a HOST_ARG_SLOW argument (whose Dart-side
        conversion could execute JS traps and detach this buffer). */
     HostExtRecList ext_list;
+    ext_list.scrub = opaque->scrub_memory_on_free;
     if (has_binary_candidate) {
+      JSClassID dart_class_id =
+          g_dart_object_class_id.load(std::memory_order_acquire);
       bool has_slow_before = false;
       for (int i = 0; i < argc; ++i) {
         if (recs[i].kind != HOST_ARG_SLOW)
@@ -1471,7 +1540,7 @@ extern "C"
           continue;
         }
         QjsObjectInfo info;
-        if (qjs_inspect_object(ctx, argv[i], g_dart_object_class_id, &info) < 0) {
+        if (qjs_inspect_object(ctx, argv[i], dart_class_id, &info) < 0) {
           JS_FreeValue(ctx, JS_GetException(ctx));
           has_slow_before = true;
           continue;
@@ -1508,7 +1577,8 @@ extern "C"
           uint8_t *dst = nullptr;
           void *token = nullptr;
           int64_t fk = 0;
-          if (info.byte_length <= kExtPoolLargeMaxBytes) {
+          if (!opaque->scrub_memory_on_free &&
+              info.byte_length <= kExtPoolLargeMaxBytes) {
             dst = js_ext_buf_alloc(info.byte_length, &token);
             fk = 2;
           } else {
@@ -1602,13 +1672,15 @@ extern "C"
          thread CPU clock once on the first poll of a long call, then stay
          syscall-free for all remaining polls of this window. */
       if (!op->cpu_clock_started && op->local_active)
-        js_flush_active_metrics(op, js_monotonic_us(), false);
+        js_flush_active_metrics(op, false);
       return 0;
     }
-    int64_t now_us = js_monotonic_us();
+    int64_t now_us = 0;
     if (op->interrupt) {
-      js_flush_active_metrics(op, now_us, false);
       std::lock_guard<std::mutex> lock(op->interrupt->mu);
+      now_us = js_monotonic_us();
+      if (op->local_active)
+        js_flush_active_metrics_locked(op, now_us, false);
       int32_t reason = js_interrupt_effective_reason_locked(
           op->interrupt, now_us, true);
       if (reason != 0) {
@@ -1620,8 +1692,10 @@ extern "C"
         op->last_interrupt_reason = reason;
         return 1;
       }
-    } else if (!op->cpu_clock_started && op->local_active) {
-      js_flush_active_metrics(op, now_us, false);
+    } else {
+      now_us = js_monotonic_us();
+      if (!op->cpu_clock_started && op->local_active)
+        js_flush_active_metrics_locked(op, now_us, false);
     }
     if (op->timeout_us > 0 && op->start_us > 0 &&
         (now_us - op->start_us) > op->timeout_us) {
@@ -1646,10 +1720,10 @@ extern "C"
     RuntimeOpaque *opaque = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
     if (!opaque || opaque->interrupt == handle)
       return;
-    int64_t now_us = js_monotonic_us();
     if (opaque->interrupt && opaque->local_active) {
-      js_flush_active_metrics(opaque, now_us, false);
       std::lock_guard<std::mutex> old_lock(opaque->interrupt->mu);
+      int64_t now_us = js_monotonic_us();
+      js_flush_active_metrics_locked(opaque, now_us, false);
       opaque->interrupt->active = false;
       opaque->interrupt->active_since_us = 0;
       opaque->interrupt->wall_active_since_us = 0;
@@ -1659,12 +1733,14 @@ extern "C"
       return;
     if (handle) {
       std::lock_guard<std::mutex> lock(handle->mu);
+      int64_t now_us = js_monotonic_us();
       opaque->tracker->attach(&handle->metrics);
       if (opaque->local_active) {
         handle->active = true;
-        handle->active_since_us = opaque->local_active_since_us;
+        handle->active_since_us = now_us;
         handle->wall_active_since_us = opaque->local_active_since_us;
       }
+      opaque->observed_budget_generation = handle->budget_generation;
       if (js_interrupt_effective_reason_locked(handle, now_us, true) != 0)
         qjs_force_interrupt_poll_rt(rt);
     } else {
@@ -1768,13 +1844,13 @@ extern "C"
       out[i] = 0;
     if (!handle)
       return;
-    int64_t now_us = js_monotonic_us();
     int64_t extra_wall_us = 0;
     int64_t is_executing = 0;
     int64_t cpu_us = 0;
     int64_t wall_us = 0;
     {
       std::lock_guard<std::mutex> lock(handle->mu);
+      int64_t now_us = js_monotonic_us();
       cpu_us = handle->metrics.cpu_time_us.load(std::memory_order_relaxed);
       wall_us = handle->metrics.active_wall_time_us.load(std::memory_order_relaxed);
       if (handle->active) {
@@ -1981,7 +2057,16 @@ extern "C"
   {
     /* Allocate the class id once per process: JS_NewClassID only allocates
        while the id is 0, and ids are global and limited to 16 bits. */
-    JSClassID QJSClassId = JS_NewClassID(&g_dart_object_class_id);
+    JSClassID QJSClassId = g_dart_object_class_id.load(std::memory_order_acquire);
+    if (QJSClassId == 0) {
+      std::lock_guard<std::mutex> lock(g_dart_class_id_mu);
+      QJSClassId = g_dart_object_class_id.load(std::memory_order_relaxed);
+      if (QJSClassId == 0) {
+        JSClassID allocated = 0;
+        QJSClassId = JS_NewClassID(&allocated);
+        g_dart_object_class_id.store(QJSClassId, std::memory_order_release);
+      }
+    }
     JSRuntime *rt = JS_GetRuntime(ctx);
     if (!JS_IsRegisteredClass(rt, QJSClassId))
     {
@@ -2044,11 +2129,10 @@ extern "C"
 
   DLLEXPORT JSValue *jsNewObjectClass(JSContext *ctx, uint32_t QJSClassId, void *opaque)
   {
-    auto jsobj = new JSValue(JS_NewObjectClass(ctx, QJSClassId));
-    if (JS_IsException(*jsobj))
-      return jsobj;
-    JS_SetOpaque(*jsobj, opaque);
-    return jsobj;
+    JSValue val = JS_NewObjectClass(ctx, QJSClassId);
+    if (!JS_IsException(val))
+      JS_SetOpaque(val, opaque);
+    return js_box_value(ctx, val);
   }
 
   DLLEXPORT void jsSetMaxStackSize(JSRuntime *rt, size_t stack_size)
@@ -2195,12 +2279,12 @@ extern "C"
 
   DLLEXPORT JSValue *jsNewCFunction(JSContext *ctx, JSValue *funcData)
   {
-    return new JSValue(JS_NewCFunctionData(ctx, js_channel, 0, 0, 1, funcData));
+    return js_box_value(ctx, JS_NewCFunctionData(ctx, js_channel, 0, 0, 1, funcData));
   }
 
   DLLEXPORT JSValue *jsGetGlobalObject(JSContext *ctx)
   {
-    return new JSValue(JS_GetGlobalObject(ctx));
+    return js_box_value(ctx, JS_GetGlobalObject(ctx));
   }
 
   DLLEXPORT JSContext *jsNewContext(JSRuntime *rt)
@@ -2232,7 +2316,19 @@ extern "C"
     if (!opaque)
       return;
     if (opaque->call_depth == 0) {
-      int64_t now_us = js_monotonic_us();
+      int64_t now_us = 0;
+      if (opaque->interrupt) {
+        std::lock_guard<std::mutex> lock(opaque->interrupt->mu);
+        now_us = js_monotonic_us();
+        opaque->interrupt->active = true;
+        opaque->interrupt->active_since_us = now_us;
+        opaque->interrupt->wall_active_since_us = now_us;
+        opaque->observed_budget_generation = opaque->interrupt->budget_generation;
+        if (js_interrupt_effective_reason_locked(opaque->interrupt, now_us, true) != 0)
+          qjs_force_interrupt_poll_rt(rt);
+      } else {
+        now_us = js_monotonic_us();
+      }
       opaque->start_us = now_us;
       opaque->local_active = true;
       opaque->local_active_since_us = now_us;
@@ -2240,14 +2336,6 @@ extern "C"
       opaque->cpu_clock_started = false;
       if (opaque->tracker)
         opaque->tracker->inc_eval_count();
-      if (opaque->interrupt) {
-        std::lock_guard<std::mutex> lock(opaque->interrupt->mu);
-        opaque->interrupt->active = true;
-        opaque->interrupt->active_since_us = now_us;
-        opaque->interrupt->wall_active_since_us = now_us;
-        if (js_interrupt_effective_reason_locked(opaque->interrupt, now_us, true) != 0)
-          qjs_force_interrupt_poll_rt(rt);
-      }
     } else if (opaque->interrupt &&
                opaque->interrupt->fast_stop.load(std::memory_order_acquire) != 0) {
       qjs_force_interrupt_poll_rt(rt);
@@ -2261,8 +2349,7 @@ extern "C"
       return;
     opaque->call_depth--;
     if (opaque->call_depth == 0) {
-      int64_t now_us = js_monotonic_us();
-      js_flush_active_metrics(opaque, now_us, true);
+      js_flush_active_metrics(opaque, true);
       opaque->start_us = 0;
     }
   }
@@ -2281,10 +2368,10 @@ extern "C"
   {
     JSRuntime *rt = JS_GetRuntime(ctx);
     js_begin_call(rt);
-    JSValue *ret = new JSValue(
-        JS_Eval(ctx, input, input_len, filename ? filename : kDefaultEvalFilename, eval_flags));
+    JSValue val = JS_Eval(ctx, input, input_len,
+                          filename ? filename : kDefaultEvalFilename, eval_flags);
     js_end_call(rt);
-    return ret;
+    return js_box_value(ctx, val);
   }
 
   DLLEXPORT JSValue *jsEvalJson(JSContext *ctx, const char *input, size_t input_len, const char *filename)
@@ -2296,12 +2383,12 @@ extern "C"
                           JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(val)) {
       js_end_call(rt);
-      return new JSValue(val);
+      return js_box_value(ctx, val);
     }
     JSValue json_val = JS_JSONStringify(ctx, val, JS_UNDEFINED, JS_UNDEFINED);
     JS_FreeValue(ctx, val);
     js_end_call(rt);
-    return new JSValue(json_val);
+    return js_box_value(ctx, json_val);
   }
 
   DLLEXPORT int32_t jsSetGlobalProperty(JSContext *ctx, const char *name, JSValue *val)
@@ -2350,37 +2437,37 @@ extern "C"
 
   DLLEXPORT JSValue *jsNewBool(JSContext *ctx, int32_t val)
   {
-    return new JSValue(JS_NewBool(ctx, val));
+    return js_box_value(ctx, JS_NewBool(ctx, val));
   }
 
   DLLEXPORT JSValue *jsNewInt64(JSContext *ctx, int64_t val)
   {
-    return new JSValue(JS_NewInt64(ctx, val));
+    return js_box_value(ctx, JS_NewInt64(ctx, val));
   }
 
   DLLEXPORT JSValue *jsNewBigInt64(JSContext *ctx, int64_t v)
   {
-    return new JSValue(JS_NewBigInt64(ctx, v));
+    return js_box_value(ctx, JS_NewBigInt64(ctx, v));
   }
 
   DLLEXPORT JSValue *jsNewFloat64(JSContext *ctx, double val)
   {
-    return new JSValue(JS_NewFloat64(ctx, val));
+    return js_box_value(ctx, JS_NewFloat64(ctx, val));
   }
 
   DLLEXPORT JSValue *jsNewString(JSContext *ctx, const char *str, size_t len)
   {
-    return new JSValue(JS_NewStringLen(ctx, str, len));
+    return js_box_value(ctx, JS_NewStringLen(ctx, str, len));
   }
 
   DLLEXPORT JSValue *jsNewStringLatin1(JSContext *ctx, const uint8_t *buf, uint32_t len)
   {
-    return new JSValue(qjs_new_string_latin1(ctx, buf, len));
+    return js_box_value(ctx, qjs_new_string_latin1(ctx, buf, len));
   }
 
   DLLEXPORT JSValue *jsNewStringUtf16(JSContext *ctx, const uint16_t *buf, uint32_t len)
   {
-    return new JSValue(qjs_new_string_utf16(ctx, buf, len));
+    return js_box_value(ctx, qjs_new_string_utf16(ctx, buf, len));
   }
 
   DLLEXPORT const void *jsGetStringRaw(JSContext *ctx, JSValueConst *val,
@@ -2401,7 +2488,13 @@ extern "C"
       *out_is_wide = is_wide;
     if (!JS_IsUndefined(owned)) {
       if (out_owned_val) {
-        *out_owned_val = new JSValue(owned);
+        JSValue *boxed = new (std::nothrow) JSValue(owned);
+        if (!boxed) {
+          JS_FreeValue(ctx, owned);
+          JS_ThrowOutOfMemory(ctx);
+          return nullptr;
+        }
+        *out_owned_val = boxed;
       } else {
         JS_FreeValue(ctx, owned);
         return nullptr;
@@ -2412,7 +2505,7 @@ extern "C"
 
   DLLEXPORT JSValue *jsNewArrayBufferCopy(JSContext *ctx, const uint8_t *buf, size_t len)
   {
-    return new JSValue(JS_NewArrayBufferCopy(ctx, buf, len));
+    return js_box_value(ctx, JS_NewArrayBufferCopy(ctx, buf, len));
   }
 
   DLLEXPORT uint8_t *jsAllocBuffer(size_t len)
@@ -2550,17 +2643,17 @@ extern "C"
 
   DLLEXPORT JSValue *jsNewArrayBufferOwned(JSContext *ctx, uint8_t *buf, size_t len)
   {
-    return new JSValue(js_new_owned_array_buffer(ctx, buf, len));
+    return js_box_value(ctx, js_new_owned_array_buffer(ctx, buf, len));
   }
 
   DLLEXPORT JSValue *jsNewArray(JSContext *ctx)
   {
-    return new JSValue(JS_NewArray(ctx));
+    return js_box_value(ctx, JS_NewArray(ctx));
   }
 
   DLLEXPORT JSValue *jsNewObject(JSContext *ctx)
   {
-    return new JSValue(JS_NewObject(ctx));
+    return js_box_value(ctx, JS_NewObject(ctx));
   }
 
   DLLEXPORT void jsFreeValue(JSContext *ctx, JSValue *v, int32_t free)
@@ -2579,12 +2672,12 @@ extern "C"
 
   DLLEXPORT JSValue *jsDupValue(JSContext *ctx, JSValueConst *v)
   {
-    return new JSValue(JS_DupValue(ctx, *v));
+    return js_box_value(ctx, JS_DupValue(ctx, *v));
   }
 
   DLLEXPORT JSValue *jsDupValueRT(JSRuntime *rt, JSValue *v)
   {
-    return new JSValue(JS_DupValueRT(rt, *v));
+    return js_box_value_rt(rt, JS_DupValueRT(rt, *v));
   }
 
   DLLEXPORT int32_t jsToBool(JSContext *ctx, JSValueConst *val)
@@ -2639,13 +2732,13 @@ extern "C"
   {
     JSValue arrayBuffer = JS_NewArrayBufferCopy(ctx, buf, len);
     if (JS_IsException(arrayBuffer))
-      return new JSValue(arrayBuffer);
+      return js_box_value(ctx, arrayBuffer);
     // The typed array constructor reads argv[0]=buffer, argv[1]=offset,
     // argv[2]=length; pass undefined offset/length to view the whole buffer.
     JSValueConst argv[3] = {arrayBuffer, JS_UNDEFINED, JS_UNDEFINED};
     JSValue ta = JS_NewTypedArray(ctx, 3, argv, (JSTypedArrayEnum)type);
     JS_FreeValue(ctx, arrayBuffer);
-    return new JSValue(ta);
+    return js_box_value(ctx, ta);
   }
 
   DLLEXPORT JSValue *jsNewTypedArrayOwned(JSContext *ctx, uint8_t *buf, size_t len, int32_t type)
@@ -2653,11 +2746,11 @@ extern "C"
     bridge_owned_typed_array_calls.fetch_add(1, std::memory_order_relaxed);
     JSValue arrayBuffer = js_new_owned_array_buffer(ctx, buf, len);
     if (JS_IsException(arrayBuffer))
-      return new JSValue(arrayBuffer);
+      return js_box_value(ctx, arrayBuffer);
     JSValueConst argv[3] = {arrayBuffer, JS_UNDEFINED, JS_UNDEFINED};
     JSValue ta = JS_NewTypedArray(ctx, 3, argv, (JSTypedArrayEnum)type);
     JS_FreeValue(ctx, arrayBuffer);
-    return new JSValue(ta);
+    return js_box_value(ctx, ta);
   }
 
   /* ---- Fused single-FFI fast bridge (jsEvalFast / jsCallFast) ---- */
@@ -2742,8 +2835,11 @@ extern "C"
   }
 
   static void js_fast_release_unconsumed_args(const uint8_t *arg_buf,
-                                              size_t pos, size_t arg_bytes)
+                                              size_t pos, size_t arg_bytes,
+                                              bool scrub)
   {
+    if (!arg_buf)
+      return;
     while (pos < arg_bytes) {
       uint8_t tag = arg_buf[pos++];
       switch (tag) {
@@ -2755,12 +2851,12 @@ extern "C"
       case FAST_ARG_FLOAT64:
       case FAST_ARG_JSVALUE_HANDLE:
       case FAST_ARG_BIGINT64:
-        if (pos + 8 > arg_bytes)
+        if (arg_bytes - pos < 8)
           return;
         pos += 8;
         break;
       case FAST_ARG_STR8: {
-        if (pos + 4 > arg_bytes)
+        if (arg_bytes - pos < 4)
           return;
         uint32_t len = fast_read_u32(arg_buf + pos);
         pos += 4;
@@ -2770,37 +2866,46 @@ extern "C"
         break;
       }
       case FAST_ARG_STR16: {
-        if (pos + 4 > arg_bytes)
+        if (arg_bytes - pos < 4)
           return;
         uint32_t len = fast_read_u32(arg_buf + pos);
         pos += 4;
-        size_t bytes = static_cast<size_t>(len) * 2;
-        if (bytes > arg_bytes - pos)
+        if (len > (arg_bytes - pos) / 2)
           return;
-        pos += bytes;
+        pos += static_cast<size_t>(len) * 2;
         break;
       }
       case FAST_ARG_TYPED_ARRAY_OWNED:
       case FAST_ARG_TYPED_ARRAY_TRANSFER: {
-        if (pos + 20 > arg_bytes)
+        if (arg_bytes - pos < 20)
           return;
+        size_t byte_len = static_cast<size_t>(fast_read_u64(arg_buf + pos + 4));
         uintptr_t ptr = static_cast<uintptr_t>(fast_read_u64(arg_buf + pos + 12));
         pos += 20;
-        if (ptr != 0)
-          jsFreeBuffer(reinterpret_cast<uint8_t *>(ptr));
+        if (ptr != 0) {
+          uint8_t *buf_ptr = reinterpret_cast<uint8_t *>(ptr);
+          if (scrub)
+            jsSecureZero(buf_ptr, byte_len);
+          jsFreeBuffer(buf_ptr);
+        }
         break;
       }
       case FAST_ARG_ARRAY_BUFFER_OWNED: {
-        if (pos + 16 > arg_bytes)
+        if (arg_bytes - pos < 16)
           return;
+        size_t byte_len = static_cast<size_t>(fast_read_u64(arg_buf + pos));
         uintptr_t ptr = static_cast<uintptr_t>(fast_read_u64(arg_buf + pos + 8));
         pos += 16;
-        if (ptr != 0)
-          jsFreeBuffer(reinterpret_cast<uint8_t *>(ptr));
+        if (ptr != 0) {
+          uint8_t *buf_ptr = reinterpret_cast<uint8_t *>(ptr);
+          if (scrub)
+            jsSecureZero(buf_ptr, byte_len);
+          jsFreeBuffer(buf_ptr);
+        }
         break;
       }
       case FAST_ARG_TYPED_ARRAY_INLINE: {
-        if (pos + 8 > arg_bytes)
+        if (arg_bytes - pos < 8)
           return;
         uint32_t len = fast_read_u32(arg_buf + pos + 4);
         pos += 8;
@@ -2810,7 +2915,7 @@ extern "C"
         break;
       }
       case FAST_ARG_ARRAY_BUFFER_INLINE: {
-        if (pos + 4 > arg_bytes)
+        if (arg_bytes - pos < 4)
           return;
         uint32_t len = fast_read_u32(arg_buf + pos);
         pos += 4;
@@ -2820,27 +2925,45 @@ extern "C"
         break;
       }
       case FAST_ARG_TYPED_ARRAY_POOLED: {
-        if (pos + 20 > arg_bytes)
+        if (arg_bytes - pos < 20)
           return;
+        size_t byte_len = static_cast<size_t>(fast_read_u64(arg_buf + pos + 4));
         uintptr_t ptr = static_cast<uintptr_t>(fast_read_u64(arg_buf + pos + 12));
         pos += 20;
-        if (ptr != 0)
-          jsFreePooledBuffer(reinterpret_cast<uint8_t *>(ptr));
+        if (ptr != 0) {
+          uint8_t *buf_ptr = reinterpret_cast<uint8_t *>(ptr);
+          if (scrub) {
+            jsSecureZero(buf_ptr, byte_len);
+            bridge_free_calls.fetch_add(1, std::memory_order_relaxed);
+            free(reinterpret_cast<ExtBufHeader *>(buf_ptr) - 1);
+          } else {
+            jsFreePooledBuffer(buf_ptr);
+          }
+        }
         break;
       }
       case FAST_ARG_ARRAY_BUFFER_POOLED: {
-        if (pos + 16 > arg_bytes)
+        if (arg_bytes - pos < 16)
           return;
+        size_t byte_len = static_cast<size_t>(fast_read_u64(arg_buf + pos));
         uintptr_t ptr = static_cast<uintptr_t>(fast_read_u64(arg_buf + pos + 8));
         pos += 16;
-        if (ptr != 0)
-          jsFreePooledBuffer(reinterpret_cast<uint8_t *>(ptr));
+        if (ptr != 0) {
+          uint8_t *buf_ptr = reinterpret_cast<uint8_t *>(ptr);
+          if (scrub) {
+            jsSecureZero(buf_ptr, byte_len);
+            bridge_free_calls.fetch_add(1, std::memory_order_relaxed);
+            free(reinterpret_cast<ExtBufHeader *>(buf_ptr) - 1);
+          } else {
+            jsFreePooledBuffer(buf_ptr);
+          }
+        }
         break;
       }
       case FAST_ARG_LIST:
       case FAST_ARG_MAP:
       case FAST_ARG_BACKREF:
-        if (pos + 4 > arg_bytes)
+        if (arg_bytes - pos < 4)
           return;
         pos += 4;
         break;
@@ -2853,8 +2976,9 @@ extern "C"
   static uint8_t *js_wire_alloc_ext(void *opaque, size_t size, void **out_token,
                                     uint8_t *out_finalizer_kind)
   {
-    (void)opaque;
-    if (size <= kExtPoolLargeMaxBytes) {
+    auto *runtime = static_cast<RuntimeOpaque *>(opaque);
+    const bool scrub = runtime && runtime->scrub_memory_on_free;
+    if (!scrub && size <= kExtPoolLargeMaxBytes) {
       *out_finalizer_kind = 2;
       return js_ext_buf_alloc(size, out_token);
     }
@@ -2941,12 +3065,18 @@ extern "C"
             JS_FreeValue(ctx, val);
             val = owned;
           }
-          hdr[0] = FAST_RES_STR_LONG;
-          hdr[1] = static_cast<int64_t>(slen);
-          hdr[2] = is_wide;
-          hdr[3] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(sptr));
-          hdr[4] = static_cast<int64_t>(
-              reinterpret_cast<uintptr_t>(new JSValue(val)));
+          JSValue *boxed = new (std::nothrow) JSValue(val);
+          if (!boxed) {
+            JS_FreeValue(ctx, val);
+            JS_ThrowOutOfMemory(ctx);
+            hdr[0] = FAST_RES_EXCEPTION;
+          } else {
+            hdr[0] = FAST_RES_STR_LONG;
+            hdr[1] = static_cast<int64_t>(slen);
+            hdr[2] = is_wide;
+            hdr[3] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(sptr));
+            hdr[4] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(boxed));
+          }
         }
       }
     } else if (tag == JS_TAG_OBJECT) {
@@ -3009,7 +3139,8 @@ extern "C"
             uint8_t *dst = nullptr;
             void *token = nullptr;
             int64_t finalizer_kind = 0;
-            if (info.byte_length <= kExtPoolLargeMaxBytes) {
+            const bool scrub = runtime && runtime->scrub_memory_on_free;
+            if (!scrub && info.byte_length <= kExtPoolLargeMaxBytes) {
               dst = js_ext_buf_alloc(info.byte_length, &token);
               finalizer_kind = 2;
             } else {
@@ -3054,9 +3185,15 @@ extern "C"
           hdr[1] = info.ta_type;
           hdr[2] = static_cast<int64_t>(info.byte_length);
         } else {
-          hdr[0] = FAST_RES_HANDLE;
-          hdr[1] = static_cast<int64_t>(
-              reinterpret_cast<uintptr_t>(new JSValue(val)));
+          JSValue *boxed = new (std::nothrow) JSValue(val);
+          if (!boxed) {
+            JS_FreeValue(ctx, val);
+            JS_ThrowOutOfMemory(ctx);
+            hdr[0] = FAST_RES_EXCEPTION;
+          } else {
+            hdr[0] = FAST_RES_HANDLE;
+            hdr[1] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(boxed));
+          }
         }
       } else if (info.kind == QJS_OBJ_ARRAY || info.kind == QJS_OBJ_PLAIN) {
         JSRuntime *rt = JS_GetRuntime(ctx);
@@ -3105,14 +3242,26 @@ extern "C"
                        : 0;
         }
       } else {
-        hdr[0] = FAST_RES_HANDLE;
-        hdr[1] = static_cast<int64_t>(
-            reinterpret_cast<uintptr_t>(new JSValue(val)));
+        JSValue *boxed = new (std::nothrow) JSValue(val);
+        if (!boxed) {
+          JS_FreeValue(ctx, val);
+          JS_ThrowOutOfMemory(ctx);
+          hdr[0] = FAST_RES_EXCEPTION;
+        } else {
+          hdr[0] = FAST_RES_HANDLE;
+          hdr[1] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(boxed));
+        }
       }
     } else {
-      hdr[0] = FAST_RES_HANDLE;
-      hdr[1] = static_cast<int64_t>(
-          reinterpret_cast<uintptr_t>(new JSValue(val)));
+      JSValue *boxed = new (std::nothrow) JSValue(val);
+      if (!boxed) {
+        JS_FreeValue(ctx, val);
+        JS_ThrowOutOfMemory(ctx);
+        hdr[0] = FAST_RES_EXCEPTION;
+      } else {
+        hdr[0] = FAST_RES_HANDLE;
+        hdr[1] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(boxed));
+      }
     }
 
     JSRuntime *rt = JS_GetRuntime(ctx);
@@ -3159,8 +3308,11 @@ extern "C"
   static bool js_decode_fast_leaf(JSContext *ctx, uint8_t tag,
                                   const uint8_t *arg_buf, size_t *pos_io,
                                   size_t arg_bytes, JSValue *out_val,
-                                  uint8_t *out_owned)
+                                  uint8_t *out_owned,
+                                  bool *out_pos_aligned)
   {
+    if (out_pos_aligned)
+      *out_pos_aligned = false;
     size_t pos = *pos_io;
     JSValue v = JS_UNDEFINED;
     uint8_t is_owned = 0;
@@ -3175,7 +3327,7 @@ extern "C"
       v = JS_TRUE;
       break;
     case FAST_ARG_INT64: {
-      if (pos + 8 > arg_bytes) {
+      if (arg_bytes - pos < 8) {
         JS_ThrowInternalError(ctx, "truncated fast arg int64");
         return false;
       }
@@ -3185,7 +3337,7 @@ extern "C"
       break;
     }
     case FAST_ARG_FLOAT64: {
-      if (pos + 8 > arg_bytes) {
+      if (arg_bytes - pos < 8) {
         JS_ThrowInternalError(ctx, "truncated fast arg float64");
         return false;
       }
@@ -3195,7 +3347,7 @@ extern "C"
       break;
     }
     case FAST_ARG_BIGINT64: {
-      if (pos + 8 > arg_bytes) {
+      if (arg_bytes - pos < 8) {
         JS_ThrowInternalError(ctx, "truncated fast arg bigint64");
         return false;
       }
@@ -3206,7 +3358,7 @@ extern "C"
       break;
     }
     case FAST_ARG_STR8: {
-      if (pos + 4 > arg_bytes) {
+      if (arg_bytes - pos < 4) {
         JS_ThrowInternalError(ctx, "truncated fast arg str8");
         return false;
       }
@@ -3222,17 +3374,17 @@ extern "C"
       break;
     }
     case FAST_ARG_STR16: {
-      if (pos + 4 > arg_bytes) {
+      if (arg_bytes - pos < 4) {
         JS_ThrowInternalError(ctx, "truncated fast arg str16");
         return false;
       }
       uint32_t len = fast_read_u32(arg_buf + pos);
       pos += 4;
-      size_t byte_len = static_cast<size_t>(len) * 2;
-      if (byte_len > arg_bytes - pos) {
+      if (len > (arg_bytes - pos) / 2) {
         JS_ThrowInternalError(ctx, "truncated fast arg str16 payload");
         return false;
       }
+      size_t byte_len = static_cast<size_t>(len) * 2;
       /* qjs_new_string_utf16 copies bytewise; no alignment bounce needed. */
       v = qjs_new_string_utf16(ctx, arg_buf + pos, len);
       pos += byte_len;
@@ -3241,7 +3393,7 @@ extern "C"
     }
     case FAST_ARG_TYPED_ARRAY_OWNED:
     case FAST_ARG_TYPED_ARRAY_TRANSFER: {
-      if (pos + 20 > arg_bytes) {
+      if (arg_bytes - pos < 20) {
         JS_ThrowInternalError(ctx, "truncated fast arg typed array");
         return false;
       }
@@ -3267,7 +3419,7 @@ extern "C"
       break;
     }
     case FAST_ARG_ARRAY_BUFFER_OWNED: {
-      if (pos + 16 > arg_bytes) {
+      if (arg_bytes - pos < 16) {
         JS_ThrowInternalError(ctx, "truncated fast arg array buffer");
         return false;
       }
@@ -3280,7 +3432,7 @@ extern "C"
       break;
     }
     case FAST_ARG_TYPED_ARRAY_INLINE: {
-      if (pos + 8 > arg_bytes) {
+      if (arg_bytes - pos < 8) {
         JS_ThrowInternalError(ctx, "truncated fast arg inline typed array");
         return false;
       }
@@ -3306,7 +3458,7 @@ extern "C"
       break;
     }
     case FAST_ARG_ARRAY_BUFFER_INLINE: {
-      if (pos + 4 > arg_bytes) {
+      if (arg_bytes - pos < 4) {
         JS_ThrowInternalError(ctx, "truncated fast arg inline array buffer");
         return false;
       }
@@ -3322,7 +3474,7 @@ extern "C"
       break;
     }
     case FAST_ARG_TYPED_ARRAY_POOLED: {
-      if (pos + 20 > arg_bytes) {
+      if (arg_bytes - pos < 20) {
         JS_ThrowInternalError(ctx, "truncated fast arg pooled typed array");
         return false;
       }
@@ -3346,7 +3498,7 @@ extern "C"
       break;
     }
     case FAST_ARG_ARRAY_BUFFER_POOLED: {
-      if (pos + 16 > arg_bytes) {
+      if (arg_bytes - pos < 16) {
         JS_ThrowInternalError(ctx, "truncated fast arg pooled array buffer");
         return false;
       }
@@ -3359,7 +3511,7 @@ extern "C"
       break;
     }
     case FAST_ARG_JSVALUE_HANDLE: {
-      if (pos + 8 > arg_bytes) {
+      if (arg_bytes - pos < 8) {
         JS_ThrowInternalError(ctx, "truncated fast arg handle");
         return false;
       }
@@ -3375,6 +3527,8 @@ extern "C"
       return false;
     }
     *pos_io = pos;
+    if (out_pos_aligned)
+      *out_pos_aligned = true;
     if (JS_IsException(v))
       return false;
     *out_val = v;
@@ -3393,8 +3547,11 @@ extern "C"
 
   static bool js_decode_fast_container(JSContext *ctx, uint8_t root_tag,
                                        const uint8_t *arg_buf, size_t *pos_io,
-                                       size_t arg_bytes, JSValue *out_val)
+                                       size_t arg_bytes, JSValue *out_val,
+                                       bool *out_pos_aligned)
   {
+    if (out_pos_aligned)
+      *out_pos_aligned = false;
     size_t pos = *pos_io;
     FastArgContainerFrame stack_inline[16];
     std::vector<FastArgContainerFrame> stack_heap;
@@ -3408,34 +3565,47 @@ extern "C"
     size_t objs_len = 0;
     size_t objs_cap = 16;
 
-    auto push_obj = [&](JSValue obj) {
+    auto push_obj = [&](JSValue obj) -> bool {
       JSValue dup = JS_DupValue(ctx, obj);
       if (objs_len < objs_cap && objs == objs_inline) {
         objs[objs_len++] = dup;
-      } else {
+        return true;
+      }
+      try {
         if (objs == objs_inline) {
+          objs_heap.reserve(objs_len * 2);
           objs_heap.assign(objs_inline, objs_inline + objs_len);
-          objs = objs_heap.data();
         }
         objs_heap.push_back(dup);
         objs = objs_heap.data();
         objs_len = objs_heap.size();
         objs_cap = objs_heap.capacity();
+        return true;
+      } catch (...) {
+        JS_FreeValue(ctx, dup);
+        JS_ThrowOutOfMemory(ctx);
+        return false;
       }
     };
 
-    auto push_frame = [&](FastArgContainerFrame f) {
+    auto push_frame = [&](FastArgContainerFrame f) -> bool {
       if (stack_len < stack_cap && stack == stack_inline) {
         stack[stack_len++] = f;
-      } else {
+        return true;
+      }
+      try {
         if (stack == stack_inline) {
+          stack_heap.reserve(stack_len * 2);
           stack_heap.assign(stack_inline, stack_inline + stack_len);
-          stack = stack_heap.data();
         }
         stack_heap.push_back(f);
         stack = stack_heap.data();
         stack_len = stack_heap.size();
         stack_cap = stack_heap.capacity();
+        return true;
+      } catch (...) {
+        JS_ThrowOutOfMemory(ctx);
+        return false;
       }
     };
 
@@ -3449,18 +3619,24 @@ extern "C"
         JS_FreeValue(ctx, objs[i]);
     };
 
-    auto open_container = [&](uint8_t tag, JSValue *done_val, bool *pushed) -> bool {
+    auto open_container = [&](uint8_t tag, JSValue *done_val, bool *pushed,
+                              bool *aligned) -> bool {
       *pushed = false;
-      if (pos + 4 > arg_bytes) {
+      *aligned = false;
+      if (arg_bytes - pos < 4) {
         JS_ThrowInternalError(ctx, "truncated fast arg container header");
         return false;
       }
       uint32_t count = fast_read_u32(arg_buf + pos);
       pos += 4;
+      *aligned = true;
       JSValue c = (tag == FAST_ARG_LIST) ? JS_NewArray(ctx) : JS_NewObject(ctx);
       if (JS_IsException(c))
         return false;
-      push_obj(c);
+      if (!push_obj(c)) {
+        JS_FreeValue(ctx, c);
+        return false;
+      }
       if (count == 0) {
         *done_val = c;
         return true;
@@ -3472,20 +3648,28 @@ extern "C"
       f.index = 0;
       f.count = count;
       f.pending_key = JS_ATOM_NULL;
-      push_frame(f);
+      if (!push_frame(f)) {
+        JS_FreeValue(ctx, c);
+        return false;
+      }
       *pushed = true;
       return true;
     };
 
     JSValue root_done = JS_UNDEFINED;
     bool root_pushed = false;
-    if (!open_container(root_tag, &root_done, &root_pushed)) {
+    bool open_aligned = false;
+    if (!open_container(root_tag, &root_done, &root_pushed, &open_aligned)) {
       *pos_io = pos;
+      if (out_pos_aligned)
+        *out_pos_aligned = open_aligned;
       cleanup();
       return false;
     }
     if (!root_pushed) {
       *pos_io = pos;
+      if (out_pos_aligned)
+        *out_pos_aligned = true;
       for (size_t i = 0; i < objs_len; ++i)
         JS_FreeValue(ctx, objs[i]);
       *out_val = root_done;
@@ -3550,7 +3734,7 @@ extern "C"
         uint8_t ktag = arg_buf[pos];
         if (ktag == FAST_ARG_STR8) {
           pos++;
-          if (pos + 4 > arg_bytes) {
+          if (arg_bytes - pos < 4) {
             JS_ThrowInternalError(ctx, "truncated fast map key str8");
             *pos_io = pos;
             cleanup();
@@ -3568,6 +3752,8 @@ extern "C"
           pos += len;
           if (atom == JS_ATOM_NULL) {
             *pos_io = pos;
+            if (out_pos_aligned)
+              *out_pos_aligned = true;
             cleanup();
             return false;
           }
@@ -3576,7 +3762,7 @@ extern "C"
           continue;
         } else if (ktag == FAST_ARG_STR16) {
           pos++;
-          if (pos + 4 > arg_bytes) {
+          if (arg_bytes - pos < 4) {
             JS_ThrowInternalError(ctx, "truncated fast map key str16");
             *pos_io = pos;
             cleanup();
@@ -3584,17 +3770,19 @@ extern "C"
           }
           uint32_t len = fast_read_u32(arg_buf + pos);
           pos += 4;
-          size_t byte_len = static_cast<size_t>(len) * 2;
-          if (byte_len > arg_bytes - pos) {
+          if (len > (arg_bytes - pos) / 2) {
             JS_ThrowInternalError(ctx, "truncated fast map key str16 payload");
             *pos_io = pos;
             cleanup();
             return false;
           }
+          size_t byte_len = static_cast<size_t>(len) * 2;
           JSAtom atom = qjs_new_atom_utf16(ctx, arg_buf + pos, len);
           pos += byte_len;
           if (atom == JS_ATOM_NULL) {
             *pos_io = pos;
+            if (out_pos_aligned)
+              *out_pos_aligned = true;
             cleanup();
             return false;
           }
@@ -3603,7 +3791,7 @@ extern "C"
           continue;
         } else if (ktag == FAST_ARG_INT64) {
           pos++;
-          if (pos + 8 > arg_bytes) {
+          if (arg_bytes - pos < 8) {
             JS_ThrowInternalError(ctx, "truncated fast map key int64");
             *pos_io = pos;
             cleanup();
@@ -3621,6 +3809,8 @@ extern "C"
           }
           if (atom == JS_ATOM_NULL) {
             *pos_io = pos;
+            if (out_pos_aligned)
+              *out_pos_aligned = true;
             cleanup();
             return false;
           }
@@ -3642,15 +3832,18 @@ extern "C"
       JSValue val = JS_UNDEFINED;
       if (tag == FAST_ARG_LIST || tag == FAST_ARG_MAP) {
         bool pushed = false;
-        if (!open_container(tag, &val, &pushed)) {
+        bool child_aligned = false;
+        if (!open_container(tag, &val, &pushed, &child_aligned)) {
           *pos_io = pos;
+          if (out_pos_aligned)
+            *out_pos_aligned = child_aligned;
           cleanup();
           return false;
         }
         if (pushed)
           continue;
       } else if (tag == FAST_ARG_BACKREF) {
-        if (pos + 4 > arg_bytes) {
+        if (arg_bytes - pos < 4) {
           JS_ThrowInternalError(ctx, "truncated fast arg backref");
           *pos_io = pos;
           cleanup();
@@ -3667,9 +3860,12 @@ extern "C"
         val = JS_DupValue(ctx, objs[ref_id]);
       } else {
         uint8_t leaf_owned = 0;
+        bool leaf_aligned = false;
         if (!js_decode_fast_leaf(ctx, tag, arg_buf, &pos, arg_bytes, &val,
-                                 &leaf_owned)) {
+                                 &leaf_owned, &leaf_aligned)) {
           *pos_io = pos;
+          if (out_pos_aligned)
+            *out_pos_aligned = leaf_aligned;
           cleanup();
           return false;
         }
@@ -3678,11 +3874,15 @@ extern "C"
       bool finished = false;
       if (!deliver_value(val, &root_done, &finished)) {
         *pos_io = pos;
+        if (out_pos_aligned)
+          *out_pos_aligned = true;
         cleanup();
         return false;
       }
       if (finished) {
         *pos_io = pos;
+        if (out_pos_aligned)
+          *out_pos_aligned = true;
         for (size_t i = 0; i < objs_len; ++i)
           JS_FreeValue(ctx, objs[i]);
         *out_val = root_done;
@@ -3702,6 +3902,18 @@ extern "C"
                             uint32_t dart_class_id, uint8_t *res_buf,
                             size_t res_cap)
   {
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    auto *runtime = static_cast<RuntimeOpaque *>(JS_GetRuntimeOpaque(rt));
+    const bool scrub = runtime && runtime->scrub_memory_on_free;
+    if (arg_buf == nullptr)
+      arg_bytes = 0;
+
+    if (argc < 0) {
+      JS_ThrowRangeError(ctx, "negative fast call argument count");
+      js_pack_fast_result(ctx, JS_EXCEPTION, dart_class_id, res_buf, res_cap);
+      return;
+    }
+
     JSValue argv_stack[16];
     uint8_t owned_stack[16];
     std::vector<JSValue> argv_heap;
@@ -3709,30 +3921,41 @@ extern "C"
     JSValue *argv = argv_stack;
     uint8_t *owned = owned_stack;
     if (argc > 16) {
-      argv_heap.resize(static_cast<size_t>(argc));
-      owned_heap.resize(static_cast<size_t>(argc));
+      try {
+        argv_heap.resize(static_cast<size_t>(argc));
+        owned_heap.resize(static_cast<size_t>(argc));
+      } catch (...) {
+        js_fast_release_unconsumed_args(arg_buf, 0, arg_bytes, scrub);
+        JS_ThrowOutOfMemory(ctx);
+        js_pack_fast_result(ctx, JS_EXCEPTION, dart_class_id, res_buf, res_cap);
+        return;
+      }
       argv = argv_heap.data();
       owned = owned_heap.data();
     }
 
+    js_begin_call(rt);
     size_t pos = 0;
     int32_t decoded = 0;
     bool ok = true;
+    bool pos_aligned = true;
     for (; decoded < argc; ++decoded) {
       if (pos >= arg_bytes) {
         JS_ThrowInternalError(ctx, "truncated fast call argument buffer");
         ok = false;
+        pos_aligned = false;
         break;
       }
       uint8_t tag = arg_buf[pos++];
       JSValue v = JS_UNDEFINED;
       uint8_t is_owned = 0;
       if (tag == FAST_ARG_LIST || tag == FAST_ARG_MAP) {
-        ok = js_decode_fast_container(ctx, tag, arg_buf, &pos, arg_bytes, &v);
+        ok = js_decode_fast_container(ctx, tag, arg_buf, &pos, arg_bytes, &v,
+                                      &pos_aligned);
         is_owned = 1;
       } else {
         ok = js_decode_fast_leaf(ctx, tag, arg_buf, &pos, arg_bytes, &v,
-                                 &is_owned);
+                                 &is_owned, &pos_aligned);
       }
       if (!ok)
         break;
@@ -3745,15 +3968,15 @@ extern "C"
         if (owned[i])
           JS_FreeValue(ctx, argv[i]);
       }
-      js_fast_release_unconsumed_args(arg_buf, pos, arg_bytes);
+      if (pos_aligned)
+        js_fast_release_unconsumed_args(arg_buf, pos, arg_bytes, scrub);
       js_pack_fast_result(ctx, JS_EXCEPTION, dart_class_id, res_buf, res_cap);
+      js_end_call(rt);
       return;
     }
 
-    JSRuntime *rt = JS_GetRuntime(ctx);
     JSValue fn_dup = JS_DupValue(ctx, *func_obj);
     JSValue this_dup = this_obj ? JS_DupValue(ctx, *this_obj) : JS_UNDEFINED;
-    js_begin_call(rt);
     JSValue ret = JS_Call(ctx, fn_dup, this_dup, argc, argv);
     if (this_obj)
       JS_FreeValue(ctx, this_dup);
@@ -3830,13 +4053,13 @@ extern "C"
 
   DLLEXPORT JSValue *jsNewError(JSContext *ctx)
   {
-    return new JSValue(JS_NewError(ctx));
+    return js_box_value(ctx, JS_NewError(ctx));
   }
 
   DLLEXPORT JSValue *jsGetProperty(JSContext *ctx, JSValueConst *this_obj,
                                    JSAtom prop)
   {
-    return new JSValue(JS_GetProperty(ctx, *this_obj, prop));
+    return js_box_value(ctx, JS_GetProperty(ctx, *this_obj, prop));
   }
 
   DLLEXPORT int32_t jsDefinePropertyValue(JSContext *ctx, JSValueConst *this_obj,
@@ -3850,7 +4073,7 @@ extern "C"
   DLLEXPORT JSValue *jsGetPropertyUint32(JSContext *ctx, JSValueConst *this_obj,
                                          uint32_t idx)
   {
-    return new JSValue(JS_GetPropertyUint32(ctx, *this_obj, idx));
+    return js_box_value(ctx, JS_GetPropertyUint32(ctx, *this_obj, idx));
   }
 
   DLLEXPORT int32_t jsDefinePropertyValueUint32(JSContext *ctx, JSValueConst *this_obj,
@@ -3873,7 +4096,7 @@ extern "C"
 
   DLLEXPORT JSValue *jsAtomToValue(JSContext *ctx, JSAtom val)
   {
-    return new JSValue(JS_AtomToValue(ctx, val));
+    return js_box_value(ctx, JS_AtomToValue(ctx, val));
   }
 
   DLLEXPORT int32_t jsGetOwnPropertyNames(JSContext *ctx, JSPropertyEnum **ptab,
@@ -3905,10 +4128,10 @@ extern "C"
        the caller's handle mid-call (JS_CallInternal does not own func_obj). */
     JSValue fn_dup = JS_DupValue(ctx, *func_obj);
     js_begin_call(rt);
-    JSValue *ret = new JSValue(JS_Call(ctx, fn_dup, *this_obj, argc, argv));
+    JSValue val = JS_Call(ctx, fn_dup, *this_obj, argc, argv);
     js_end_call(rt);
     JS_FreeValue(ctx, fn_dup);
-    return ret;
+    return js_box_value(ctx, val);
   }
 
   DLLEXPORT int32_t jsIsException(JSValueConst *val)
@@ -3918,7 +4141,7 @@ extern "C"
 
   DLLEXPORT JSValue *jsGetException(JSContext *ctx)
   {
-    return new JSValue(JS_GetException(ctx));
+    return js_box_value(ctx, JS_GetException(ctx));
   }
 
   DLLEXPORT int32_t jsExecutePendingJob(JSRuntime *rt)
@@ -3979,7 +4202,7 @@ extern "C"
 
   DLLEXPORT JSValue *jsNewPromiseCapability(JSContext *ctx, JSValue *resolving_funcs)
   {
-    return new JSValue(JS_NewPromiseCapability(ctx, resolving_funcs));
+    return js_box_value(ctx, JS_NewPromiseCapability(ctx, resolving_funcs));
   }
 
   DLLEXPORT void jsFree(JSContext *ctx, void *ptab)
@@ -4086,7 +4309,7 @@ extern "C"
     JSValue value = JS_EvalFunction(ctx, obj);
     js_end_call(rt);
 
-    return new JSValue(value);
+    return js_box_value(ctx, value);
   }
 
   /* Web API natives (TextEncoder / TextDecoder / performance.now). */
@@ -4420,17 +4643,17 @@ extern "C"
     };
     JSValue obj = JS_NewObject(ctx);
     if (JS_IsException(obj))
-      return new JSValue(obj);
+      return js_box_value(ctx, obj);
     for (const auto &f : funcs)
     {
       JSValue fn = JS_NewCFunction(ctx, f.func, f.name, f.length);
       if (JS_IsException(fn) || JS_SetPropertyStr(ctx, obj, f.name, fn) < 0)
       {
         JS_FreeValue(ctx, obj);
-        return new JSValue(JS_EXCEPTION);
+        return new (std::nothrow) JSValue(JS_EXCEPTION);
       }
     }
-    return new JSValue(obj);
+    return js_box_value(ctx, obj);
   }
 
 }

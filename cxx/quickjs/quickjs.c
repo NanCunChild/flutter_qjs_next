@@ -19594,6 +19594,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 } else if (QJS_OPT_GET_ARRAY_EL_EXTRA(ctx, rt, obj, prop, &val)) { \
                     JS_FreeValue(ctx, prop);                            \
                     if (unlikely(JS_IsException(val))) {                \
+                        sf->cur_pc = pc;                                \
                         if (keep)                                       \
                             sp[-1] = JS_UNDEFINED;                      \
                         else                                            \
@@ -19680,8 +19681,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                         goto get_array_el3_slow_path;
                     }
                 } else if (QJS_OPT_GET_ARRAY_EL_EXTRA(ctx, rt, sp[-2], sp[-1], &val)) {
-                    if (unlikely(JS_IsException(val)))
+                    if (unlikely(JS_IsException(val))) {
+                        sf->cur_pc = pc;
                         goto exception;
+                    }
                 } else {
                 get_array_el3_slow_path:
                     switch (JS_VALUE_GET_TAG(sp[-1])) {
