@@ -71,12 +71,26 @@ target_compile_options(quickjs PRIVATE
     "$<$<AND:$<NOT:$<CONFIG:Debug>>,$<OR:$<C_COMPILER_ID:GNU>,$<C_COMPILER_ID:Clang>,$<C_COMPILER_ID:AppleClang>>>:-O3>")
 
 if(MSVC)
+    # In MSVC Debug (/Od /RTC1), QuickJS's giant JS_CallInternal switch
+    # allocates every case branch's locals simultaneously with RTC guard
+    # padding (~30 KiB per JS frame), causing ~8-deep JS calls (e.g. Web
+    # Streams / fetch / console.inspect) to overflow Windows's 256 KiB
+    # QuickJS stack limit. Strip /RTC* and /Od from quickjs's Debug C flags
+    # and optimize quickjs at /O2 across configs (preserving /Zi debug
+    # symbols, /MDd Debug CRT, and DUMP_LEAKS). Also covers Flutter Profile
+    # builds where CMAKE_C_FLAGS_PROFILE may be empty before LANGUAGES C.
+    string(REGEX REPLACE "(^| )[/-]RTC[^ ]*" " " _qjs_c_flags_debug "${CMAKE_C_FLAGS_DEBUG}")
+    string(REGEX REPLACE "(^| )[/-]Od( |$)" " " _qjs_c_flags_debug "${_qjs_c_flags_debug}")
+    string(REGEX REPLACE "(^| )[/-]Ob0( |$)" " " _qjs_c_flags_debug "${_qjs_c_flags_debug}")
+    string(STRIP "${_qjs_c_flags_debug}" _qjs_c_flags_debug)
+    set(CMAKE_C_FLAGS_DEBUG "${_qjs_c_flags_debug}")
+    target_compile_options(quickjs PRIVATE "/O2")
     # https://github.com/ekibun/flutter_qjs/issues/7
     target_compile_options(quickjs PRIVATE "/Oi-")
     # Atomics.* is built on <stdatomic.h>, which MSVC only provides in C11
     # mode, behind /experimental:c11atomics as of Visual Studio 17.14.
     target_compile_options(quickjs PRIVATE "/std:c11" "/experimental:c11atomics")
-    # QuickJS is written for GCC/Clang; the remaining conversion warnings are
-    # upstream's, and there are thousands of them.
-    target_compile_options(quickjs PRIVATE "/wd4244" "/wd4267" "/wd4018")
+    # QuickJS is written for GCC/Clang; silence upstream narrowing/signedness/CRT warnings.
+    target_compile_options(quickjs PRIVATE "/wd4244" "/wd4267" "/wd4018" "/wd4146" "/wd4334")
+    target_compile_definitions(quickjs PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()

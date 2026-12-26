@@ -170,6 +170,13 @@ def main() -> int:
         cmake_lists.write_text(CMAKE_TEMPLATE, encoding="utf-8")
 
     qjs_root_cmake = ROOT.as_posix()
+    generator = args.generator
+    if generator is None and sys.platform != "win32" and shutil.which("ninja"):
+        generator = "Ninja"
+
+    is_vs_multiconfig = sys.platform == "win32" and (
+        generator is None or "Visual Studio" in generator
+    )
     configure_cmd = [
         "cmake",
         "-S",
@@ -177,12 +184,10 @@ def main() -> int:
         "-B",
         str(build_dir),
         f"-DQJS_ROOT={qjs_root_cmake}",
-        f"-DCMAKE_BUILD_TYPE={args.config}",
     ]
+    if not is_vs_multiconfig:
+        configure_cmd.append(f"-DCMAKE_BUILD_TYPE={args.config}")
 
-    generator = args.generator
-    if generator is None and sys.platform != "win32" and shutil.which("ninja"):
-        generator = "Ninja"
     if generator:
         configure_cmd.extend(["-G", generator])
 
