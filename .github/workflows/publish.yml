@@ -74,6 +74,7 @@ jobs:
 
   publish:
     needs: verify
+    timeout-minutes: 10
     permissions:
       id-token: write
       contents: read
@@ -81,6 +82,12 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
+
+      # `dart-lang/setup-dart` automatically exchanges the GitHub Actions OIDC
+      # token (`id-token: write`) and configures `dart pub token` for pub.dev
+      # automated publishing; `subosito/flutter-action` does not.
+      - name: Setup Dart (pub.dev OIDC auth)
+        uses: dart-lang/setup-dart@v1
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
