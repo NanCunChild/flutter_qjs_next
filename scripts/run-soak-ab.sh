@@ -17,11 +17,17 @@ Options:
   --workers N         Worker count (default: 32)
   --ops-per-burst N   Operations per worker burst (default: 8)
   --metrics SEC       Metrics interval (default: 5)
+  --cooldown SEC      Post-load GC/socket cooldown duration (default: 0)
+  --fetch-stub        Use in-process fetch stub instead of loopback HTTP server
+  --reset-mode MODE   Pool reset mode: none, soft, hard, or ab (default: ab)
+                      ab runs both reset_on (hard) and reset_off (none)
   --profile NAME      Workload profile (default: all)
                       Legacy: all, tiny, no_typed_array, dart_to_js,
                       js_to_dart, typed_array
                       Web APIs: web_core, web_url, web_encoding, web_blob,
                       web_streams, web_crypto, web_fetch, web_all, mixed_all
+                      v2.2.1+: host_callbacks, wire_nested, eval_cache_churn,
+                      vm_hot, isolate_churn, v2_all, or op:<opName>
   --web LEVEL         Web API modules: auto (default), none, core, standard, fetch
                       auto lets each profile pick what it needs
   --full-test         Run every profile (see --profiles) with A/B reset
@@ -56,6 +62,9 @@ duration_sec=3600
 workers=32
 ops_per_burst=8
 metrics_sec=5
+cooldown_sec=0
+fetch_stub=0
+reset_mode=ab
 profile=all
 web_level=auto
 full_test=0
@@ -96,6 +105,20 @@ while [[ $# -gt 0 ]]; do
     --metrics)
       [[ $# -ge 2 ]] || { usage >&2; exit 2; }
       metrics_sec=$2
+      shift 2
+      ;;
+    --cooldown)
+      [[ $# -ge 2 ]] || { usage >&2; exit 2; }
+      cooldown_sec=$2
+      shift 2
+      ;;
+    --fetch-stub)
+      fetch_stub=1
+      shift
+      ;;
+    --reset-mode)
+      [[ $# -ge 2 ]] || { usage >&2; exit 2; }
+      reset_mode=$2
       shift 2
       ;;
     --profile)
@@ -189,8 +212,14 @@ fi
 
 if ! [[ "$pool_size" =~ ^[1-9][0-9]*$ && "$duration_sec" =~ ^[1-9][0-9]*$ &&
         "$workers" =~ ^[1-9][0-9]*$ && "$ops_per_burst" =~ ^[1-9][0-9]*$ &&
-        "$metrics_sec" =~ ^[1-9][0-9]*$ && "$rounds" =~ ^[1-9][0-9]*$ ]]; then
-  printf 'pool-size, duration, workers, ops-per-burst, metrics and rounds must be positive integers.\n' >&2
+        "$metrics_sec" =~ ^[1-9][0-9]*$ && "$rounds" =~ ^[1-9][0-9]*$ &&
+        "$cooldown_sec" =~ ^[0-9]+$ ]]; then
+  printf 'pool-size, duration, workers, ops-per-burst, metrics and rounds must be positive integers; cooldown must be >= 0.\n' >&2
+  exit 2
+fi
+
+if ! [[ "$reset_mode" =~ ^(ab|none|soft|hard)$ ]]; then
+  printf 'reset-mode must be one of: ab, none, soft, hard.\n' >&2
   exit 2
 fi
 
@@ -240,8 +269,11 @@ config_file="$output_dir/config.txt"
   printf 'workers=%s\n' "$workers"
   printf 'ops_per_burst=%s\n' "$ops_per_burst"
   printf 'metrics_sec=%s\n' "$metrics_sec"
+  printf 'cooldown_sec=%s\n' "$cooldown_sec"
+  printf 'fetch_stub=%s\n' "$fetch_stub"
+  printf 'reset_mode=%s\n' "$reset_mode"
   printf 'full_test=%s\n' "$full_test"
-  printf 'profiles=%s\n' "$((IFS=','; echo "${profile_list[*]}"))"
+  printf 'profiles=%s\n' "$( (IFS=','; echo "${profile_list[*]}") )"
   printf 'web_level=%s\n' "$web_level"
   printf 'rounds=%s\n' "$rounds"
   printf 'flutter=%s\n' "$flutter_cmd"
@@ -250,13 +282,14 @@ config_file="$output_dir/config.txt"
 } > "$config_file"
 
 summary_file="$output_dir/summary.tsv"
-printf 'round\tprofile\tcase\tresetOnRelease\texit_status\tlog\n' > "$summary_file"
+printf 'round\tprofile\tcase\tresetOnRelease\tresetMode\texit_status\tlog\n' > "$summary_file"
 
 run_case() {
   local round_name=$1
   local prof=$2
   local reset_value=$3
   local case_name=$4
+  local case_reset_mode=$5
   local case_dir="$output_dir/$prof/$round_name"
   local log_file="$case_dir/${case_name}.log"
   local start_file="$case_dir/${case_name}.start.txt"
@@ -265,33 +298,39 @@ run_case() {
 
   mkdir -p "$case_dir"
   date -u +%Y-%m-%dT%H:%M:%SZ > "$start_file"
-  printf '\n=== profile=%s round=%s case=%s resetOnRelease=%s ===\n' \
-    "$prof" "$round_name" "$case_name" "$reset_value"
+  printf '\n=== profile=%s round=%s case=%s resetOnRelease=%s resetMode=%s ===\n' \
+    "$prof" "$round_name" "$case_name" "$reset_value" "$case_reset_mode"
   set +e
   (
-    cd example || exit 125
-    # dumpDir is resolved relative to example/ cwd; use absolute path
-    "$flutter_cmd" test test/soak_stress_test.dart \
-      --timeout none \
-      --dart-define="SOAK_DURATION_SEC=$duration_sec" \
-      --dart-define="SOAK_POOL_SIZE=$pool_size" \
-      --dart-define="SOAK_WORKERS=$workers" \
-      --dart-define="SOAK_OPS_PER_BURST=$ops_per_burst" \
-      --dart-define="SOAK_METRICS_SEC=$metrics_sec" \
-      --dart-define="SOAK_PROFILE=$prof" \
-      ${web_define:+--dart-define="$web_define"} \
-      --dart-define="SOAK_RESET_ON_RELEASE=$reset_value" \
-      --dart-define="SOAK_MAX_RSS_GROWTH=$rss_factor" \
-      --dart-define="SOAK_DUMP_DIR=$case_dir/${case_name}_dumps"
-  ) > >(tee "$log_file") 2>&1
+    set -o pipefail
+    (
+      cd example || exit 125
+      # dumpDir is resolved relative to example/ cwd; use absolute path
+      "$flutter_cmd" test test/soak_stress_test.dart \
+        --timeout none \
+        --dart-define="SOAK_DURATION_SEC=$duration_sec" \
+        --dart-define="SOAK_POOL_SIZE=$pool_size" \
+        --dart-define="SOAK_WORKERS=$workers" \
+        --dart-define="SOAK_OPS_PER_BURST=$ops_per_burst" \
+        --dart-define="SOAK_METRICS_SEC=$metrics_sec" \
+        --dart-define="SOAK_COOLDOWN_SEC=$cooldown_sec" \
+        --dart-define="SOAK_FETCH_STUB=$fetch_stub" \
+        --dart-define="SOAK_PROFILE=$prof" \
+        ${web_define:+--dart-define="$web_define"} \
+        --dart-define="SOAK_RESET_ON_RELEASE=$reset_value" \
+        --dart-define="SOAK_RESET_MODE=$case_reset_mode" \
+        --dart-define="SOAK_MAX_RSS_GROWTH=$rss_factor" \
+        --dart-define="SOAK_DUMP_DIR=$case_dir/${case_name}_dumps"
+    ) 2>&1 | tee "$log_file"
+  )
   status=$?
   set -e
   date -u +%Y-%m-%dT%H:%M:%SZ > "$end_file"
-  printf 'profile=%s round=%s case=%s resetOnRelease=%s exit_status=%s log=%s\n' \
-    "$prof" "$round_name" "$case_name" "$reset_value" "$status" "$log_file" |
+  printf 'profile=%s round=%s case=%s resetOnRelease=%s resetMode=%s exit_status=%s log=%s\n' \
+    "$prof" "$round_name" "$case_name" "$reset_value" "$case_reset_mode" "$status" "$log_file" |
     tee -a "$log_file"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$round_name" "$prof" "$case_name" "$reset_value" "$status" "$log_file" >> "$summary_file"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$round_name" "$prof" "$case_name" "$reset_value" "$case_reset_mode" "$status" "$log_file" >> "$summary_file"
   return "$status"
 }
 
@@ -300,8 +339,21 @@ for prof in "${profile_list[@]}"; do
   [[ -n "$prof" ]] || continue
   for ((round=1; round<=rounds; round++)); do
     printf -v round_name 'round-%02d' "$round"
-    run_case "$round_name" "$prof" 1 reset_on || overall_status=1
-    run_case "$round_name" "$prof" 0 reset_off || overall_status=1
+    case "$reset_mode" in
+      ab)
+        run_case "$round_name" "$prof" 1 reset_on hard || overall_status=1
+        run_case "$round_name" "$prof" 0 reset_off none || overall_status=1
+        ;;
+      none)
+        run_case "$round_name" "$prof" 0 reset_none none || overall_status=1
+        ;;
+      soft)
+        run_case "$round_name" "$prof" 1 reset_soft soft || overall_status=1
+        ;;
+      hard)
+        run_case "$round_name" "$prof" 1 reset_hard hard || overall_status=1
+        ;;
+    esac
   done
 done
 

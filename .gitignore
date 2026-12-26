@@ -15,3 +15,6 @@ macos/cxx
 
 soak_profiles/
 soak_ab_logs/
+example/soak_dumps/
+benchmark_results/
+__pycache__/

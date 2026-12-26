@@ -70,6 +70,13 @@ def series_from_rows(rows: list[dict[str, Any]]) -> dict[str, list[float]]:
     bridge_alloc_bytes_mb: list[float] = []
     pss_mb: list[float] = []
     private_dirty_mb: list[float] = []
+    native_arena_mb: list[float] = []
+    native_in_use_mb: list[float] = []
+    native_free_mb: list[float] = []
+    native_mmapped_mb: list[float] = []
+    fds: list[float] = []
+    fetch_ops: list[float] = []
+    fetch_bytes_mb: list[float] = []
 
     prev_t = None
     prev_ops = None
@@ -121,6 +128,22 @@ def series_from_rows(rows: list[dict[str, Any]]) -> dict[str, list[float]]:
         pss_mb.append(_num(proc.get("Pss")) / (1024 * 1024))
         private_dirty_mb.append(_num(proc.get("Private_Dirty")) / (1024 * 1024))
 
+        nh = r.get("nativeHeap") or {}
+        if not isinstance(nh, dict):
+            nh = {}
+        native_arena_mb.append(_num(nh.get("arena")) / (1024 * 1024))
+        native_in_use_mb.append(_num(nh.get("inUse")) / (1024 * 1024))
+        native_free_mb.append(_num(nh.get("free")) / (1024 * 1024))
+        native_mmapped_mb.append(_num(nh.get("mmapped")) / (1024 * 1024))
+
+        fds.append(_num(r.get("fds")))
+
+        web = r.get("web") or {}
+        if not isinstance(web, dict):
+            web = {}
+        fetch_ops.append(_num(web.get("fetchOps")))
+        fetch_bytes_mb.append(_num(web.get("fetchBytes")) / (1024 * 1024))
+
     return {
         "t": t,
         "rss_mb": rss_mb,
@@ -141,6 +164,13 @@ def series_from_rows(rows: list[dict[str, Any]]) -> dict[str, list[float]]:
         "bridge_alloc_bytes_mb": bridge_alloc_bytes_mb,
         "pss_mb": pss_mb,
         "private_dirty_mb": private_dirty_mb,
+        "native_arena_mb": native_arena_mb,
+        "native_in_use_mb": native_in_use_mb,
+        "native_free_mb": native_free_mb,
+        "native_mmapped_mb": native_mmapped_mb,
+        "fds": fds,
+        "fetch_ops": fetch_ops,
+        "fetch_bytes_mb": fetch_bytes_mb,
     }
 
 
@@ -249,6 +279,7 @@ def summarize(path: Path, rows: list[dict[str, Any]]) -> dict[str, Any]:
     rss0 = s["rss_mb"][0] if s["rss_mb"] else 0.0
     rss1 = s["rss_mb"][-1] if s["rss_mb"] else 0.0
     profile = last.get("profile") or first.get("profile") or ""
+    reset_mode = last.get("resetMode") or first.get("resetMode")
     reset = last.get("resetOnRelease")
     if reset is None:
         # Infer from path: reset_on_dumps / reset_off_dumps
@@ -257,7 +288,7 @@ def summarize(path: Path, rows: list[dict[str, Any]]) -> dict[str, Any]:
             reset = True
         elif "reset_off" in p:
             reset = False
-    label = _label_for_path(path, profile, reset)
+    label = _label_for_path(path, profile, reset, reset_mode)
     return {
         "path": str(path),
         "label": label,
@@ -274,29 +305,33 @@ def summarize(path: Path, rows: list[dict[str, Any]]) -> dict[str, Any]:
         "qjs_malloc_delta_mb": (
             (s["qjs_malloc_mb"][-1] - s["qjs_malloc_mb"][0]) if s["qjs_malloc_mb"] else 0.0
         ),
+        "native_arena_end_mb": s["native_arena_mb"][-1] if s["native_arena_mb"] else 0.0,
+        "native_in_use_end_mb": s["native_in_use_mb"][-1] if s["native_in_use_mb"] else 0.0,
+        "fds_start": int(s["fds"][0]) if s["fds"] else 0,
+        "fds_end": int(s["fds"][-1]) if s["fds"] else 0,
+        "fetch_ops_end": int(s["fetch_ops"][-1]) if s["fetch_ops"] else 0,
+        "fetch_bytes_end_mb": s["fetch_bytes_mb"][-1] if s["fetch_bytes_mb"] else 0.0,
         "bridge_alloc_end": s["bridge_alloc"][-1] if s["bridge_alloc"] else 0.0,
         "bridge_free_end": s["bridge_free"][-1] if s["bridge_free"] else 0.0,
         "profile": profile,
         "resetOnRelease": reset,
+        "resetMode": reset_mode or ("hard" if reset is True else ("none" if reset is False else "")),
     }
 
 
-def _label_for_path(path: Path, profile: Any, reset: Any) -> str:
+def _label_for_path(path: Path, profile: Any, reset: Any, reset_mode: Any = None) -> str:
     parts = list(path.parts)
-    # .../<profile>/round-XX/<case>_dumps/soak_metrics.jsonl
-    try:
-        idx = parts.index("soak_metrics.jsonl") if "soak_metrics.jsonl" in parts else -1
-    except ValueError:
-        idx = -1
     profile_s = str(profile) if profile else ""
     for i, p in enumerate(parts):
         if p.startswith("round-") and i > 0:
             profile_s = profile_s or parts[i - 1]
             break
     case = path.parent.name.replace("_dumps", "")
-    if reset is True:
+    if reset_mode in ("none", "soft", "hard") and not case.startswith("reset_"):
+        case = f"reset_{reset_mode}"
+    elif reset is True and not case.startswith("reset_"):
         case = "reset_on"
-    elif reset is False:
+    elif reset is False and not case.startswith("reset_"):
         case = "reset_off"
     if profile_s:
         return f"{profile_s}/{case}"
@@ -393,6 +428,19 @@ def render_run_html(
             ("freeCalls", s["bridge_free"], "#16a34a"),
             ("allocBytes MiB", s["bridge_alloc_bytes_mb"], "#b45309"),
         ]),
+        ("Native C heap (MiB)", [
+            ("arena MiB", s["native_arena_mb"], "#38bdf8"),
+            ("inUse MiB", s["native_in_use_mb"], "#22c55e"),
+            ("free MiB", s["native_free_mb"], "#94a3b8"),
+            ("mmapped MiB", s["native_mmapped_mb"], "#f43f5e"),
+        ]),
+        ("File descriptors", [
+            ("open fds", s["fds"], "#eab308"),
+        ]),
+        ("Web fetch traffic (cumulative)", [
+            ("fetchOps", s["fetch_ops"], "#14b8a6"),
+            ("fetchBytes MiB", s["fetch_bytes_mb"], "#8b5cf6"),
+        ]),
     ]
 
     chart_sections = []
@@ -418,6 +466,8 @@ def render_run_html(
                     "borderWidth": 1.5,
                 }
             )
+        if not datasets:
+            continue
         chart_specs.append({"id": cid, "title": ctitle, "labels": s["t"], "datasets": datasets})
         chart_sections.append(
             f"""
@@ -442,10 +492,13 @@ def render_run_html(
             ("rss_delta_mb", f"{summary.get('rss_delta_mb', 0):.1f}"),
             ("rss_peak_mb", f"{summary.get('rss_peak_mb', 0):.1f}"),
             ("qjs_malloc_delta_mb", f"{summary.get('qjs_malloc_delta_mb', 0):.3f}"),
+            ("native_arena / inUse MiB", f"{summary.get('native_arena_end_mb', 0):.1f} / {summary.get('native_in_use_end_mb', 0):.1f}"),
+            ("fds start → end", f"{summary.get('fds_start', 0)} → {summary.get('fds_end', 0)}"),
+            ("web fetchOps / MiB", f"{summary.get('fetch_ops_end', 0)} / {summary.get('fetch_bytes_end_mb', 0):.2f}"),
             ("bridge_alloc/free", f"{summary.get('bridge_alloc_end')}/{summary.get('bridge_free_end')}"),
             ("errors", summary.get("errors")),
             ("profile", summary.get("profile")),
-            ("resetOnRelease", summary.get("resetOnRelease")),
+            ("resetMode", summary.get("resetMode") or summary.get("resetOnRelease")),
         ]
     )
 
@@ -643,7 +696,9 @@ def render_index_html(
             f"<td>{r.get('rss_start_mb', 0):.1f}</td>"
             f"<td>{r.get('rss_end_mb', 0):.1f}</td>"
             f"<td>{r.get('rss_delta_mb', 0):.1f}</td>"
+            f"<td>{r.get('native_in_use_end_mb', 0):.1f}</td>"
             f"<td>{r.get('qjs_malloc_delta_mb', 0):.3f}</td>"
+            f"<td>{r.get('fds_end', 0)}</td>"
             f"<td>{r.get('errors', 0)}</td>"
             "</tr>"
         )
@@ -690,7 +745,7 @@ def render_index_html(
         <tr>
           <th>run</th><th>sec</th><th>ops</th><th>ops/s</th>
           <th>RSS start</th><th>RSS end</th><th>RSS Δ MiB</th>
-          <th>QJS malloc Δ</th><th>errors</th>
+          <th>C inUse MiB</th><th>QJS malloc Δ</th><th>fds</th><th>errors</th>
         </tr>
       </thead>
       <tbody>
@@ -770,8 +825,10 @@ def build_comparison(
     metrics = [
         ("RSS Δ MiB", "rss_delta_mb"),
         ("RSS peak MiB", "rss_peak_mb"),
+        ("C inUse MiB", "native_in_use_end_mb"),
         ("ops/s", "ops_per_sec"),
         ("QJS malloc Δ MiB", "qjs_malloc_delta_mb"),
+        ("fds end", "fds_end"),
         ("errors", "errors"),
     ]
     y = [m[0] for m in metrics]
