@@ -44,7 +44,7 @@ bool _hasNamedThisValParam(String typeStr) {
 
 /// Callable handle to a JavaScript or Dart function across the QuickJS bridge.
 abstract class JsInvokable extends JsRef {
-  dynamic invoke(List args, [dynamic thisVal]);
+  dynamic invoke(List<dynamic> args, [dynamic thisVal]);
 
   /// Decrements this reference count by one, releasing the underlying native
   /// handle once the count drops below zero (alias of [free]).
@@ -71,7 +71,7 @@ class _DartFunction extends JsInvokable {
     _func.runtimeType.toString(),
   );
 
-  dynamic _invokeRaw(List args, [dynamic thisVal]) {
+  dynamic _invokeRaw(List<dynamic> args, [dynamic thisVal]) {
     // Dynamic closure calls for common arities avoid Function.apply's
     // per-call argument-array / descriptor construction; semantics (arity
     // and type errors) are the same as Function.apply.
@@ -103,7 +103,7 @@ class _DartFunction extends JsInvokable {
   }
 
   @override
-  dynamic invoke(List args, [thisVal]) {
+  dynamic invoke(List<dynamic> args, [dynamic thisVal]) {
     try {
       return _invokeRaw(args, thisVal);
     } finally {
@@ -261,7 +261,7 @@ final class JsError extends _IsolateEncodable implements Exception {
     return stack.isEmpty ? message : "$message\n$stack";
   }
 
-  static JsError? _decode(Map obj) {
+  static JsError? _decode(Map<dynamic, dynamic> obj) {
     if (obj.containsKey(#jsError)) {
       final rawReason = obj[#jsInterruptReason];
       JsInterruptReason? reason;
@@ -282,7 +282,7 @@ final class JsError extends _IsolateEncodable implements Exception {
   }
 
   @override
-  Map _encode() {
+  Map<dynamic, dynamic> _encode() {
     return {
       #jsError: message,
       #jsErrorStack: stack,
@@ -303,12 +303,12 @@ class _JSObject extends JsRef {
 
   /// Create
   _JSObject(Pointer<JSContext> ctx, Pointer<JSValue> val) {
-    this._ctx = ctx;
+    _ctx = ctx;
     final rt = jsGetRuntime(ctx);
-    this._rt = rt;
+    _rt = rt;
     final opaque = runtimeOpaques[rt];
-    this._opaque = opaque;
-    this._val = jsDupValue(ctx, val);
+    _opaque = opaque;
+    _val = jsDupValue(ctx, val);
     opaque?.addRef(this);
   }
 
@@ -335,7 +335,7 @@ class _JSObject extends JsRef {
 
 /// JS function wrapper
 class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
-  _JSFunction(Pointer<JSContext> ctx, Pointer<JSValue> val) : super(ctx, val);
+  _JSFunction(super.ctx, super.val);
 
   @override
   void dispose() => free();
@@ -480,7 +480,7 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
   }
 
   @override
-  Map _encode() {
+  Map<dynamic, dynamic> _encode() {
     return _IsolateFunction._new(this)._encode();
   }
 }

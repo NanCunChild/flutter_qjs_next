@@ -18,7 +18,7 @@ final Pointer<JSValue> Function() jsUNDEFINED = _qjsLib
 /// DLLEXPORT uint8_t *jsCompileLen(JSContext *, const char *script,
 ///     size_t script_len, const char *fileName, int32_t eval_flags,
 ///     size_t *lengthPtr)
-late final compileWithFlagsLenFn = _qjsLib
+final compileWithFlagsLenFn = _qjsLib
     .lookup<
       NativeFunction<
         Pointer<Uint8> Function(
@@ -43,7 +43,7 @@ late final compileWithFlagsLenFn = _qjsLib
     >();
 
 /// DLLEXPORT int32_t jsReadModuleBytecode(JSContext *, size_t, uint8_t *, int32_t)
-late final readModuleBytecodeFn = _qjsLib
+final readModuleBytecodeFn = _qjsLib
     .lookup<
       NativeFunction<
         Int32 Function(Pointer<JSContext>, Size, Pointer<Uint8>, Int32)
@@ -51,11 +51,11 @@ late final readModuleBytecodeFn = _qjsLib
     >('jsReadModuleBytecode')
     .asFunction<int Function(Pointer<JSContext>, int, Pointer<Uint8>, int)>();
 
-late final evaluateBytecodeFn = _evaluateBytecode
+final evaluateBytecodeFn = _evaluateBytecode
     .asFunction<
       Pointer<JSValue> Function(Pointer<JSContext>, int, Pointer<Uint8>)
     >();
-late final _evaluateBytecode = _qjsLib
+final _evaluateBytecode = _qjsLib
     .lookup<
       NativeFunction<
         Pointer<JSValue> Function(Pointer<JSContext>, Size, Pointer<Uint8>)
@@ -237,8 +237,8 @@ final int Function(Pointer<JSValue> val) jsValueGetTag = _qjsLib
 /// Whether [tag] represents a QuickJS float64 (pure Dart, zero FFI).
 final bool _isNanBoxing = sizeOfJSValue == 8;
 bool jsTagIsFloat64(int tag) => _isNanBoxing
-    ? ((tag - JSTag.FIRST) & 0xffffffff) >= (JSTag.FLOAT64 - JSTag.FIRST)
-    : tag == JSTag.FLOAT64;
+    ? ((tag - JSTag.first) & 0xffffffff) >= (JSTag.float64 - JSTag.first)
+    : tag == JSTag.float64;
 
 /// JSValue *jsNewBool(JSContext *ctx, int val)
 final Pointer<JSValue> Function(Pointer<JSContext> ctx, int val) jsNewBool =

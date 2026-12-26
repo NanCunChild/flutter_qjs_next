@@ -66,8 +66,8 @@ String? _readOptionalStringProperty(
   final prop = _jsGetPropertyValue(ctx, obj, name);
   try {
     final tag = jsValueGetTag(prop);
-    if (tag == JSTag.UNDEFINED || tag == JSTag.NULL) return null;
-    if (tag != JSTag.STRING && tag != JSTag.STRING_ROPE) return null;
+    if (tag == JSTag.undefined || tag == JSTag.nullTag) return null;
+    if (tag != JSTag.string && tag != JSTag.stringRope) return null;
     return jsReadRawString(ctx, prop);
   } finally {
     jsFreeValue(ctx, prop);
@@ -87,7 +87,7 @@ void _definePropertyValue(
   try {
     jsAtom = jsValueToAtom(ctx, jsAtomVal);
     final jsVal = _dartToJs(ctx, val, cache: cache, depth: depth);
-    jsDefinePropertyValue(ctx, obj, jsAtom, jsVal, JSProp.C_W_E);
+    jsDefinePropertyValue(ctx, obj, jsAtom, jsVal, JSProp.cWE);
   } finally {
     if (jsAtom != 0) jsFreeAtom(ctx, jsAtom);
     jsFreeValue(ctx, jsAtomVal);
@@ -308,7 +308,7 @@ Pointer<JSValue> _dartToJs(
     try {
       for (int i = 0; i < val.length; ++i) {
         final jsItem = _dartToJs(ctx, val[i], cache: cache, depth: depth + 1);
-        jsDefinePropertyValueUint32(ctx, ret, i, jsItem, JSProp.C_W_E);
+        jsDefinePropertyValueUint32(ctx, ret, i, jsItem, JSProp.cWE);
       }
       return ret;
     } catch (_) {
@@ -376,22 +376,22 @@ dynamic _jsToDart(
     return jsToFloat64(ctx, val);
   }
   switch (tag) {
-    case JSTag.BOOL:
+    case JSTag.boolTag:
       return jsToBool(ctx, val) != 0;
-    case JSTag.INT:
+    case JSTag.intTag:
       return jsToInt64(ctx, val);
-    case JSTag.SHORT_BIG_INT:
-    case JSTag.BIG_INT:
+    case JSTag.shortBigInt:
+    case JSTag.bigInt:
       final bigIntStr = jsToCString(ctx, val);
       return BigInt.parse(bigIntStr);
-    case JSTag.STRING:
+    case JSTag.string:
     // Concatenation with a right operand over 512 chars yields a rope;
     // jsReadRawString flattens it without UTF-8 transcoding.
-    case JSTag.STRING_ROPE:
+    case JSTag.stringRope:
       return jsReadRawString(ctx, val);
-    case JSTag.EXCEPTION:
+    case JSTag.exception:
       throw _parseJSException(ctx);
-    case JSTag.OBJECT:
+    case JSTag.object:
       if (cache == null) {
         // Getters and Proxy traps run JS during conversion: keep the whole
         // top-level conversion inside one timeout window and active call guard,
@@ -589,7 +589,7 @@ dynamic _jsToDart(
         final plen = malloc<Uint32>();
         // String keys only, like Object.keys: symbol keys have no Dart
         // counterpart and would all collapse onto a single null key.
-        const flags = JSGPN.STRING_MASK | JSGPN.ENUM_ONLY;
+        const flags = JSGPN.stringMask | JSGPN.enumOnly;
         if (jsGetOwnPropertyNames(ctx, ptab, plen, val, flags) != 0) {
           malloc.free(plen);
           malloc.free(ptab);
@@ -634,10 +634,10 @@ dynamic _jsToDart(
         }
         return ret;
       }
-    case JSTag.NULL:
-    case JSTag.UNDEFINED:
-    case JSTag.UNINITIALIZED:
-    case JSTag.SYMBOL:
+    case JSTag.nullTag:
+    case JSTag.undefined:
+    case JSTag.uninitialized:
+    case JSTag.symbol:
       return null;
     default:
       assert(false, 'Unhandled QuickJS value tag: $tag');

@@ -45,12 +45,6 @@ part 'wrapper_fast_encoder.dart';
 part 'wrapper_legacy_codec.dart';
 part 'wrapper_wire_decoder.dart';
 
-/// Handler function to manage js module.
-typedef _JsModuleHandler = String Function(String name);
-
-/// Handler to manage unhandled promise rejection.
-typedef _JsHostPromiseRejectionHandler = void Function(dynamic reason);
-
 int _nextEngineSerial = 0;
 
 String _newEngineInstanceId() =>
@@ -157,10 +151,10 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   bool _dispatching = false;
 
   /// Handler function to manage js module.
-  final _JsModuleHandler? moduleHandler;
+  final String Function(String name)? moduleHandler;
 
   /// Handler for unhandled JS Promise rejections.
-  final _JsHostPromiseRejectionHandler? hostPromiseRejectionHandler;
+  final void Function(dynamic reason)? hostPromiseRejectionHandler;
 
   /// Web platform APIs installed into every context. See [JsWebApis].
   @override
@@ -238,7 +232,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
         (ctx, type, ptr) {
           try {
             switch (type) {
-              case JSChannelType.METHON:
+              case JSChannelType.method:
                 final pdata = ptr.cast<Pointer<JSValue>>();
                 final argc = (pdata + 1).value.cast<Int32>().value;
                 final pargs = argc == 0
@@ -301,7 +295,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
                   return _writeFastHostReturn(ctx, retSlot, result);
                 }
                 return _dartToJs(ctx, result);
-              case JSChannelType.MODULE:
+              case JSChannelType.module:
                 if (moduleHandler == null) {
                   throw JsError(
                     'No ModuleHandler',
@@ -321,7 +315,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
                 }
                 buf[bytes.length] = 0;
                 return buf.cast();
-              case JSChannelType.PROMISE_TRACK:
+              case JSChannelType.promiseTrack:
                 final err = _parseJSException(ctx, ptr);
                 if (hostPromiseRejectionHandler != null) {
                   hostPromiseRejectionHandler!(err);
@@ -332,11 +326,11 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
             }
             throw JsError('call channel with wrong type');
           } catch (e) {
-            if (type == JSChannelType.PROMISE_TRACK) {
+            if (type == JSChannelType.promiseTrack) {
               JsLogger.error('Host promise rejection handler error', e);
               return nullptr;
             }
-            if (type == JSChannelType.MODULE) {
+            if (type == JSChannelType.module) {
               JsLogger.error('Module handler error', e);
               // Throw `e` onto ctx so js_module_loader preserves structured
               // errors (code / category / interruptReason) instead of replacing

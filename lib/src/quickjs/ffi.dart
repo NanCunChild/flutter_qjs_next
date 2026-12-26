@@ -121,7 +121,7 @@ abstract class JsRef {
 /// no nested List/Map and at most one [JsRef], no element can be visited twice,
 /// so the identity `Set` used for cycle/duplicate suppression is unnecessary.
 /// Returns false (having touched nothing) when the general path is needed.
-bool _flatListFastPath(List list, void Function(JsRef) cb) {
+bool _flatListFastPath(List<dynamic> list, void Function(JsRef) cb) {
   final len = list.length;
   JsRef? single;
   for (var i = 0; i < len; i++) {
@@ -148,45 +148,45 @@ const int kJsEvalFlagGlobal = 0 << 0;
 const int kJsEvalFlagModule = 1 << 0;
 
 class JSChannelType {
-  static const METHON = 0;
-  static const MODULE = 1;
-  static const PROMISE_TRACK = 2;
+  static const method = 0;
+  static const module = 1;
+  static const promiseTrack = 2;
 }
 
 class JSProp {
-  static const CONFIGURABLE = (1 << 0);
-  static const WRITABLE = (1 << 1);
-  static const ENUMERABLE = (1 << 2);
-  static const C_W_E = (CONFIGURABLE | WRITABLE | ENUMERABLE);
+  static const configurable = (1 << 0);
+  static const writable = (1 << 1);
+  static const enumerable = (1 << 2);
+  static const cWE = (configurable | writable | enumerable);
 }
 
 /// Flags for [jsGetOwnPropertyNames] (`JS_GPN_*`).
 class JSGPN {
-  static const STRING_MASK = (1 << 0);
-  static const SYMBOL_MASK = (1 << 1);
-  static const PRIVATE_MASK = (1 << 2);
-  static const ENUM_ONLY = (1 << 4);
+  static const stringMask = (1 << 0);
+  static const symbolMask = (1 << 1);
+  static const privateMask = (1 << 2);
+  static const enumOnly = (1 << 4);
 }
 
 class JSTag {
-  static const FIRST = -9; /* first negative tag */
-  static const BIG_INT = -9;
-  static const SYMBOL = -8;
-  static const STRING = -7;
-  static const STRING_ROPE = -6; /* string concatenation result */
-  static const MODULE = -3; /* used internally */
-  static const FUNCTION_BYTECODE = -2; /* used internally */
-  static const OBJECT = -1;
+  static const first = -9; /* first negative tag */
+  static const bigInt = -9;
+  static const symbol = -8;
+  static const string = -7;
+  static const stringRope = -6; /* string concatenation result */
+  static const module = -3; /* used internally */
+  static const functionBytecode = -2; /* used internally */
+  static const object = -1;
 
-  static const INT = 0;
-  static const BOOL = 1;
-  static const NULL = 2;
-  static const UNDEFINED = 3;
-  static const UNINITIALIZED = 4;
-  static const CATCH_OFFSET = 5;
-  static const EXCEPTION = 6;
-  static const SHORT_BIG_INT = 7;
-  static const FLOAT64 = 8;
+  static const intTag = 0;
+  static const boolTag = 1;
+  static const nullTag = 2;
+  static const undefined = 3;
+  static const uninitialized = 4;
+  static const catchOffset = 5;
+  static const exception = 6;
+  static const shortBigInt = 7;
+  static const float64 = 8;
 }
 
 abstract base class JSValue extends Opaque {}

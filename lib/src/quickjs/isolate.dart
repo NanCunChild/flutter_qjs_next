@@ -1,6 +1,6 @@
 part of 'quickjs_runtime.dart';
 
-void _runJsIsolate(Map spawnMessage) async {
+void _runJsIsolate(Map<dynamic, dynamic> spawnMessage) async {
   SendPort sendPort = spawnMessage[#port];
   ReceivePort port = ReceivePort();
 
@@ -262,7 +262,7 @@ void _runJsIsolate(Map spawnMessage) async {
   Future<dynamic> awaitResult(dynamic rawResult) async {
     if (rawResult is! Future) return rawResult;
     // Prevent late failures on an abandoned Promise from becoming unhandled.
-    rawResult.then<void>((_) {}, onError: (_) {});
+    unawaited(rawResult.then<void>((_) {}, onError: (_) {}));
     if (cancelCompleter.isCompleted) {
       throw currentCancelError();
     }
@@ -469,8 +469,6 @@ void _runJsIsolate(Map spawnMessage) async {
   }
 }
 
-typedef _JsAsyncModuleHandler = Future<String> Function(String name);
-
 /// Explicit lifecycle state machine for [JsIsolateRuntime].
 enum _IsolateState { idle, starting, running, closing, terminating, terminated }
 
@@ -566,7 +564,7 @@ class JsIsolateRuntime {
   /// Prefer [bundle] (or [moduleSources] / per-evaluate sources) when the
   /// import graph is known up front; keep this handler for genuinely dynamic
   /// resolution.
-  final _JsAsyncModuleHandler? moduleHandler;
+  final Future<String> Function(String name)? moduleHandler;
 
   /// Modules compiled to bytecode ahead of time. They are registered in the
   /// worker's context before the first [eval], so imports of their names
@@ -580,7 +578,7 @@ class JsIsolateRuntime {
   final Map<String, String>? moduleSources;
 
   /// Handler for unhandled JS Promise rejections.
-  final _JsHostPromiseRejectionHandler? hostPromiseRejectionHandler;
+  final void Function(dynamic reason)? hostPromiseRejectionHandler;
 
   /// Web platform APIs installed into the worker runtime.
   ///
@@ -1156,7 +1154,7 @@ class JsIsolateRuntime {
             final work = Future<String>.sync(
               () => moduleHandler!(msg[#name] as String),
             );
-            work.then<void>((_) {}, onError: (_) {});
+            unawaited(work.then<void>((_) {}, onError: (_) {}));
             final source = await Future.any<String?>([
               work,
               requestSession.closedFuture.then<String?>((_) => null),

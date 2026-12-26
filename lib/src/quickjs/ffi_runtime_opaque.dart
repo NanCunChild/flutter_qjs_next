@@ -56,7 +56,7 @@ void drainFreedDartObjects(Pointer<JSRuntime> rt, [RuntimeOpaque? opaque]) {
   }
 }
 
-typedef _JSChannel =
+typedef JSChannelCallback =
     Pointer<JSValue> Function(
       Pointer<JSContext> ctx,
       int method,
@@ -86,7 +86,7 @@ _jsNewRuntime = _qjsLib
     .asFunction();
 
 class RuntimeOpaque {
-  final _JSChannel _channel;
+  final JSChannelCallback _channel;
   final Map<int, JsRef> _ref = <int, JsRef>{};
   int _nextRefId = 1;
   bool eventLoopActive = false;
@@ -189,7 +189,7 @@ Pointer<JSValue> channelDispacher(
 }
 
 Pointer<JSRuntime> jsNewRuntime(
-  _JSChannel callback,
+  JSChannelCallback callback,
   int timeout,
   ReceivePort? port, {
   int? memoryLimit,

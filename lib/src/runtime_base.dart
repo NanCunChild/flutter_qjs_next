@@ -214,7 +214,7 @@ mixin JsRuntimeDefaults implements JsRuntime {
 
     final abortCompleter = Completer<dynamic>();
     // Prevent unhandled zone errors if `value` settles first.
-    abortCompleter.future.catchError((_) {});
+    unawaited(abortCompleter.future.catchError((_) {}));
 
     var completed = false;
     Timer? pumpTimer;

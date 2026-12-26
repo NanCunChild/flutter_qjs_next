@@ -229,6 +229,14 @@ class _FetchOperation {
       hopAbort.complete();
     }
   }
+
+  void cancelSubscription() {
+    final fut = subscription?.cancel();
+    subscription = null;
+    if (fut != null) {
+      unawaited(fut.catchError((_) {}));
+    }
+  }
 }
 
 /// Dart side of the JS `fetch` implementation.
@@ -285,8 +293,7 @@ class _FetchHost {
     if (input.isEmpty) return null;
     var radix = 10;
     var text = input;
-    if (text.length >= 2 &&
-        (text.startsWith('0x') || text.startsWith('0X'))) {
+    if (text.length >= 2 && (text.startsWith('0x') || text.startsWith('0X'))) {
       text = text.substring(2);
       radix = 16;
     } else if (text.length >= 2 && text.startsWith('0')) {
@@ -549,7 +556,7 @@ class _FetchHost {
   }
 
   void _deliverResponse(_FetchOperation operation, JsFetchResponse response) {
-    final subscription = response.body.listen(
+    operation.subscription = response.body.listen(
       (chunk) {
         final active = _operations[operation.id];
         if (active == null) return;
@@ -582,9 +589,7 @@ class _FetchHost {
       onError: (Object error) =>
           _fail(operation.id, _describeFetchError(error)),
       cancelOnError: true,
-    );
-    subscription.pause();
-    operation.subscription = subscription;
+    )..pause();
     _web._runTask(_exports['onResponse'], [
       operation.id,
       response.status,
@@ -613,21 +618,21 @@ class _FetchHost {
     final operation = _operations.remove(id);
     if (operation == null) return;
     operation.currentAbort = null;
-    unawaited(operation.subscription?.cancel().catchError((_) {}));
+    operation.cancelSubscription();
   }
 
   void _abortRequest(int id) {
     final operation = _operations.remove(id);
     if (operation == null) return;
     operation.triggerAbort();
-    unawaited(operation.subscription?.cancel().catchError((_) {}));
+    operation.cancelSubscription();
   }
 
   void _fail(int id, String message) {
     final operation = _operations.remove(id);
     if (operation != null) {
       operation.currentAbort = null;
-      unawaited(operation.subscription?.cancel().catchError((_) {}));
+      operation.cancelSubscription();
     }
     _web._runTask(_exports['onError'], [id, message]);
   }
@@ -637,7 +642,7 @@ class _FetchHost {
     _disposed = true;
     for (final operation in _operations.values.toList()) {
       operation.triggerAbort();
-      unawaited(operation.subscription?.cancel().catchError((_) {}));
+      operation.cancelSubscription();
     }
     _operations.clear();
     _ownedHandler?.close();

@@ -1,7 +1,7 @@
 part of 'quickjs_runtime.dart';
 
 abstract class _IsolateEncodable {
-  Map _encode();
+  Map<dynamic, dynamic> _encode();
 }
 
 const int _kIsolateCodecRecLimit = 64;
@@ -465,7 +465,10 @@ Future<dynamic> _decodeFuturePort(SendPort port, _IsolateHostSession? session) {
   return futureCompleter.future;
 }
 
-dynamic _decodeSpecialMap(Map obj, _IsolateHostSession? session) {
+dynamic _decodeSpecialMap(
+  Map<dynamic, dynamic> obj,
+  _IsolateHostSession? session,
+) {
   if (obj.containsKey(#jsTypedData)) {
     final raw = obj[#jsTypedData];
     if (raw is TransferableTypedData) {
@@ -924,7 +927,7 @@ class _IsolateFunction extends JsInvokable implements _IsolateEncodable {
         _destroy();
         return null;
     }
-    final List args = _decodeData(msg[#args], session: _session);
+    final List<dynamic> args = _decodeData(msg[#args], session: _session);
     final thisVal = _passThis && msg is Map && msg.containsKey(#thisVal)
         ? _decodeData(msg[#thisVal], session: _session)
         : null;
@@ -938,7 +941,7 @@ class _IsolateFunction extends JsInvokable implements _IsolateEncodable {
     session.pendingHostCalls++;
     final work = Future<dynamic>.sync(() => _invokable?.invoke(args, thisVal));
     // Keep late failures from an abandoned host Future from becoming unhandled.
-    work.then<void>((_) {}, onError: (_) {});
+    unawaited(work.then<void>((_) {}, onError: (_) {}));
     try {
       return await Future.any<dynamic>([
         work,
@@ -952,8 +955,8 @@ class _IsolateFunction extends JsInvokable implements _IsolateEncodable {
   }
 
   @override
-  Future invoke(List args, [thisVal]) async {
-    final List dArgs = _encodeData(args, session: _remoteSession);
+  Future<dynamic> invoke(List<dynamic> args, [dynamic thisVal]) async {
+    final List<dynamic> dArgs = _encodeData(args, session: _remoteSession);
     if (!_passThis) {
       return _send({#args: dArgs});
     }
@@ -961,7 +964,10 @@ class _IsolateFunction extends JsInvokable implements _IsolateEncodable {
     return _send({#args: dArgs, #thisVal: dThisVal});
   }
 
-  static _IsolateFunction? _decode(Map obj, {_IsolateHostSession? session}) {
+  static _IsolateFunction? _decode(
+    Map<dynamic, dynamic> obj, {
+    _IsolateHostSession? session,
+  }) {
     if (obj.containsKey(#jsFunctionPort)) {
       return _IsolateFunction._fromId(
         obj[#jsFunctionId],
@@ -974,7 +980,7 @@ class _IsolateFunction extends JsInvokable implements _IsolateEncodable {
   }
 
   @override
-  Map _encode() {
+  Map<dynamic, dynamic> _encode() {
     return {
       #jsFunctionId: _isolateId ?? _localId ?? identityHashCode(this),
       #jsFunctionPort: _port ?? _IsolateFunction._handlePort,

@@ -225,7 +225,7 @@ class WebApiHost {
 
   /// Run one host task (timer, network event): call into JS, then perform the
   /// microtask checkpoint unless the runtime leaves job draining to the caller.
-  void _runTask(JsInvokable? callback, List args, {int? timerId}) {
+  void _runTask(JsInvokable? callback, List<dynamic> args, {int? timerId}) {
     if (_disposed || callback == null) {
       if (timerId != null) _cancel(timerId);
       return;

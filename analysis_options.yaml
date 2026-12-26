@@ -1,5 +1,12 @@
-include: package:lints/core.yaml
+include: package:lints/recommended.yaml
+
+analyzer:
+  language:
+    strict-raw-types: true
 
 linter:
   rules:
     always_declare_return_types: true
+    cancel_subscriptions: true
+    only_throw_errors: true
+    unawaited_futures: true
