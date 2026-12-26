@@ -34,9 +34,11 @@ final js = createJsRuntime(
   continuations cannot claim another 10,000 free instructions before aborting,
   and `JsIsolateRuntime.interrupt()` / `wallDeadline` also abort unsettled pure-JS
   Promises and Web API timers.
-- `evalJson` uses a native `JSON.stringify` reference captured at context
-  creation so untrusted scripts modifying `globalThis.JSON` cannot hijack result
-  serialization.
+- `evalJson` invokes QuickJS's native `JS_JSONStringify` C entry point directly
+  rather than looking up `globalThis.JSON`, so untrusted scripts modifying or
+  deleting `globalThis.JSON` cannot hijack result serialization (standard
+  ECMA-262 `toJSON` methods and property getters on returned objects still
+  execute under the active interrupt budget).
 - Keep the **default `memoryLimit`** unless you have a measured reason to raise it.  
 - Treat `memoryLimit` as a per-runtime QuickJS heap budget, not a process RSS
   limit. For multiple engines, account for the aggregate budget and pool

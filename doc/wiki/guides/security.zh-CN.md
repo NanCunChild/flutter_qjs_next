@@ -26,7 +26,7 @@ final js = createJsRuntime(
 - 对第三方或用户编辑的脚本，优先设置**为正的 `callTimeout`**。它作用于每个最外层调用；如需跨 `await` / 宿主调用的累积限制，请使用
   `JsIsolateRuntime(executionBudget: ...)`（或 `wallDeadline:`），并用
   `interrupt()` / `terminate()` 实现宿主驱动的取消。QuickJS 的解释器、JS 字节码调用入口、regexp、解析器/分词器（包括字符串/模板字面量）、JSON 解析/字符串化以及 BigInt（`pow` / `toString`）都会轮询原生中断处理器。一旦被中断，中断计数器保持武装状态（`1`），因此 `try { ... } catch {}` 处理器或后续续体无法在被中止前再领取 10,000 条免费指令，并且 `JsIsolateRuntime.interrupt()` / `wallDeadline` 也会中止未完成的纯 JS Promise 和 Web API 定时器。
-- `evalJson` 使用在上下文创建时捕获的原生 `JSON.stringify` 引用，因此修改 `globalThis.JSON` 的不可信脚本无法劫持结果序列化。
+- `evalJson` 直接调用 QuickJS 原生 C 接口 `JS_JSONStringify` 而非查找 `globalThis.JSON`，因此修改或删除 `globalThis.JSON` 的不可信脚本无法劫持结果序列化（返回对象上的标准 ECMA-262 `toJSON` 方法与属性 getter 仍会在当前中断/超时预算下执行）。
 - 除非有实测理由需要调高，否则保持**默认 `memoryLimit`**。  
 - 将 `memoryLimit` 视为每个运行时的 QuickJS 堆预算，而不是进程 RSS 上限。使用多个引擎时，需要单独考虑总预算和池开销。
 - Web API 需要自己的堆：默认 `core` 模块约 **320 KiB**，`JsWebApis.standard()` 约 **1 MiB**。只安装你需要的模块，或者使用 `const JsWebApis.none()` 获得裸引擎。

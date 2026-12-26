@@ -226,7 +226,7 @@ flutter test test/leak_and_stress_test.dart
 | UI 卡顿 | 是否在 UI isolate 上同步 eval？脚本大小？ |
 | 跨租户状态 | `resetMode` 是否仍为 `none`？桥接是否已重新注册？ |
 | 池 `TimeoutException` | `maxSize`、工作持续时间、`acquire` 超时 |
-| 大型结果缓慢 | 是否仍在用 `eval` 而不是 `evalJson` / TypedArray？ |
+| 大型结果缓慢 | 在 `QuickJsRuntime` 上误用 `evalJson` 而非 `eval`（原生二进制线缆编解码）、在 `JsIsolateRuntime` 跨 isolate 传深层对象图未用 `evalJson` / `evalJsonBatch`，或用 `number[]` 而非 `TypedArray` / `TypedData`？ |
 
 ---
 

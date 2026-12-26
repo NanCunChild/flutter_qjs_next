@@ -1,0 +1,118 @@
+name: Soak & Native Sanitizers
+
+on:
+  schedule:
+    - cron: '0 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      duration_sec:
+        description: 'Duration per soak profile in seconds'
+        required: false
+        default: '60'
+      cooldown_sec:
+        description: 'Post-soak cooldown duration in seconds'
+        required: false
+        default: '15'
+
+concurrency:
+  group: soak-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Clang & Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build
+      - name: Run native C++ contract & scrubbing tests under ASan + UBSan
+        env:
+          CC: gcc
+          CXX: g++
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          SAN_DIR="$RUNNER_TEMP/qjs-sanitizers"
+          mkdir -p "$SAN_DIR/src"
+          cat > "$SAN_DIR/src/CMakeLists.txt" <<'EOF'
+          cmake_minimum_required(VERSION 3.15)
+          project(qjs_sanitizer_probe LANGUAGES C CXX)
+          add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
+          add_link_options(-fsanitize=address,undefined)
+          include("${QJS_ROOT}/cxx/quickjs.cmake")
+          enable_language(CXX)
+          set_target_properties(quickjs PROPERTIES POSITION_INDEPENDENT_CODE ON)
+          find_package(Threads REQUIRED)
+          add_library(codec_probe SHARED ${QJS_FFI_SOURCES})
+          set_target_properties(codec_probe PROPERTIES CXX_VISIBILITY_PRESET hidden)
+          target_link_libraries(codec_probe PRIVATE quickjs Threads::Threads m dl)
+          add_executable(codec_contract "${QJS_ROOT}/example/test/native/codec_contract_test.cpp")
+          target_include_directories(codec_contract PRIVATE "${QJS_ROOT}/cxx")
+          target_compile_definitions(codec_contract PRIVATE EXPECT_CODEC=0)
+          target_link_libraries(codec_contract PRIVATE codec_probe)
+          add_executable(scrubbing_allocator "${QJS_ROOT}/example/test/native/scrubbing_allocator_test.cpp")
+          target_link_libraries(scrubbing_allocator PRIVATE quickjs Threads::Threads m dl)
+          set_property(TARGET scrubbing_allocator APPEND_STRING PROPERTY LINK_FLAGS
+              " -Wl,--wrap=free,--wrap=malloc,--wrap=JS_NewArrayBuffer,--wrap=JS_NewTypedArray")
+          enable_testing()
+          add_test(NAME codec_contract COMMAND codec_contract)
+          add_test(NAME scrubbing_allocator COMMAND scrubbing_allocator)
+          EOF
+          cmake -S "$SAN_DIR/src" -B "$SAN_DIR/build" -G Ninja \
+            -DQJS_ROOT="$GITHUB_WORKSPACE" -DCMAKE_BUILD_TYPE=Debug
+          cmake --build "$SAN_DIR/build" --parallel 2
+          ctest --test-dir "$SAN_DIR/build" --output-on-failure --timeout 60
+
+  linux-soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Install Linux native toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config
+      - name: Build standalone test library
+        run: python3 scripts/build-test-lib.py --config Release
+      - name: Run soak profiles (op:fetchAbort, mixed_all, v2_all)
+        working-directory: example
+        env:
+          DURATION_SEC: ${{ inputs.duration_sec || '60' }}
+          COOLDOWN_SEC: ${{ inputs.cooldown_sec || '15' }}
+        run: |
+          flutter pub get
+          DUMP_BASE="$RUNNER_TEMP/soak_dumps"
+          mkdir -p "$DUMP_BASE"
+
+          for entry in "op:fetchAbort:none" "mixed_all:soft" "v2_all:soft"; do
+            profile="${entry%:*}"
+            reset_mode="${entry##*:}"
+            safe_name="$(echo "$profile" | tr ':' '_')"
+            run_dir="$DUMP_BASE/$safe_name"
+            mkdir -p "$run_dir"
+            echo "=== Running soak profile=$profile reset_mode=$reset_mode duration=${DURATION_SEC}s ==="
+            SOAK_PROFILE="$profile" \
+            SOAK_DURATION_SEC="$DURATION_SEC" \
+            SOAK_COOLDOWN_SEC="$COOLDOWN_SEC" \
+            SOAK_FETCH_STUB=1 \
+            SOAK_RESET_MODE="$reset_mode" \
+            SOAK_DUMP_DIR="$run_dir" \
+              flutter test test/soak_stress_test.dart \
+                --dart-define=SOAK_PROFILE="$profile" \
+                --dart-define=SOAK_DURATION_SEC="$DURATION_SEC" \
+                --dart-define=SOAK_COOLDOWN_SEC="$COOLDOWN_SEC" \
+                --dart-define=SOAK_FETCH_STUB=1 \
+                --dart-define=SOAK_RESET_MODE="$reset_mode" \
+                --dart-define=SOAK_DUMP_DIR="$run_dir"
+          done
+      - name: Upload soak metrics artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-metrics-${{ github.run_id }}
+          path: ${{ runner.temp }}/soak_dumps

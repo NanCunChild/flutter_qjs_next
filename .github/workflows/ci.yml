@@ -35,16 +35,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev
       - run: flutter pub get
-      - run: flutter analyze
-      # The tests load the plugin library from the example's Linux build.
+      - name: Analyze package and example
+        run: |
+          flutter analyze
+          (cd example && flutter pub get && flutter analyze)
+      - name: Build standalone test library
+        run: |
+          python3 scripts/build-test-lib.py --config Debug
+          python3 scripts/check-native-symbols.py build/test-lib/libflutter_qjs_next_plugin.so
       - name: Build example
         working-directory: example
         run: flutter build linux --debug
+      - name: Native FFI exports and hidden QuickJS symbols (example plugin)
+        run: python3 scripts/check-native-symbols.py example/build/linux/x64/debug/bundle/lib/libflutter_qjs_next_plugin.so
       - name: Test
         working-directory: example
-        run: flutter test
-      - name: Native FFI exports and hidden QuickJS symbols
-        run: python3 scripts/check-native-symbols.py example/build/linux/x64/debug/bundle/lib/libflutter_qjs_next_plugin.so
+        run: flutter test --exclude-tags=soak,benchmark
 
   windows:
     runs-on: windows-latest
@@ -59,6 +65,12 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+      - name: Build standalone test library
+        run: python scripts/build-test-lib.py --config Debug
+      - name: Test (Windows FFI & Isolate suite)
+        if: matrix.codec == 'default'
+        working-directory: example
+        run: flutter test --exclude-tags=soak,benchmark
       - name: Build example
         working-directory: example
         run: flutter build windows --debug
@@ -76,6 +88,12 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+      - name: Build standalone test library
+        run: python3 scripts/build-test-lib.py --config Debug
+      - name: Test (macOS FFI & Isolate suite)
+        if: matrix.codec == 'default'
+        working-directory: example
+        run: flutter test --exclude-tags=soak,benchmark
       - run: flutter config --enable-swift-package-manager
       - name: Build example (macOS)
         working-directory: example

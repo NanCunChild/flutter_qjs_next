@@ -226,7 +226,7 @@ flutter test test/leak_and_stress_test.dart
 | UI jank | Sync eval on UI isolate? Script size? |
 | Cross-tenant state | `resetMode` still `none`? Bridges re-registered? |
 | Pool `TimeoutException` | `maxSize`, work duration, `acquire` timeout |
-| Slow large results | Still using `eval` instead of `evalJson` / TypedArray? |
+| Slow large results | Using `evalJson` instead of `eval` (native binary wire codec) on `QuickJsRuntime`, deep object graphs via `eval` instead of `evalJson` / `evalJsonBatch` across `JsIsolateRuntime`, or `number[]` instead of `TypedArray` / `TypedData`? |
 
 ---
 
