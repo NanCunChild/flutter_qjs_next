@@ -11,9 +11,26 @@ status=0
 for platform in ios macos
 do
   sources="$root/$platform/flutter_qjs_next/Sources/flutter_qjs_next"
-  for file in ffi.cpp ffi.h
+  # Compare the bridge's ffi*.cpp / ffi*.h files in both directions so a
+  # file added to, renamed in, or removed from cxx/ cannot go unnoticed.
+  for file in "$root"/cxx/ffi*.cpp "$root"/cxx/ffi*.h
   do
-    cmp "$root/cxx/$file" "$sources/$file" || status=1
+    name=$(basename "$file")
+    if [ -e "$sources/$name" ]; then
+      cmp "$file" "$sources/$name" || status=1
+    else
+      printf '%s\n' "$sources/$name: missing (present in cxx/)"
+      status=1
+    fi
+  done
+  for file in "$sources"/ffi*.cpp "$sources"/ffi*.h
+  do
+    [ -e "$file" ] || continue
+    name=$(basename "$file")
+    if [ ! -e "$root/cxx/$name" ]; then
+      printf '%s\n' "$file: stale (not present in cxx/)"
+      status=1
+    fi
   done
   # -r also reports files present on only one side.
   diff -rq "$root/cxx/quickjs" "$sources/quickjs" || status=1

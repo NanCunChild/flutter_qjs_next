@@ -3,7 +3,8 @@
 
 # Sets the minimum version of CMake required to build the native library.
 
-cmake_minimum_required(VERSION 3.4.1)
+# 3.13: target_link_options below and cxx/quickjs.cmake require it.
+cmake_minimum_required(VERSION 3.13)
 set(JNI_LIB_NAME flutter_qjs_next)
 
 # Creates and names a library, sets it as either STATIC
@@ -20,7 +21,7 @@ add_library( # Sets the name of the library.
              SHARED
 
              # Provides a relative path to your source file(s).
-             ${CXX_LIB_DIR}/ffi.cpp )
+             ${QJS_FFI_SOURCES} )
 
 set_target_properties(${JNI_LIB_NAME} PROPERTIES CXX_VISIBILITY_PRESET hidden)
 

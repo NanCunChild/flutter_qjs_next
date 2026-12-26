@@ -4,8 +4,13 @@ fi
 
 mkdir ./cxx
 
-sed 's/\#include \"quickjs\/quickjs.h\"/\#include \"quickjs.h\"/g' ../cxx/ffi.h > ./cxx/ffi.h
-cp ../cxx/ffi.cpp ./cxx/ffi.cpp
+# Every bridge translation unit and internal header (ffi*.cpp / ffi*.h). The
+# QuickJS headers are flattened into ./cxx below, so rewrite the one nested
+# include path.
+for file in ../cxx/ffi*.cpp ../cxx/ffi*.h
+do
+  sed 's/\#include \"quickjs\/quickjs.h\"/\#include \"quickjs.h\"/g' "$file" > "./cxx/$(basename "$file")"
+done
 
 cp -r ../cxx/quickjs/* ./cxx
 

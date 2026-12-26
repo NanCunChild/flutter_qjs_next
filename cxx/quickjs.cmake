@@ -29,6 +29,20 @@ endif()
 set(FLUTTER_QJS_CUSTOM_CODEC_HEADER "${QJS_CUSTOM_CODEC_HEADER_PATH}"
     CACHE FILEPATH "Optional host-provided QuickJS codec header" FORCE)
 
+# Native bridge translation units, shared by every platform's plugin target
+# (Android / Linux / Windows CMake and the codec build probe). The Apple
+# Swift Package and CocoaPods builds compile every cxx/*.cpp automatically.
+set(QJS_FFI_SOURCES
+    ${CXX_LIB_DIR}/ffi.cpp
+    ${CXX_LIB_DIR}/ffi_eval_cache.cpp
+    ${CXX_LIB_DIR}/ffi_fast_bridge.cpp
+    ${CXX_LIB_DIR}/ffi_host_channel.cpp
+    ${CXX_LIB_DIR}/ffi_metrics.cpp
+    ${CXX_LIB_DIR}/ffi_module_slot.cpp
+    ${CXX_LIB_DIR}/ffi_pool.cpp
+    ${CXX_LIB_DIR}/ffi_web_natives.cpp
+)
+
 # quickjs
 set(QUICK_JS_LIB_DIR ${CXX_LIB_DIR}/quickjs)
 file (STRINGS "${QUICK_JS_LIB_DIR}/VERSION.txt" QUICKJS_VERSION)
@@ -51,9 +65,10 @@ endif()
 target_compile_options(quickjs PRIVATE "-DCONFIG_VERSION=\"${QUICKJS_VERSION}\"")
 # DUMP_LEAKS enables runtime leak detection asserts; only in Debug builds.
 target_compile_options(quickjs PRIVATE "$<$<CONFIG:Debug>:-DDUMP_LEAKS>")
-# Ensure non-Debug GCC/Clang builds (notably Android NDK) optimize QuickJS at -O3.
+# Ensure non-Debug GCC/Clang/AppleClang builds (notably Android NDK) optimize
+# QuickJS at -O3.
 target_compile_options(quickjs PRIVATE
-    "$<$<AND:$<NOT:$<CONFIG:Debug>>,$<OR:$<C_COMPILER_ID:GNU>,$<C_COMPILER_ID:Clang>>>:-O3>")
+    "$<$<AND:$<NOT:$<CONFIG:Debug>>,$<OR:$<C_COMPILER_ID:GNU>,$<C_COMPILER_ID:Clang>,$<C_COMPILER_ID:AppleClang>>>:-O3>")
 
 if(MSVC)
     # https://github.com/ekibun/flutter_qjs/issues/7
