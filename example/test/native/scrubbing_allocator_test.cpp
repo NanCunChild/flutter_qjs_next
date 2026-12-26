@@ -1,6 +1,15 @@
-/* Include the implementation to test its private allocator table. Linker
- * wrapping observes bytes BEFORE libc free, avoiding reads of freed memory. */
+/* Include every bridge translation unit to test their private allocator
+ * tables and pool state (a unity build also proves the TUs share no colliding
+ * internal names). Linker wrapping observes bytes BEFORE libc free, avoiding
+ * reads of freed memory. Keep in sync with QJS_FFI_SOURCES in quickjs.cmake. */
 #include "../../../cxx/ffi.cpp"
+#include "../../../cxx/ffi_eval_cache.cpp"
+#include "../../../cxx/ffi_fast_bridge.cpp"
+#include "../../../cxx/ffi_host_channel.cpp"
+#include "../../../cxx/ffi_metrics.cpp"
+#include "../../../cxx/ffi_module_slot.cpp"
+#include "../../../cxx/ffi_pool.cpp"
+#include "../../../cxx/ffi_web_natives.cpp"
 
 #include <cstdio>
 #include <cstdlib>
