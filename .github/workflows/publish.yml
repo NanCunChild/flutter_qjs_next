@@ -29,6 +29,26 @@ jobs:
           sh scripts/check-native-sync.sh
           sh scripts/check-package-metadata.sh
 
+      - name: Check release tag matches pubspec.yaml and CHANGELOG.md
+        if: github.ref_type == 'tag'
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          pubspec_version=$(awk '/^version:/ { print $2; exit }' pubspec.yaml)
+          if [ "$tag_version" != "$pubspec_version" ]; then
+            echo "Release tag ($GITHUB_REF_NAME) does not match pubspec.yaml version ($pubspec_version)." >&2
+            exit 1
+          fi
+          if ! grep -q "^## ${pubspec_version}\$" CHANGELOG.md; then
+            echo "CHANGELOG.md is missing a '## ${pubspec_version}' section." >&2
+            exit 1
+          fi
+
+      # Run before `flutter pub get` / `flutter analyze` / `flutter build` so
+      # Flutter SDK project migrators (e.g. Flutter 3.50+ rewriting
+      # analysis_options.yaml) cannot dirty the git worktree before dry-run.
+      - name: Validate pub.dev package archive
+        run: dart pub publish --dry-run
+
       - name: Check native codec build matrix and symbol boundary
         run: python3 scripts/check-codec-build.py
 
@@ -51,9 +71,6 @@ jobs:
       - name: Run full test suite
         working-directory: example
         run: flutter test --exclude-tags=soak,benchmark
-
-      - name: Validate pub.dev package archive
-        run: flutter pub publish --dry-run
 
   publish:
     needs: verify
