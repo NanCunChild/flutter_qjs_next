@@ -1105,6 +1105,14 @@ typedef struct QjsWireOutput {
     uint64_t memcpy_bytes;
 } QjsWireOutput;
 
+enum {
+    /* Return code from qjs_encode_wire when ext_ops->disallow_handles is set
+       and the graph contains a deferred handle, accessor/getter, Proxy, slow
+       array, or exotic object. No JS exception is thrown and all temporary
+       state is cleaned up so the caller can fall back to the generic path. */
+    QJS_WIRE_BAILOUT = -2,
+};
+
 typedef struct QjsWireExternalOps {
     void *opaque;
     uint8_t *(*alloc_ext)(void *opaque, size_t size, void **out_token,
@@ -1116,6 +1124,9 @@ typedef struct QjsWireExternalOps {
     JSFreeArrayBufferDataFunc *pooled_free_func;
     size_t steal_max_slack_bytes;
     int allow_steal;
+    /* When non-zero, abort early with QJS_WIRE_BAILOUT before emitting any
+       deferred handle or invoking any getter / Proxy / exotic property trap. */
+    int disallow_handles;
 } QjsWireExternalOps;
 
 #if defined(__GNUC__) || defined(__clang__)

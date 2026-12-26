@@ -462,5 +462,73 @@ int main()
         js_ext_buf_pool_drain();
     }
 
+    /* ---- js_host_arg_try_wire early bailout on handles, getters, and Proxies ---- */
+    {
+        static int64_t last_rec_kind = -1;
+        JSChannel *probe_chan = [](JSContext *, size_t type, void *argv) -> void * {
+            if (type == JSChannelType_METHON) {
+                void **data = static_cast<void **>(argv);
+                auto *recs = static_cast<HostArgRec *>(data[5]);
+                last_rec_kind = recs[0].kind;
+                return jsUNDEFINED();
+            }
+            return nullptr;
+        };
+        JSRuntime *rt = jsNewRuntimeEx(probe_chan, 1000, 0);
+        require(rt != nullptr, "bailout probe runtime creation failed");
+        JSContext *ctx = jsNewContext(rt);
+        require(ctx != nullptr, "bailout probe context creation failed");
+        JSValue *fd = jsUNDEFINED();
+        JSValue *cfn = jsNewCFunction(ctx, fd);
+        jsFreeValue(ctx, fd, 1);
+        require(jsSetGlobalProperty(ctx, "probe", cfn) >= 0, "setGlobal probe failed");
+
+        /* Pure plain object/array + nested TypedArray takes HOST_ARG_WIRE. */
+        last_rec_kind = -1;
+        eval(ctx, "probe({ a: 1, b: [1, 2, 3], c: new Uint8Array(16) })");
+        require(last_rec_kind == HOST_ARG_WIRE, "pure plain object did not take HOST_ARG_WIRE");
+
+        /* Numeric-key plain object without getters still takes HOST_ARG_WIRE. */
+        last_rec_kind = -1;
+        eval(ctx, "probe({ 0: 'zero', 1: 'one', tag: true })");
+        require(last_rec_kind == HOST_ARG_WIRE, "numeric-key plain object did not take HOST_ARG_WIRE");
+
+        /* Getter object bails out BEFORE executing getter (calls stays 0 in C probe). */
+        last_rec_kind = -1;
+        eval(ctx, "globalThis._gcalls = 0; probe({ get x() { globalThis._gcalls++; return 1; }, fn: () => 2 })");
+        require(last_rec_kind == HOST_ARG_SLOW, "getter+fn object did not bail out to HOST_ARG_SLOW");
+        JSValue *gc = jsEval(ctx, "globalThis._gcalls", 18, "check.js", 0);
+        require(gc && !jsIsException(gc) && jsToInt64(ctx, gc) == 0,
+                "getter was executed during speculative wire walk");
+        jsFreeValue(ctx, gc, 1);
+
+        /* Numeric key followed by getter also bails out without executing getter. */
+        last_rec_kind = -1;
+        eval(ctx, "globalThis._gcalls = 0; probe({ 0: 'a', get b() { globalThis._gcalls++; return 2; } })");
+        require(last_rec_kind == HOST_ARG_SLOW, "numeric-key + getter did not bail out to HOST_ARG_SLOW");
+        gc = jsEval(ctx, "globalThis._gcalls", 18, "check.js", 0);
+        require(gc && !jsIsException(gc) && jsToInt64(ctx, gc) == 0,
+                "getter after numeric key was executed during speculative wire walk");
+        jsFreeValue(ctx, gc, 1);
+
+        /* Proxy bails out without running ownKeys / get traps. */
+        last_rec_kind = -1;
+        eval(ctx, "globalThis._pcalls = 0; probe(new Proxy({ a: 1 }, { ownKeys(t) { globalThis._pcalls++; return Reflect.ownKeys(t); } }))");
+        require(last_rec_kind == HOST_ARG_SLOW, "Proxy did not bail out to HOST_ARG_SLOW");
+        gc = jsEval(ctx, "globalThis._pcalls", 18, "check.js", 0);
+        require(gc && !jsIsException(gc) && jsToInt64(ctx, gc) == 0,
+                "Proxy ownKeys trap ran during speculative wire walk");
+        jsFreeValue(ctx, gc, 1);
+
+        /* Array starting with a function bails out immediately to HOST_ARG_SLOW. */
+        last_rec_kind = -1;
+        eval(ctx, "(() => { const arr = [() => {}]; for (let i = 0; i < 10000; i++) arr.push(i); probe(arr); })()");
+        require(last_rec_kind == HOST_ARG_SLOW, "array starting with Function did not bail out to HOST_ARG_SLOW");
+
+        require(!JS_HasException(ctx), "bailout left a pending JS exception");
+        jsFreeContext(ctx);
+        jsFreeRuntime(rt);
+    }
+
     std::puts("Scrubbing allocator checks passed");
 }

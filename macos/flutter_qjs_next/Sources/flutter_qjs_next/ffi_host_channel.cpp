@@ -196,13 +196,18 @@ extern "C"
         js_free_pooled_owned_buffer,
         0,
         0, /* never steal: argv belongs to the JS caller */
+        1, /* disallow_handles: bail out early on handles/getters/exotics */
     };
     QjsWireOutput wout;
     /* SIZE_MAX threshold: binary payloads are copied inline into the wire
        stream, so no external tokens need ownership handoff. */
-    if (qjs_encode_wire(ctx, v, dart_class_id,
-                        inline_base + *inline_used, inline_cap - *inline_used,
-                        SIZE_MAX, &ext_ops, &wout) < 0)
+    int wrc = qjs_encode_wire(ctx, v, dart_class_id,
+                              inline_base + *inline_used,
+                              inline_cap - *inline_used,
+                              SIZE_MAX, &ext_ops, &wout);
+    if (wrc == QJS_WIRE_BAILOUT)
+      return 0;
+    if (wrc < 0)
       return -1;
     if (wout.handle_count != 0) {
       for (uint32_t i = 0; i < wout.handle_count; ++i)

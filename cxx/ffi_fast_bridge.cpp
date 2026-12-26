@@ -415,6 +415,7 @@ extern "C"
             js_free_pooled_owned_buffer,
             64 * 1024,
             !(runtime && runtime->scrub_memory_on_free) ? 1 : 0,
+            0, /* allow deferred handles in fast result wire path */
         };
         QjsWireOutput wout;
         if (qjs_encode_wire(ctx, val, dart_class_id, payload, payload_cap,

@@ -58306,6 +58306,7 @@ typedef struct QjsWireEncoder {
     JSClassID dart_class_id;
     size_t external_copy_threshold;
     const QjsWireExternalOps *ext_ops;
+    int disallow_handles;
     QjsWireBuf buf;
     QjsWireObjMap obj_map;
     QjsWireAtomMap atom_map;
@@ -58548,6 +58549,8 @@ static inline int qjs_wire_emit_leaf(QjsWireEncoder *enc, JSValueConst val)
     }
     if (tag == JS_TAG_EXCEPTION)
         return -1;
+    if (enc->disallow_handles)
+        return QJS_WIRE_BAILOUT;
     {
         uint32_t hidx = 0;
         if (unlikely(qjs_wire_add_handle(enc, val, &hidx) < 0))
@@ -58564,7 +58567,8 @@ oom:
 }
 
 /* Returns 1 if a new container frame was pushed onto enc->frames, 0 if handled
-   inline, or -1 on exception / OOM. */
+   inline, QJS_WIRE_BAILOUT (-2) on clean early bailout (no exception), or -1
+   on exception / OOM. */
 static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val,
                                int ephemeral)
 {
@@ -58572,6 +58576,10 @@ static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val,
     int32_t tag = JS_VALUE_GET_TAG(val);
     if (tag != JS_TAG_OBJECT)
         return qjs_wire_emit_leaf(enc, val);
+
+    if (enc->disallow_handles &&
+        JS_VALUE_GET_OBJ(val)->class_id == JS_CLASS_PROXY)
+        return QJS_WIRE_BAILOUT;
 
     QjsObjectInfo info;
     if (unlikely(qjs_inspect_object(ctx, val, enc->dart_class_id, &info) < 0))
@@ -58706,6 +58714,8 @@ static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val,
 
     if (info.kind == QJS_OBJ_FUNCTION || info.kind == QJS_OBJ_ERROR ||
         info.kind == QJS_OBJ_PROMISE) {
+        if (enc->disallow_handles)
+            return QJS_WIRE_BAILOUT;
         uint32_t hidx = 0;
         if (unlikely(qjs_wire_add_handle(enc, val, &hidx) < 0))
             goto oom;
@@ -58800,6 +58810,8 @@ static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val,
             return 1;
         }
         /* Slow array / sparse array / Proxy wrapping Array */
+        if (enc->disallow_handles)
+            return QJS_WIRE_BAILOUT;
         JSValue len_val = JS_GetProperty(ctx, val, JS_ATOM_length);
         if (JS_IsException(len_val))
             return -1;
@@ -58845,16 +58857,29 @@ static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val,
                 continue;
             if (JS_AtomGetKind(ctx, atom) != JS_ATOM_KIND_STRING)
                 continue;
-            uint32_t num_key;
-            if ((prs[i].flags & JS_PROP_TMASK) != JS_PROP_NORMAL ||
-                JS_AtomIsArrayIndex(ctx, &num_key, atom)) {
+            if ((prs[i].flags & JS_PROP_TMASK) != JS_PROP_NORMAL) {
+                if (enc->disallow_handles)
+                    return QJS_WIRE_BAILOUT;
                 can_fast = 0;
                 break;
             }
+            uint32_t num_key;
+            if (JS_AtomIsArrayIndex(ctx, &num_key, atom)) {
+                can_fast = 0;
+                if (!enc->disallow_handles)
+                    break;
+                /* Keep scanning remaining shape properties so any getter or
+                   non-normal property triggers QJS_WIRE_BAILOUT before we
+                   fall into QJS_WFRAME_SLOW_OBJ. */
+                continue;
+            }
             enum_count++;
             int32_t vtag = JS_VALUE_GET_TAG(p->prop[i].u.value);
-            if (vtag == JS_TAG_OBJECT || vtag == JS_TAG_BIG_INT)
+            if (vtag == JS_TAG_OBJECT || vtag == JS_TAG_BIG_INT) {
+                if (enc->disallow_handles && vtag == JS_TAG_BIG_INT)
+                    return QJS_WIRE_BAILOUT;
                 all_leaves = 0;
+            }
         }
         if (can_fast) {
             if (unlikely(qjs_wire_buf_reserve(&enc->buf, 5) < 0))
@@ -58872,8 +58897,9 @@ static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val,
                         continue;
                     if (unlikely(qjs_wire_emit_key(enc, atom) < 0))
                         return -1;
-                    if (unlikely(qjs_wire_emit_leaf(enc, p->prop[i].u.value) < 0))
-                        return -1;
+                    int leaf_rc = qjs_wire_emit_leaf(enc, p->prop[i].u.value);
+                    if (unlikely(leaf_rc < 0))
+                        return leaf_rc;
                 }
                 return 0;
             }
@@ -58892,6 +58918,10 @@ static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val,
             }
             return 1;
         }
+    } else if (enc->disallow_handles) {
+        /* Exotic objects, Proxies, Map/Set/Date/RegExp, etc. may invoke traps
+           or require generic conversion; bail out cleanly without side effects. */
+        return QJS_WIRE_BAILOUT;
     }
 
     /* Slow object / exotic / Proxy / array-index keys / getters */
@@ -58940,6 +58970,7 @@ int qjs_encode_wire(JSContext *ctx, JSValueConst root, JSClassID dart_class_id,
     enc.dart_class_id = dart_class_id;
     enc.external_copy_threshold = external_copy_threshold;
     enc.ext_ops = ext_ops;
+    enc.disallow_handles = (ext_ops && ext_ops->disallow_handles) ? 1 : 0;
     enc.buf.data = inline_buf;
     enc.buf.len = 0;
     enc.buf.cap = inline_cap;
@@ -58952,9 +58983,13 @@ int qjs_encode_wire(JSContext *ctx, JSValueConst root, JSClassID dart_class_id,
     enc.frame_cap = 32;
 
     uint32_t poll_tick = 0;
+    int fail_rc = -1;
     int root_ephemeral = (ext_ops && ext_ops->allow_steal) ? 1 : 0;
-    if (qjs_wire_emit_value(&enc, root, root_ephemeral) < 0)
+    int root_rc = qjs_wire_emit_value(&enc, root, root_ephemeral);
+    if (root_rc < 0) {
+        fail_rc = root_rc;
         goto fail;
+    }
 
     while (enc.frame_len > 0) {
         if (unlikely((++poll_tick & 4095) == 0)) {
@@ -58982,8 +59017,10 @@ int qjs_encode_wire(JSContext *ctx, JSValueConst root, JSClassID dart_class_id,
                 int rc = qjs_wire_emit_value(&enc, child, child_ephemeral);
                 if (child_owned)
                     JS_FreeValue(ctx, child);
-                if (unlikely(rc < 0))
+                if (unlikely(rc < 0)) {
+                    fail_rc = rc;
                     goto fail;
+                }
                 if (rc > 0) {
                     pushed = 1;
                     break;
@@ -59006,8 +59043,10 @@ int qjs_encode_wire(JSContext *ctx, JSValueConst root, JSClassID dart_class_id,
                     goto fail;
                 int rc = qjs_wire_emit_value(&enc, child, 0);
                 JS_FreeValue(ctx, child);
-                if (unlikely(rc < 0))
+                if (unlikely(rc < 0)) {
+                    fail_rc = rc;
                     goto fail;
+                }
                 if (rc > 0) {
                     pushed = 1;
                     break;
@@ -59049,8 +59088,10 @@ int qjs_encode_wire(JSContext *ctx, JSValueConst root, JSClassID dart_class_id,
                 int rc = qjs_wire_emit_value(&enc, child, child_ephemeral);
                 if (child_owned)
                     JS_FreeValue(ctx, child);
-                if (unlikely(rc < 0))
+                if (unlikely(rc < 0)) {
+                    fail_rc = rc;
                     goto fail;
+                }
                 if (rc > 0) {
                     pushed = 1;
                     break;
@@ -59077,8 +59118,10 @@ int qjs_encode_wire(JSContext *ctx, JSValueConst root, JSClassID dart_class_id,
                     goto fail;
                 int rc = qjs_wire_emit_value(&enc, child, 0);
                 JS_FreeValue(ctx, child);
-                if (unlikely(rc < 0))
+                if (unlikely(rc < 0)) {
+                    fail_rc = rc;
                     goto fail;
+                }
                 if (rc > 0) {
                     pushed = 1;
                     break;
@@ -59140,7 +59183,7 @@ fail:
     qjs_wire_atom_map_free(ctx, &enc.atom_map);
     if (enc.frames_is_heap)
         qjs_wire_libc_free(enc.frames);
-    return -1;
+    return fail_rc;
 }
 
 int qjs_steal_array_buffer(JSContext *ctx, JSValueConst val, size_t min_bytes,

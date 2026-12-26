@@ -18,7 +18,8 @@ void main() {
       js.dispose();
     });
 
-    test('getters returning fresh objects do not alias via LIFO pointer ABA', () {
+    test('getters returning fresh objects do not alias via LIFO pointer ABA',
+        () {
       // Without pinning in QjsWireObjMap, getter `a` returns a fresh `{x:1}`
       // that is freed immediately after emitting `a`, so getter `b`'s `{y:2}`
       // reuses the exact same JSObject* address and emits BACKREF to `a`.
@@ -37,7 +38,9 @@ void main() {
       expect(identical(result['b'], result['c']), isFalse);
     });
 
-    test('many sequential getters returning fresh objects stay distinct and leak-free', () {
+    test(
+        'many sequential getters returning fresh objects stay distinct and leak-free',
+        () {
       js.runGC();
       final baselineObjs = js.getMemoryUsage()!.objCount;
 
@@ -68,14 +71,16 @@ void main() {
       expect(afterObjs, lessThanOrEqualTo(baselineObjs + 16));
     });
 
-    test('host callback argument wire path also prevents getter ABA', () {
+    test(
+        'host callback argument fallback path executes getters once and prevents getter ABA',
+        () {
       Map? captured;
       final install =
           js.eval('(fn) => { globalThis.capture = fn; }') as JsInvokable;
       try {
         install.invoke([
           (dynamic obj) {
-            captured = obj as Map;
+            captured = Map.of(obj as Map);
             return 'ok';
           },
         ]);
@@ -83,18 +88,30 @@ void main() {
         install.dispose();
       }
 
-      final status = js.eval('''
-        capture({
-          get a() { return { x: 1 }; },
-          get b() { return { y: 2 }; },
-          get c() { return { z: 3 }; },
-        })
+      js.runGC();
+      final baselineObjs = js.getMemoryUsage()!.objCount;
+
+      final calls = js.eval('''
+        (() => {
+          let calls = 0;
+          const status = capture({
+            get a() { calls++; return { x: 1 }; },
+            get b() { calls++; return { y: 2 }; },
+            get c() { calls++; return { z: 3 }; },
+          });
+          if (status !== 'ok') throw new Error('bad status: ' + status);
+          return calls;
+        })()
       ''');
-      expect(status, 'ok');
+      expect(calls, 3);
       expect(captured, isNotNull);
       expect(captured!['a'], {'x': 1});
       expect(captured!['b'], {'y': 2});
       expect(captured!['c'], {'z': 3});
+
+      js.runGC();
+      final afterObjs = js.getMemoryUsage()!.objCount;
+      expect(afterObjs, lessThanOrEqualTo(baselineObjs + 16));
     });
 
     test('Proxy with dynamic ephemeral keys does not alias via JSAtom ABA', () {
@@ -140,7 +157,9 @@ void main() {
       }
     });
 
-    test('true shared references and cycles still preserve identity and do not leak', () {
+    test(
+        'true shared references and cycles still preserve identity and do not leak',
+        () {
       js.runGC();
       final baselineObjs = js.getMemoryUsage()!.objCount;
 
@@ -163,7 +182,9 @@ void main() {
       expect(afterObjs, lessThanOrEqualTo(baselineObjs + 16));
     });
 
-    test('ephemeral TypedArray steal inside object container still works cleanly', () {
+    test(
+        'ephemeral TypedArray steal inside object container still works cleanly',
+        () {
       js.runGC();
       final baselineObjs = js.getMemoryUsage()!.objCount;
 
@@ -189,7 +210,9 @@ void main() {
   });
 
   group('Eval cache, host callback, and VM cur_pc hardening', () {
-    test('long filenames (> 1024 chars) bypass eval cache cleanly without leaking', () {
+    test(
+        'long filenames (> 1024 chars) bypass eval cache cleanly without leaking',
+        () {
       final js = QuickJsRuntime(webApis: const JsWebApis.none());
       addTearDown(js.dispose);
 
@@ -200,7 +223,8 @@ void main() {
       js.runGC();
     });
 
-    test('string indexing under tight memoryLimit catches exception cleanly', () {
+    test('string indexing under tight memoryLimit catches exception cleanly',
+        () {
       final js = QuickJsRuntime(
         memoryLimit: 256 * 1024,
         webApis: const JsWebApis.none(),
@@ -228,11 +252,13 @@ void main() {
       expect(res, 'caught');
     });
 
-    test('host callback fast-return HostRet works for primitives and strings', () {
+    test('host callback fast-return HostRet works for primitives and strings',
+        () {
       final js = QuickJsRuntime(webApis: const JsWebApis.none());
       addTearDown(js.dispose);
 
-      final install = js.eval('(fn) => { globalThis.echo = fn; }') as JsInvokable;
+      final install =
+          js.eval('(fn) => { globalThis.echo = fn; }') as JsInvokable;
       try {
         install.invoke([(dynamic x) => x]);
       } finally {
@@ -245,6 +271,176 @@ void main() {
       expect(js.eval('echo(null)'), isNull);
       expect(js.eval('echo("hello")'), 'hello');
       expect(js.eval('echo("你好世界")'), '你好世界');
+    });
+  });
+
+  group('Phase C3: host-arg wire early bailout on handles and getters', () {
+    late QuickJsRuntime js;
+
+    setUp(() {
+      js = QuickJsRuntime(
+        callTimeout: const Duration(seconds: 5),
+        webApis: const JsWebApis.none(),
+      );
+    });
+
+    tearDown(() {
+      js.dispose();
+    });
+
+    test(
+        'object with getter and function executes getter once and keeps fn callable',
+        () {
+      int? observedX;
+      int? fnResult;
+      final install =
+          js.eval('(fn) => { globalThis.take = fn; }') as JsInvokable;
+      try {
+        install.invoke([
+          (dynamic obj) {
+            final map = obj as Map;
+            observedX = map['x'] as int;
+            final fn = map['fn'] as JsInvokable;
+            try {
+              fnResult = fn.invoke(const []) as int;
+            } finally {
+              fn.dispose();
+            }
+            return 'done';
+          },
+        ]);
+      } finally {
+        install.dispose();
+      }
+
+      final calls = js.eval('''
+        (() => {
+          let calls = 0;
+          const res = take({
+            get x() { calls++; return 1; },
+            fn: () => 2,
+          });
+          if (res !== 'done') throw new Error('bad res: ' + res);
+          return calls;
+        })()
+      ''');
+
+      expect(calls, 1);
+      expect(observedX, 1);
+      expect(fnResult, 2);
+    });
+
+    test(
+        'object with plain prop and side-effecting getter executes getter once',
+        () {
+      Map? captured;
+      final install =
+          js.eval('(fn) => { globalThis.take = fn; }') as JsInvokable;
+      try {
+        install.invoke([
+          (dynamic obj) {
+            captured = Map.of(obj as Map);
+            return captured!['sideEffect'];
+          },
+        ]);
+      } finally {
+        install.dispose();
+      }
+
+      final result = js.eval('''
+        (() => {
+          let calls = 0;
+          const ret = take({
+            a: 1,
+            get sideEffect() { calls++; return 'ok'; },
+          });
+          return { calls, ret };
+        })()
+      ''') as Map;
+
+      expect(result['calls'], 1);
+      expect(result['ret'], 'ok');
+      expect(captured, {'a': 1, 'sideEffect': 'ok'});
+    });
+
+    test(
+        'large pure-data object/array/TypedArray still uses fast wire path cleanly without leaks',
+        () {
+      final install =
+          js.eval('(fn) => { globalThis.sumData = fn; }') as JsInvokable;
+      try {
+        install.invoke([
+          (dynamic obj) {
+            final map = obj as Map;
+            final items = map['items'] as List;
+            final bytes = map['bytes'] as Uint8List;
+            return items.length +
+                bytes.length +
+                bytes[0] +
+                bytes[bytes.length - 1];
+          },
+        ]);
+      } finally {
+        install.dispose();
+      }
+
+      js.eval('''
+        globalThis.runPure = () => {
+          const items = [];
+          for (let i = 0; i < 500; i++) items.push({ i, v: i * 2 });
+          const bytes = new Uint8Array(256);
+          bytes[0] = 7;
+          bytes[255] = 9;
+          return sumData({ items, bytes });
+        };
+      ''');
+
+      expect(js.eval('runPure()'), 500 + 256 + 7 + 9);
+      js.runGC();
+      final baselineObjs = js.getMemoryUsage()!.objCount;
+      for (var i = 0; i < 20; i++) {
+        expect(js.eval('runPure()'), 500 + 256 + 7 + 9);
+      }
+      js.runGC();
+      final afterObjs = js.getMemoryUsage()!.objCount;
+      expect(afterObjs, lessThanOrEqualTo(baselineObjs + 16));
+    });
+
+    test(
+        'large array starting with Function bails out cleanly without leaking refs',
+        () {
+      final install =
+          js.eval('(fn) => { globalThis.takeArr = fn; }') as JsInvokable;
+      try {
+        install.invoke([
+          (dynamic arr) {
+            final list = arr as List;
+            final fn = list[0] as JsInvokable;
+            final v = fn.invoke(const [41]) as int;
+            return v + list.length;
+          },
+        ]);
+      } finally {
+        install.dispose();
+      }
+
+      js.eval('''
+        globalThis.runFnArr = () => {
+          const arr = [(x) => x + 1];
+          for (let i = 0; i < 10000; i++) arr.push(i);
+          return takeArr(arr);
+        };
+      ''');
+
+      expect(js.eval('runFnArr()'), 42 + 10001);
+      js.runGC();
+      final baselineObjs = js.getMemoryUsage()!.objCount;
+      for (var i = 0; i < 5; i++) {
+        expect(js.eval('runFnArr()'), 42 + 10001);
+      }
+      js.runGC();
+      final afterObjs = js.getMemoryUsage()!.objCount;
+      expect(afterObjs, lessThanOrEqualTo(baselineObjs + 16));
     });
   });
 }
