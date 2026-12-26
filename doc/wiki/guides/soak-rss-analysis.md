@@ -1,4 +1,4 @@
-# Soak RSS analysis (2026-07, updated 2026-09-19)
+# Soak RSS analysis (2026-07, updated 2026-12)
 
 **English** · [简体中文](soak-rss-analysis.zh-CN.md)
 
@@ -58,10 +58,12 @@ Open charts: `soak_profiles/report/index.html`, `20260722T114650Z/report/index.h
 | Field | Use |
 |-------|-----|
 | `rss` / `procMemory.Private_Dirty` / `Pss` | Process residency |
+| `nativeHeap.arena` / `inUse` / `free` / `mmapped` | Native C allocator (`mallinfo2`) residency vs Dart heap |
+| `fds` / `web.fetchOps` / `web.fetchBytes` | Open file descriptors and HTTP fetch throughput |
 | `engines[].qjs.mallocSize` / `memoryUsedSize` | Live QuickJS heap (sum across pool) |
 | `engines[].dartRefs` | Dart-side refs for engines |
 | `bridge.allocCalls` / `freeCalls` / `allocBytes` | Native bridge buffer accounting |
-| `pool.resetCount` | Reset-on-release count |
+| `pool.resetCount` / `resetMode` | Pool reset count and mode (`none`, `soft`, `hard`) |
 | `opCounts` | Per-op-kind totals |
 | `errors` | Must stay 0 |
 
@@ -260,10 +262,14 @@ every aborted request retained its response graph — 6682 live handlers after
 10 k requests. `_startSoakServer` now watches `response.done` and bounds
 `flush()`/`close()`, which keeps live handlers bounded.
 
-**Implication for callers:** `AbortController` on `fetch` costs process memory
-per abort that this package cannot reclaim. When a workload aborts at a high
-rate, prefer cancelling `response.body` (or letting the response finish) over
-`AbortController.abort()`, and budget RSS for it when neither is possible.
+**Implication for callers (pre-2.2.1+):** On 1.5.0, `AbortController` on `fetch`
+triggered `HttpClientRequest.abort()` even after response headers had arrived,
+retaining ~40 KB per aborted request in `dart:io`.
+> **Resolved in 2.2.1+ (`caa8656`).** `_HttpClientFetchHandler` now tracks
+> `headersReceived` after `await httpRequest.close()` and cancels the response
+> body `StreamSubscription` instead of calling `httpRequest.abort()` once
+> response headers have arrived; see
+> [Update 2026-12 (2.2.1+)](#update-2026-12-221--fetchabort-rss-leak-eliminated--v221-hot-path-verification).
 
 ### Re-running the attribution
 
@@ -366,6 +372,43 @@ pre-1.5.0 state; read them as history.
 
 ---
 
+## Update 2026-12 (2.2.1+) — `fetchAbort` RSS leak eliminated & v2.2.1+ hot-path verification
+
+### Root cause and fix for `fetchAbort`
+
+In the 2026-09-17 attribution above, `op:fetchAbort` grew at **5.12 MB/s** (~40 KB retained per aborted request in `dart:io`), whereas cancelling the response body subscription (`CONTROL_MODE=cancel` / `cancelpaused`) plateaued cleanly at ~223–228 MB.
+
+Inspection of `lib/src/web/src/fetch_host.dart` (`_HttpClientFetchHandler.call`) showed why:
+
+1. **Unconditional `httpRequest.abort()` after response headers arrived**: `request.onAbort.then((_) => httpRequest.abort())` remained armed after `final response = await httpRequest.close()` had already resolved. Because `op:fetchAbort` aborts 5–24 ms into a streaming `/slow` response (after response headers are already delivered), `_FetchHost` was calling `HttpClientRequest.abort()` instead of simply cancelling the active `HttpClientResponse` stream subscription.
+2. **Unbounded `drain<void>()` and redirect hop pinning**: Discarded redirect or post-abort bodies called `response.body.drain<void>()` (downloading unread bytes instead of cancelling the subscription), and multi-hop redirects accumulated `onAbort` closures across prior hops.
+
+**Fix (`caa8656`)**:
+
+- `_HttpClientFetchHandler` now marks `headersReceived = true` immediately when `await httpRequest.close()` completes and uses a per-hop abort listener detached in `finally`. If `AbortSignal` fires *before* response headers arrive (during DNS/TCP connect or request body upload), `httpRequest.abort()` still aborts the in-flight connection immediately; once response headers have arrived, the abort listener returns without calling `httpRequest.abort()`, letting `_FetchHost` cancel the response `StreamSubscription` cleanly.
+- Non-delivered response bodies (post-abort, `redirect: 'error'`, redirect hop bodies, `maxRedirects` exceeded) now cancel immediately via `_discardBody` (`listen` + `cancel()`) rather than `drain<void>()`.
+
+### Verification matrix (60 s active + 15 s cooldown, Linux x64 debug build)
+
+Harness: `poolSize=4`, `workers=16`, `opsPerBurst=8`, `SOAK_DURATION_SEC=60`, `SOAK_COOLDOWN_SEC=15`, native debug library built at `584ca57` (`flutter test test/soak_stress_test.dart`).
+
+| Workload | Reset mode | Ops (60 s) | Ops/s | Errors | Baseline RSS | RSS @ 30 s | Peak RSS | Post-cooldown RSS | `nativeHeap` (`arena` / `inUse`) | Σ QJS `mallocSize` | `dartRefs` (4 engines) | FDs (end / base) | Bridge (`alloc == free`) |
+|----------|------------|-----------:|------:|-------:|-------------:|-----------:|---------:|------------------:|---------------------------------:|-------------------:|-----------------------:|-----------------:|-------------------------:|
+| `op:fetchAbort` (`SOAK_FETCH_STUB=1`) | `hard` | 14,464 | 241.1 | 0 | 124.33 MiB | 185.89 MiB | 195.84 MiB | **193.29 MiB** | 8.32 / 5.49 MiB | 2,644.6 KiB | `[18, 18, 18, 18]` | 91 / 91 | 0 / 0 |
+| `op:fetchAbort` (live loopback `HttpClient`) | `hard` | 13,461 | 224.3 | 0 | 126.10 MiB | 232.75 MiB | 246.41 MiB | **236.04 MiB** | 13.64 / 5.99 MiB | 2,644.6 KiB | `[18, 18, 18, 18]` | 91 / 92 | 0 / 0 |
+| `mixed_all` (core + Web L0/L1/L2 live HTTP) | `soft` | 51,001 | 850.0 | 0 | 126.49 MiB | 230.61 MiB | 240.41 MiB | **228.99 MiB** | 19.56 / 7.27 MiB | 2,644.7 KiB | `[18, 18, 18, 18]` | 91 / 92 | 22,729 / 22,729 |
+| `isolate_churn` (`JsIsolateRuntime` + 32 KiB IPC + `webApis`) | `hard` | 38,697 | 645.0 | 0 | 124.34 MiB | 235.72 MiB | 246.59 MiB | **233.95 MiB** | 46.02 / 6.54 MiB | 1,038.2 KiB | `[7, 7, 7, 7]` | 91 / 91 | 38,697 / 38,697 |
+| `v2_all` (all five v2.2.1+ hot paths) | `hard` | 156,942 | 2,615.7 | 0 | 124.54 MiB | 222.44 MiB | 230.13 MiB | **226.21 MiB** | 28.93 / 5.50 MiB | 1,038.7 KiB | `[7, 7, 7, 7]` | 91 / 91 | 12,347 / 12,347 |
+
+Key observations:
+
+1. **`fetchAbort` 5.12 MB/s leak is eliminated**: On the pre-fix code, 13,461 live `fetchAbort` operations retained ~538 MB above baseline (~665+ MB total RSS). With the `headersReceived` guard, live `op:fetchAbort` peaks at **246.41 MiB** and settles to **236.04 MiB** after cooldown (just +3.29 MiB above its 30 s warm-up mark), while all in-flight loopback sockets close cleanly back to baseline (**91 vs 92 FDs**). The stubbed control (`SOAK_FETCH_STUB=1`, 14,464 ops) settles at **193.29 MiB** with **91 / 91 FDs**.
+2. **`mixed_all` under `JsResetMode.soft` plateaus cleanly**: Across 51,001 mixed operations (including 5,905 live `fetch` requests — 847 `fetchAbort` and 808 `fetchAbandoned` — and 28.0 MB of streamed payload), post-cooldown RSS (**228.99 MiB**) drops *below* the 30 s sample (**230.61 MiB**), with `allocCalls == freeCalls == 22,729` and zero FD growth (**91 / 92**).
+3. **`JsIsolateRuntime` lifecycle & precompiled Web APIs (`isolate_churn`)**: 38,697 full worker isolate spawn / `eval` / periodic `close()`+reopen / `dispose()` cycles (seeding precompiled `JsWebApis.standard()` bytecode and transferring 32 KiB `Uint8List` + non-zero-offset `Float64List` views zero-copy in both directions) complete at **645.0 isolate lifecycles/s** with 0 errors, post-cooldown RSS **233.95 MiB** (below the 30 s mark of 235.72 MiB), `nativeHeap.inUse` flat at **6.54 MiB** (confirming `releaseIsolateNativeScratch()` frees per-isolate native buffers on exit), and **91 / 91 FDs**.
+4. **Combined v2.2.1+ hot paths (`v2_all`)**: 156,942 operations (`37,417` `hostCallbacks`, `37,755` `wireNested`, `34,943` `evalCacheChurn`, `34,480` `vmHot`, and `12,347` `isolateChurn`) sustain **2,615.7 ops/s** with 0 errors, flat `nativeHeap.inUse` (**5.50 MiB**), `dartRefs` at **7** per idle engine, and post-cooldown RSS at **226.21 MiB**.
+
+---
+
 ## Test instructions
 
 Use **Flutter’s test harness** (plugin native library). Do **not** use bare `dart run` for these FFI plugin tests.
@@ -386,54 +429,64 @@ cd example
 flutter test test/soak_stress_test.dart
 ```
 
+`soak_stress_test.dart` is tagged `@Tags(['soak'])` and defaults to an auto-cleaned temporary dump directory under `Directory.systemTemp` when `SOAK_DUMP_DIR` is omitted, so running the smoke test never dirties the git working tree.
+
 ### Reproduce the local matrix
 
 ```bash
-# From repo root — matches soak_profiles/
+# Legacy 1 h matrix — matches soak_profiles/
 scripts/run-soak-ab.sh \
   --full-test \
   --profiles tiny,no_typed_array,dart_to_js \
   --duration 3600 \
   --rss-factor 128 \
-  --output soak_profiles
+  --output /tmp/soak_profiles
 
-# js_to_dart alone — matches 20260722T114650Z/
+# v2.2.1+ & Web API verification with soft reset and cooldown
 scripts/run-soak-ab.sh \
-  --profile js_to_dart \
-  --duration 3600 \
+  --full-test \
+  --profiles mixed_all,v2_all,isolate_churn \
+  --reset-mode soft \
+  --duration 300 \
+  --cooldown 30 \
   --rss-factor 128 \
-  --output 20260722T_js_to_dart \
-  --plot
+  --output /tmp/soak_v2_verify
 ```
 
 ### Single profile A/B
 
 ```bash
-scripts/run-soak-ab.sh --profile tiny --duration 3600 --rss-factor 128 --output soak_tiny --plot
-scripts/run-soak-ab.sh --profile dart_to_js --duration 3600 --rss-factor 128 --output soak_d2j --plot
+scripts/run-soak-ab.sh --profile tiny --duration 3600 --rss-factor 128 --output /tmp/soak_tiny --plot
+scripts/run-soak-ab.sh --profile v2_all --reset-mode ab --duration 600 --cooldown 30 --output /tmp/soak_v2_ab --plot
 ```
 
-Profiles: `all`, `tiny`, `no_typed_array`, `dart_to_js`, `js_to_dart`, `typed_array`.
+Profiles:
+- Core / legacy: `all`, `tiny`, `no_typed_array`, `dart_to_js`, `js_to_dart`, `typed_array`
+- v2.2.1+ hot paths: `host_callbacks`, `wire_nested`, `eval_cache_churn`, `vm_hot`, `isolate_churn`, `v2_all`
+- Web APIs: `web_core`, `web_url`, `web_encoding`, `web_blob`, `web_streams`, `web_crypto`, `web_fetch`, `web_all`, `mixed_all`
+- Single op: `op:<opName>` (e.g. `op:fetchAbort`, `op:isolateChurn`)
 
 ### Plot existing dumps
 
 ```bash
-scripts/run-soak-ab.sh --plot-only soak_profiles
-scripts/run-soak-ab.sh --plot-only 20260722T114650Z
+scripts/run-soak-ab.sh --plot-only /tmp/soak_v2_verify
 # or
-python3 scripts/plot-soak-metrics.py --root soak_profiles --output soak_profiles/report
+python3 scripts/plot-soak-metrics.py --root /tmp/soak_v2_verify --output /tmp/soak_v2_verify/report
 python3 scripts/plot-soak-metrics.py path/to/soak_metrics.jsonl -o report.html
 ```
 
-Open `…/report/index.html` (Chart.js CDN).
+Open `…/report/index.html` (Chart.js CDN). Reports plot RSS/PSS, C heap (`nativeHeap.arena` / `inUse` / `free` / `mmapped`), open `fds`, throughput, Web `fetchOps` / `fetchBytes`, QJS heap, pool stats, bridge counters, and op/bridge heatmaps.
 
 ### Common flags
 
 | Flag | Meaning |
 |------|---------|
-| `--profile NAME` | Workload profile |
-| `--duration SEC` | Per case wall time |
-| `--rss-factor N` | RSS limit / stop heuristic factor (128 used here) |
+| `--profile NAME` / `--profiles CSV` | Single profile or comma-separated matrix list |
+| `--reset-mode MODE` | `none`, `soft`, `hard`, or `ab` (`none` vs `hard`, default) |
+| `--duration SEC` | Per case active wall time |
+| `--cooldown SEC` | Post-load GC / socket drain cooldown window (`SOAK_COOLDOWN_SEC`) |
+| `--fetch-stub` | Serve `fetch` from an in-process stub (`SOAK_FETCH_STUB=1`) |
+| `--rss-factor N` | RSS limit / stop heuristic factor (128 used for 1 h runs) |
 | `--output DIR` | Artifact root |
 | `--plot` / `--no-plot` | HTML reports |
 | `--full-test` | Multi-profile matrix (plot on by default) |
@@ -446,22 +499,22 @@ See `scripts/run-soak-ab.sh --help` and each run’s `config.txt`.
 2. Last sample of each `**/soak_metrics.jsonl`:
    - `errors == 0`
    - when used: `bridge.allocCalls == bridge.freeCalls`
-   - Σ `engines[].qjs.mallocSize` not unbounded vs time
-3. RSS: start / end / peak; late-window slope; floor mins (HTML report or JSONL script).
-4. Compare **reset_on vs reset_off** for the same profile.
+   - `nativeHeap.inUse` and `fds` flat after cooldown
+   - Σ `engines[].qjs.mallocSize` and `dartRefs` not unbounded vs time
+3. RSS: baseline / 30 s+ warm-up / peak / post-cooldown; late-window slope (HTML report or JSONL script).
+4. Compare `resetMode` (`none` vs `soft` vs `hard`) for the same profile.
 
 ### Regression heuristics
 
 | Check | Pass if |
 |-------|---------|
 | Correctness | `errors=0`, exit 0 |
-| Bridge | `allocCalls == freeCalls` on dart_to_js |
-| QJS | Σ `mallocSize` not growing with ops on stable engines |
-| RSS baseline | **`tiny` + reset_off** ~1 h: small Δ, late slope ≈ 0 |
-| RSS reference | **`js_to_dart` + reset_off** also plateaus |
-| Stress context | `dart_to_js` / `no_typed_array` may climb; **fail** if QJS/bridge break, or tiny baseline stops plateauing |
+| Bridge | `allocCalls == freeCalls` across TypedArray / isolate paths |
+| Native & FDs | `nativeHeap.inUse` bounded; post-cooldown `fds` returns to baseline |
+| QJS & handles | Σ `mallocSize` and `dartRefs` stable on idle engines |
+| RSS baseline | **`tiny` + reset_off**, **`mixed_all` + soft**, and **`v2_all`**: plateau after warm-up; post-cooldown RSS near warm-up floor |
 
-Do **not** fail a build on absolute `dart_to_js` RSS alone without QJS/bridge context — host allocator and GC timing differ.
+Do **not** fail a build on absolute `dart_to_js` RSS alone without QJS/bridge/`nativeHeap` context — host allocator and Dart GC timing differ.
 
 ### Short unit / bridge tests
 
@@ -483,6 +536,7 @@ flutter test test/typed_array_test.dart
 | 2026-07-22 | `20260722T080602Z` | 1 h dart_to_js A/B; sawtooth + rising floor |
 | 2026-07-22 | **`soak_profiles/`** | Full 1 h tiny / no_typed_array / dart_to_js; **no_typed_array linear without TA** |
 | 2026-07-22 | **`20260722T114650Z/`** | Full 1 h js_to_dart; **reset_off plateaus** |
-| 2026-09-17 | `profile=all`, `web_fetch`, `op:<name>` | C heap flat; fetch growth is `dart:io` `abort()` (see Update 2026-09-17) |
+| 2026-09-17 | `profile=all`, `web_fetch`, `op:<name>` | C heap flat; fetch growth traced to `dart:io` `HttpClientRequest.abort()` (see Update 2026-09-17) |
 | 2026-09-19 | `profile=all` 1 h, `75f5289` vs `9634345` + 150 s A/B with heap snapshot | Non-fetch climb was `jsCall` queueing on the unlistened event-loop port; fixed, plateaus at ~207 MB |
 | 2026-09-19 | 10 min each on 1.5.0: `all` (A/B vs `75f5289`), `no_typed_array` ±reset, `dart_to_js`, `tiny` + reset | 2026-07 climbs gone; hard reset costs throughput, not RSS (see Re-run 2026-09-19) |
+| 2026-12-26 | 2.2.1+ (`584ca57`): `op:fetchAbort` (stub & live HTTP), `mixed_all` (`soft`), `isolate_churn`, `v2_all` (60 s + 15 s cooldown) | Guarding `HttpClientRequest.abort()` after response headers arrive eliminates the 5.12 MB/s `fetchAbort` leak; new v2.2.1+ bridge/VM/isolate hot-path profiles plateau with 0 errors and 0 FD/native leaks |

@@ -1,4 +1,4 @@
-# 浸泡测试 RSS 分析（2026-07，2026-09-19 更新）
+# 浸泡测试 RSS 分析（2026-07，2026-12 更新）
 
 [English](soak-rss-analysis.md) · **简体中文**
 
@@ -58,10 +58,12 @@ started_utc ≈ 2026-07-22T11:46–11:48Z  (all cases exit_status=0)
 | 字段 | 用途 |
 |-------|-----|
 | `rss` / `procMemory.Private_Dirty` / `Pss` | 进程驻留内存 |
+| `nativeHeap.arena` / `inUse` / `free` / `mmapped` | 原生 C 分配器（`mallinfo2`）驻留内存（用于区分原生堆与 Dart 堆） |
+| `fds` / `web.fetchOps` / `web.fetchBytes` | 打开的文件描述符与 HTTP fetch 吞吐计数 |
 | `engines[].qjs.mallocSize` / `memoryUsedSize` | 存活的 QuickJS 堆（池内求和） |
 | `engines[].dartRefs` | 引擎对应的 Dart 侧引用 |
 | `bridge.allocCalls` / `freeCalls` / `allocBytes` | 原生桥接缓冲区记账 |
-| `pool.resetCount` | 释放时重置（reset-on-release）次数 |
+| `pool.resetCount` / `resetMode` | 池释放重置次数与重置模式（`none`、`soft`、`hard`） |
 | `opCounts` | 按操作类型统计的总数 |
 | `errors` | 必须保持为 0 |
 
@@ -255,9 +257,9 @@ QuickJS 堆逐字节恒定（`mallocSize` 665 KB、`objCount` 840），桥接
 都会保留其响应图——10 k 次请求后有 6682 个存活处理程序。`_startSoakServer` 现在会监视
 `response.done` 并为 `flush()`/`close()` 设置上限，从而让存活处理程序保持有界。
 
-**对调用方的启示：** `fetch` 上的 `AbortController` 每次中止都会付出本包无法回收的进程内存代价。
-当工作负载以高频率中止时，优先取消 `response.body`（或让响应完成）而不是
-`AbortController.abort()`，当两者都不可行时要为其预留 RSS 预算。
+**对调用方的启示（2.2.1+ 之前）：** 在 1.5.0 上，`fetch` 的 `AbortController` 即使在响应头已到达后也会调用 `HttpClientRequest.abort()`，导致 `dart:io` 为每次中止保留约 40 KB 内存。
+> **已在 2.2.1+（`caa8656`）中根除。** `_HttpClientFetchHandler` 现在会在 `await httpRequest.close()` 返回后标记 `headersReceived = true`，一旦响应头到达便改为直接取消响应体 `StreamSubscription` 而不再调用 `httpRequest.abort()`；详见
+> [2026-12 更新（2.2.1+）](#update-2026-12-221)。
 
 ### 重新归因
 
@@ -354,6 +356,43 @@ dart run tool/heap_histogram.dart <printed VM service URI> 120
 
 ---
 
+## <a id="update-2026-12-221"></a>2026-12 更新（2.2.1+）——根除 `fetchAbort` RSS 泄漏与 v2.2.1+ 热路径实测验证
+
+### `fetchAbort` 根因与修复
+
+在上面的 2026-09-17 归因中，`op:fetchAbort` 曾以 **5.12 MB/s** 线性攀升（`dart:io` 每次中止请求保留约 40 KB），而直接取消响应流订阅的对照实验（`CONTROL_MODE=cancel` / `cancelpaused`）则平稳停留在 ~223–228 MB 平台期。
+
+排查 `lib/src/web/src/fetch_host.dart`（`_HttpClientFetchHandler.call`）定位到两个根因：
+
+1. **响应头到达后仍无条件调用 `httpRequest.abort()`**：即使 `final response = await httpRequest.close()` 已经返回响应头，`request.onAbort.then((_) => httpRequest.abort())` 监听依然生效。由于 `op:fetchAbort` 在 `/slow` 流式响应开始后 5–24 ms 触发中止（此时响应头早已到达），宿主调用了触发 `dart:io` 内存保留路径的 `HttpClientRequest.abort()`，而非仅取消 `HttpClientResponse` 流订阅。
+2. **无界 `drain<void>()` 与重定向跳点闭包滞留**：被丢弃的重定向响应或中止后迟到的响应调用了 `response.body.drain<void>()`（会继续拉取未读响应体字节而非立即取消订阅），且多跳重定向在 `operation.abort` 上累积了旧跳点的 `HttpClientRequest` 引用。
+
+**修复（`caa8656`）**：
+
+- `_HttpClientFetchHandler` 在 `await httpRequest.close()` 返回后立即标记 `headersReceived = true`，并为每一跳使用在 `finally` 中解绑的独立中止监听。若 `AbortSignal` 在响应头到达**之前**（DNS/TCP 建连或请求体上传阶段）触发，仍立即调用 `httpRequest.abort()` 中断连接；一旦响应头已到达，中止回调直接返回而不再调用 `httpRequest.abort()`，交由 `_FetchHost` 干净取消响应体 `StreamSubscription`。
+- 所有未交付给 JS 的响应体（中止后迟到响应、`redirect: 'error'`、重定向中间跳响应体、超出 `maxRedirects`）统一改用 `_discardBody`（`listen` 后立即 `cancel()`）替代无界 `drain<void>()`。
+
+### 实测验证矩阵（60 s 压测 + 15 s 冷却，Linux x64 debug 原生库）
+
+测试框架参数：`poolSize=4`、`workers=16`、`opsPerBurst=8`、`SOAK_DURATION_SEC=60`、`SOAK_COOLDOWN_SEC=15`，基于 `584ca57` 构建的 Linux x64 debug 原生库（`flutter test test/soak_stress_test.dart`）。
+
+| 工作负载 | 重置模式 | 操作数 (60 s) | Ops/s | 错误数 | 起始基线 RSS | 30 s 时 RSS | 峰值 RSS | 冷却后 RSS | `nativeHeap` (`arena` / `inUse`) | Σ QJS `mallocSize` | `dartRefs` (4 引擎) | FDs (结束 / 基线) | 桥接 (`alloc == free`) |
+|----------|----------|--------------:|------:|-------:|-------------:|------------:|---------:|-----------:|---------------------------------:|-------------------:|--------------------:|------------------:|-----------------------:|
+| `op:fetchAbort`（`SOAK_FETCH_STUB=1`） | `hard` | 14,464 | 241.1 | 0 | 124.33 MiB | 185.89 MiB | 195.84 MiB | **193.29 MiB** | 8.32 / 5.49 MiB | 2,644.6 KiB | `[18, 18, 18, 18]` | 91 / 91 | 0 / 0 |
+| `op:fetchAbort`（真实本地回环 `HttpClient`） | `hard` | 13,461 | 224.3 | 0 | 126.10 MiB | 232.75 MiB | 246.41 MiB | **236.04 MiB** | 13.64 / 5.99 MiB | 2,644.6 KiB | `[18, 18, 18, 18]` | 91 / 92 | 0 / 0 |
+| `mixed_all`（核心 + Web L0/L1/L2 真实 HTTP） | `soft` | 51,001 | 850.0 | 0 | 126.49 MiB | 230.61 MiB | 240.41 MiB | **228.99 MiB** | 19.56 / 7.27 MiB | 2,644.7 KiB | `[18, 18, 18, 18]` | 91 / 92 | 22,729 / 22,729 |
+| `isolate_churn`（`JsIsolateRuntime` + 32 KiB IPC + `webApis`） | `hard` | 38,697 | 645.0 | 0 | 124.34 MiB | 235.72 MiB | 246.59 MiB | **233.95 MiB** | 46.02 / 6.54 MiB | 1,038.2 KiB | `[7, 7, 7, 7]` | 91 / 91 | 38,697 / 38,697 |
+| `v2_all`（全部五类 v2.2.1+ 热路径） | `hard` | 156,942 | 2,615.7 | 0 | 124.54 MiB | 222.44 MiB | 230.13 MiB | **226.21 MiB** | 28.93 / 5.50 MiB | 1,038.7 KiB | `[7, 7, 7, 7]` | 91 / 91 | 12,347 / 12,347 |
+
+核心结论：
+
+1. **原 5.12 MB/s `fetchAbort` 泄漏已彻底根除**：修复前 13,461 次真实 `fetchAbort` 会额外滞留约 538 MB 内存（总 RSS 突破 665+ MB）。引入 `headersReceived` 守卫后，真实 HTTP `op:fetchAbort` 峰值仅为 **246.41 MiB**，15 s 冷却后回落至 **236.04 MiB**（仅比 30 s 预热水位高 3.29 MiB），且所有回环套接字在冷却后完全归还至基线（**91 vs 92 FDs**）。进程内桩对照（`SOAK_FETCH_STUB=1`，14,464 次操作）冷却后稳定在 **193.29 MiB**（**91 / 91 FDs**）。
+2. **`mixed_all` + `JsResetMode.soft` 平稳进入平台期**：51,001 次混合操作（含 5,905 次真实 `fetch` 请求——其中 847 次 `fetchAbort`、808 次 `fetchAbandoned`——及 28.0 MB 流式数据）零错误完成，冷却后 RSS（**228.99 MiB**）甚至低于 30 s 时的水位（**230.61 MiB**），桥接 `allocCalls == freeCalls == 22,729`，文件描述符零增长（**91 / 92**）。
+3. **`JsIsolateRuntime` 高频起停与预编译 Web API（`isolate_churn`）**：60 s 内完成 **38,697** 次完整后台 Isolate 创建 / `eval` / 周期性 `close()`+重开 / `dispose()` 循环（含预编译 `JsWebApis.standard()` 字节码缓存注入、双向 `32 KiB` `TransferableTypedData` 零拷贝传输及非零偏移 `Float64List` 子视图校验），吞吐达 **645.0 次 Isolate 生命周期/秒**，冷却后 RSS **233.95 MiB**（低于 30 s 时的 235.72 MiB），`nativeHeap.inUse` 稳定在 **6.54 MiB**（验证 worker 退出时 `releaseIsolateNativeScratch()` 完整释放每线程原生缓冲区），FDs **91 / 91**。
+4. **v2.2.1+ 全热路径组合（`v2_all`）**：156,942 次操作（`hostCallbacks` 37,417、`wireNested` 37,755、`evalCacheChurn` 34,943、`vmHot` 34,480、`isolateChurn` 12,347）稳定在 **2,615.7 ops/s**，0 错误，`nativeHeap.inUse` 仅 **5.50 MiB**，空闲引擎 `dartRefs` 恒为 **7**，冷却后 RSS 为 **226.21 MiB**。
+
+---
+
 ## 测试说明
 
 使用 **Flutter 的测试框架**（插件原生库）。这些 FFI 插件测试**不要**使用裸 `dart run`。
@@ -374,56 +413,66 @@ cd example
 flutter test test/soak_stress_test.dart
 ```
 
+`soak_stress_test.dart` 已标记 `@Tags(['soak'])`，且在未传入 `SOAK_DUMP_DIR` 时默认使用 `Directory.systemTemp` 下的自动清理临时目录，运行冒烟测试绝不会污染 git 工作树。
+
 ### 复现本地矩阵
 
 ```bash
-# From repo root — matches soak_profiles/
+# 传统 1 h 矩阵 — 对应 soak_profiles/
 scripts/run-soak-ab.sh \
   --full-test \
   --profiles tiny,no_typed_array,dart_to_js \
   --duration 3600 \
   --rss-factor 128 \
-  --output soak_profiles
+  --output /tmp/soak_profiles
 
-# js_to_dart alone — matches 20260722T114650Z/
+# v2.2.1+ 与 Web API 软重置 + 冷却期验证
 scripts/run-soak-ab.sh \
-  --profile js_to_dart \
-  --duration 3600 \
+  --full-test \
+  --profiles mixed_all,v2_all,isolate_churn \
+  --reset-mode soft \
+  --duration 300 \
+  --cooldown 30 \
   --rss-factor 128 \
-  --output 20260722T_js_to_dart \
-  --plot
+  --output /tmp/soak_v2_verify
 ```
 
 ### 单配置 A/B
 
 ```bash
-scripts/run-soak-ab.sh --profile tiny --duration 3600 --rss-factor 128 --output soak_tiny --plot
-scripts/run-soak-ab.sh --profile dart_to_js --duration 3600 --rss-factor 128 --output soak_d2j --plot
+scripts/run-soak-ab.sh --profile tiny --duration 3600 --rss-factor 128 --output /tmp/soak_tiny --plot
+scripts/run-soak-ab.sh --profile v2_all --reset-mode ab --duration 600 --cooldown 30 --output /tmp/soak_v2_ab --plot
 ```
 
-配置：`all`、`tiny`、`no_typed_array`、`dart_to_js`、`js_to_dart`、`typed_array`。
+可用配置：
+- 核心 / 传统：`all`、`tiny`、`no_typed_array`、`dart_to_js`、`js_to_dart`、`typed_array`
+- v2.2.1+ 热路径：`host_callbacks`、`wire_nested`、`eval_cache_churn`、`vm_hot`、`isolate_churn`、`v2_all`
+- Web API：`web_core`、`web_url`、`web_encoding`、`web_blob`、`web_streams`、`web_crypto`、`web_fetch`、`web_all`、`mixed_all`
+- 单操作定向：`op:<opName>`（如 `op:fetchAbort`、`op:isolateChurn`）
 
 ### 绘制已有转储
 
 ```bash
-scripts/run-soak-ab.sh --plot-only soak_profiles
-scripts/run-soak-ab.sh --plot-only 20260722T114650Z
-# or
-python3 scripts/plot-soak-metrics.py --root soak_profiles --output soak_profiles/report
+scripts/run-soak-ab.sh --plot-only /tmp/soak_v2_verify
+# 或
+python3 scripts/plot-soak-metrics.py --root /tmp/soak_v2_verify --output /tmp/soak_v2_verify/report
 python3 scripts/plot-soak-metrics.py path/to/soak_metrics.jsonl -o report.html
 ```
 
-打开 `…/report/index.html`（Chart.js CDN）。
+打开 `…/report/index.html`（Chart.js CDN）。报告绘制 RSS/PSS、原生 C 堆（`nativeHeap.arena` / `inUse` / `free` / `mmapped`）、打开的 `fds`、吞吐量、Web `fetchOps` / `fetchBytes`、QJS 堆、池统计、桥接计数器以及操作/桥接热力图。
 
 ### 常用参数
 
 | 参数 | 含义 |
 |------|---------|
-| `--profile NAME` | 工作负载配置 |
-| `--duration SEC` | 每个用例的实际耗时 |
-| `--rss-factor N` | RSS 限制 / 停止启发式系数（此处使用 128） |
+| `--profile NAME` / `--profiles CSV` | 单个配置或逗号分隔的多配置列表 |
+| `--reset-mode MODE` | `none`、`soft`、`hard` 或 `ab`（对比 `none` 与 `hard`，默认） |
+| `--duration SEC` | 每个用例的压测时长 |
+| `--cooldown SEC` | 压测结束后的 GC / 套接字回收冷却期（`SOAK_COOLDOWN_SEC`） |
+| `--fetch-stub` | 使用进程内桩响应 `fetch`（`SOAK_FETCH_STUB=1`） |
+| `--rss-factor N` | RSS 限制 / 停止启发式系数（1 h 运行常用 128） |
 | `--output DIR` | 产物根目录 |
-| `--plot` / `--no-plot` | HTML 报告 |
+| `--plot` / `--no-plot` | HTML 报告开关 |
 | `--full-test` | 多配置矩阵（默认开启绘图） |
 
 参见 `scripts/run-soak-ab.sh --help` 以及每次运行的 `config.txt`。
@@ -434,22 +483,22 @@ python3 scripts/plot-soak-metrics.py path/to/soak_metrics.jsonl -o report.html
 2. 每个 `**/soak_metrics.jsonl` 的最后一个采样：
    - `errors == 0`
    - 如使用桥接：`bridge.allocCalls == bridge.freeCalls`
-   - Σ `engines[].qjs.mallocSize` 不随时间的无限增长
-3. RSS：起始 / 结束 / 峰值；后段窗口斜率；每 5 分钟最小值（HTML 报告或 JSONL 脚本）。
-4. 对比同一配置的 **reset_on vs reset_off**。
+   - 冷却后 `nativeHeap.inUse` 与 `fds` 持平
+   - Σ `engines[].qjs.mallocSize` 与 `dartRefs` 不随时间无界增长
+3. RSS：基线 / 30 s+ 预热后 / 峰值 / 冷却后；后段窗口斜率（HTML 报告或 JSONL 脚本）。
+4. 对比同一配置下不同 `resetMode`（`none` vs `soft` vs `hard`）。
 
 ### 回归判定启发式
 
 | 检查 | 通过条件 |
 |-------|---------|
 | 正确性 | `errors=0`，退出码 0 |
-| 桥接 | dart_to_js 上 `allocCalls == freeCalls` |
-| QJS | 在稳定引擎上 Σ `mallocSize` 不随操作数增长 |
-| RSS 基线 | **`tiny` + reset_off** 约 1 h：Δ 较小，后段斜率 ≈ 0 |
-| RSS 参考 | **`js_to_dart` + reset_off** 也进入平台期 |
-| 压力场景 | `dart_to_js` / `no_typed_array` 可能攀升；若 QJS/桥接异常，或 tiny 基线不再进入平台期，则判定**失败** |
+| 桥接 | TypedArray / Isolate 路径上 `allocCalls == freeCalls` |
+| 原生堆与 FD | `nativeHeap.inUse` 有界；冷却后 `fds` 回落至起始基线 |
+| QJS 与句柄 | 空闲引擎上 Σ `mallocSize` 与 `dartRefs` 稳定 |
+| RSS 基线 | **`tiny` + reset_off**、**`mixed_all` + soft** 与 **`v2_all`**：预热后进入平台期；冷却后 RSS 贴近预热水位 |
 
-不要在没有 QJS/桥接上下文的情况下，仅凭绝对的 `dart_to_js` RSS 判定构建失败——宿主分配器和 GC 时机各有不同。
+不要在没有 QJS/桥接/`nativeHeap` 上下文的情况下，仅凭绝对的 `dart_to_js` RSS 判定构建失败——宿主分配器和 Dart GC 时机各有不同。
 
 ### 短时单元 / 桥接测试
 
@@ -471,6 +520,7 @@ flutter test test/typed_array_test.dart
 | 2026-07-22 | `20260722T080602Z` | 1 h dart_to_js A/B；锯齿 + 底线上移 |
 | 2026-07-22 | **`soak_profiles/`** | 完整的 1 h tiny / no_typed_array / dart_to_js；**无 TA 的 no_typed_array 也线性增长** |
 | 2026-07-22 | **`20260722T114650Z/`** | 完整的 1 h js_to_dart；**reset_off 进入平台期** |
-| 2026-09-17 | `profile=all`、`web_fetch`、`op:<name>` | C 堆持平；fetch 增长来自 `dart:io` 的 `abort()`（见 2026-09-17 更新） |
+| 2026-09-17 | `profile=all`、`web_fetch`、`op:<name>` | C 堆持平；fetch 增长归因至 `dart:io` `HttpClientRequest.abort()`（见 2026-09-17 更新） |
 | 2026-09-19 | `profile=all` 1 h，`75f5289` vs `9634345` + 带堆快照的 150 s A/B | 非 fetch 增长是 `jsCall` 在无人监听的事件循环端口上排队；已修复，稳定在 ~207 MB 的平台期 |
 | 2026-09-19 | 1.5.0 上各 10 min：`all`（A/B 对比 `75f5289`）、`no_typed_array` ±reset、`dart_to_js`、`tiny` + reset | 2026-07 的攀升已消失；硬重置损失的是吞吐而非 RSS（见 2026-09-19 复跑） |
+| 2026-12-26 | 2.2.1+ (`584ca57`)：`op:fetchAbort`（桩与真实 HTTP）、`mixed_all`（`soft`）、`isolate_churn`、`v2_all`（60 s + 15 s 冷却） | 响应头到达后跳过 `HttpClientRequest.abort()` 彻底根除 5.12 MB/s 泄漏；新增 v2.2.1+ 桥接/VM/Isolate 热路径配置全部零错误、零 FD/原生泄漏进入平台期 |

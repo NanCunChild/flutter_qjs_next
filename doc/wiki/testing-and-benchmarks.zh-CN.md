@@ -20,7 +20,7 @@ flutter pub get
 | `test/bridge_counter_benchmark_test.dart` | 代表性桥接路径的计数器基准测试 |
 | `test/leak_and_stress_test.dart` | 任务、池、释放（dispose）、压力测试 |
 | `test/benchmark_test.dart` | 微基准测试 |
-| `test/soak_stress_test.dart` | 短时浸泡测试（约 30 s 冒烟） |
+| `test/soak_stress_test.dart` | `@Tags(['soak'])` 短时浸泡测试（约 30 s 冒烟；未指定 `SOAK_DUMP_DIR` 时默认写入自动清理的系统临时目录） |
 | `test/event_loop_port_test.dart` | 不运行 `dispatch()` 的调用不会在事件循环端口上留下排队内容 |
 | `test/web_apis_*_test.dart` | Web API 模块、依赖闭包、`internal` 名称检查、经 Node.js 验证的行为 |
 | `test/isolate_web_apis_test.dart` | `JsIsolateRuntime(webApis: ...)` 模块及宿主桥接的 `fetch` `allowUrl` |
@@ -45,27 +45,52 @@ flutter test test/soak_stress_test.dart
 
 ## 浸泡测试 / 长时间压力测试
 
-运行器：`example/lib/soak_stress_runner.dart`（入口 `example/test/soak_stress_test.dart`）。
+运行器：`example/lib/soak_stress_runner.dart`（入口 `example/test/soak_stress_test.dart`，带有 `@Tags(['soak'])` 标签）。
 
-指标以 JSONL 追加写入 `SOAK_DUMP_DIR/soak_metrics.jsonl`（RSS、打开的文件
-描述符、QJS 堆、池统计、桥接计数器、按操作统计的 `opCounts`、fetch 计数器）。
+每次运行都会重新覆盖写入 `SOAK_DUMP_DIR/soak_metrics.jsonl`（不再向旧运行文件无限追加；未指定 `SOAK_DUMP_DIR` 时，`soak_stress_test.dart` 默认在 `Directory.systemTemp` 下创建临时目录并在 `tearDown` 自动清理，确保冒烟测试绝不污染工作树）。采样记录进程 RSS、Linux `/proc` 驻留内存、`nativeHeap`（`arena`、`inUse`、`free`、`mmapped`）、打开的文件描述符（`fds`）、各引擎 QuickJS 堆与 `dartRefs`、池统计与 `resetMode`、原生桥接计数器、按操作统计的 `opCounts` 以及 `web.fetchOps` / `web.fetchBytes`。
+
+### v2.2.1+ 热路径与 Isolate 工作负载
+
+除传统封送配置外，`soak_stress_runner.dart` 还提供针对 2.1.x–2.2.1+ 桥接、VM 快路径与后台 Isolate 架构的专项工作负载：
+
+| 配置（Profile） | 关注点 |
+|-----------------|--------|
+| `host_callbacks` | JS→Dart 融合宿主回调：混合 `int`、UTF-8/emoji 字符串、线缆编码嵌套对象、防 detach 调用方 `Uint8Array`，以及 `{ get g(), fn }` 触发 `QJS_WIRE_BAILOUT` → `HOST_ARG_SLOW` 单次 getter 回退 |
+| `wire_nested` | 嵌套临时 `Uint8Array` 零拷贝转移（`{ data: new Uint8Array(...) }`）、`Float64Array`/`Int32Array`/`Uint16Array` 子视图、UTF-16/emoji rope 拼接字符串与 DAG/循环引用图 |
+| `eval_cache_churn` | 热重复脚本（字节码 eval cache 命中）与高基数唯一脚本（eval cache LRU 淘汰）交替压测 |
+| `vm_hot` | QuickJS Tier 1/2 VM 热循环（`Int32Array` 索引读写、`Array.push`/`pop`、普通对象 `dict[key]++`、`Map.set`/`get`）及精确校验和验证 |
+| `isolate_churn` | `JsIsolateRuntime` 创建 / 执行 / 周期性 `close()`+重开 / `dispose()` 循环，覆盖预编译 `JsWebApis.standard()` 字节码注入、`32 KiB` `TransferableTypedData` 零拷贝 IPC 与非零偏移 `Float64List` 视图 |
+| `v2_all` | 上述五类 v2.2.1+ 场景的加权组合配置 |
+
+```bash
+# 使用软重置与冷却期运行 v2.2.1+ 组合压力配置
+flutter test test/soak_stress_test.dart --timeout none \
+  --dart-define=SOAK_PROFILE=v2_all \
+  --dart-define=SOAK_RESET_MODE=soft \
+  --dart-define=SOAK_DURATION_SEC=300 \
+  --dart-define=SOAK_COOLDOWN_SEC=30 \
+  --dart-define=SOAK_DUMP_DIR=/tmp/qjs_soak_v2
+```
 
 ### Web API 工作负载
 
 Web API 系列（`doc/design/2026-09-16-web-apis-soak.md`）会演练定时器、
 `structuredClone`、`console`、`URL`、编码、`Blob`/`FormData`、流、
-`crypto.subtle` 和 `fetch`（针对进程内 HTTP 服务器）。每个操作都会
+`crypto.subtle` 和 `fetch`（针对进程内 HTTP 服务器或 `--fetch-stub`）。每个操作都会
 验证自身结果，因此长时间运行同时也可作为一致性测试。
 
 ```bash
-# Mixed Web API load with a cooldown so RSS can be interpreted
+# 带软重置与冷却期的混合 Web API 负载，便于评估冷却后保留的 RSS
 flutter test test/soak_stress_test.dart --timeout none \
-  --dart-define=SOAK_PROFILE=web_all \
+  --dart-define=SOAK_PROFILE=mixed_all \
+  --dart-define=SOAK_RESET_MODE=soft \
   --dart-define=SOAK_DURATION_SEC=300 \
-  --dart-define=SOAK_COOLDOWN_SEC=90
+  --dart-define=SOAK_COOLDOWN_SEC=90 \
+  --dart-define=SOAK_DUMP_DIR=/tmp/qjs_soak_web
 ```
 
-额外参数：`SOAK_WEB`（none/core/standard/fetch）、`SOAK_COOLDOWN_SEC`、
+额外参数：`SOAK_RESET_MODE`（`none`/`soft`/`hard`，兼容旧版 `SOAK_RESET_ON_RELEASE`）、
+`SOAK_WEB`（`none`/`core`/`standard`/`fetch`）、`SOAK_COOLDOWN_SEC`、
 `SOAK_FETCH_STUB=1`（用进程内桩替换网络）、
 `SOAK_MAX_FD_GROWTH`、`SOAK_MAX_DART_REFS`、`SOAK_MAX_ENGINE_HEAP_MB`。
 
@@ -78,29 +103,45 @@ RSS 会在前几分钟上升（预热），而 Dart 堆很少归还页面，
 在**仓库根目录**执行：
 
 ```bash
-# Single profile, reset on vs off (default 1h each)
+# 单配置，reset 开 vs 关（默认各 1h）
 scripts/run-soak-ab.sh --profile tiny --duration 3600 --rss-factor 128
 
-# Full matrix: every profile × reset on/off, then HTML charts
-scripts/run-soak-ab.sh --full-test --duration 3600 --rss-factor 128 --output soak_profiles
+# 多配置矩阵：指定软重置与冷却期，随后生成 HTML 图表
+scripts/run-soak-ab.sh --full-test \
+  --profiles mixed_all,v2_all,isolate_churn \
+  --reset-mode soft \
+  --duration 600 \
+  --cooldown 30 \
+  --rss-factor 128 \
+  --output /tmp/soak_profiles
 
-# Custom profile list
-scripts/run-soak-ab.sh --full-test --profiles tiny,no_typed_array,dart_to_js --duration 600
+# 单操作 fetchAbort 浸泡验证（启用进程内 fetch 桩）
+scripts/run-soak-ab.sh --full-test \
+  --profiles op:fetchAbort \
+  --reset-mode hard \
+  --fetch-stub \
+  --duration 60 \
+  --cooldown 15 \
+  --output /tmp/soak_fetch_abort
 ```
 
-配置：`all`、`tiny`、`no_typed_array`、`dart_to_js`、`js_to_dart`、`typed_array`、
-`web_core`、`web_url`、`web_encoding`、`web_blob`、`web_streams`、`web_crypto`、
-`web_fetch`、`web_all`、`mixed_all`。
+可用配置：
+- 核心 / 传统：`all`、`tiny`、`no_typed_array`、`dart_to_js`、`js_to_dart`、`typed_array`
+- v2.2.1+ 热路径：`host_callbacks`、`wire_nested`、`eval_cache_churn`、`vm_hot`、`isolate_churn`、`v2_all`
+- Web API：`web_core`、`web_url`、`web_encoding`、`web_blob`、`web_streams`、`web_crypto`、`web_fetch`、`web_all`、`mixed_all`
+- 单操作定向：`op:<opName>`（如 `op:fetchAbort`、`op:hostCallbacks`、`op:isolateChurn`）
+
+`run-soak-ab.sh` 关键参数：`--reset-mode none|soft|hard|ab`、`--cooldown SEC`、`--fetch-stub`、`--pool-size N`、`--workers N`、`--ops-per-burst N`、`--rss-factor F`、`--plot` / `--no-plot`。
 
 ### 图表（折线图 + 路径热力图）
 
 ```bash
-# After a run (or for existing dumps)
-scripts/run-soak-ab.sh --plot-only soak_profiles
-# or
-python3 scripts/plot-soak-metrics.py --root soak_profiles --output soak_profiles/report
+# 运行结束后（或针对已有转储目录）
+scripts/run-soak-ab.sh --plot-only /tmp/soak_profiles
+# 或
+python3 scripts/plot-soak-metrics.py --root /tmp/soak_profiles --output /tmp/soak_profiles/report
 
-# Single metrics file
+# 单个指标文件
 python3 scripts/plot-soak-metrics.py path/to/soak_metrics.jsonl -o report.html
 ```
 
@@ -108,14 +149,14 @@ python3 scripts/plot-soak-metrics.py path/to/soak_metrics.jsonl -o report.html
 
 每个用例报告包含：
 
-- 折线图：RSS/PSS、吞吐量、QJS 堆、池、桥接计数器  
+- 折线图：RSS/PSS、原生 C 堆（`nativeHeap.arena` / `inUse` / `free` / `mmapped`）、打开的 `fds`、吞吐量（`ops/s`）、Web `fetchOps` 与 `fetchBytes`、QJS 堆、池统计、桥接计数器  
 - 路径热力图：随时间变化的操作类型活动（`opCounts`）以及桥接计数器增量  
 
 `--full-test` 默认启用绘图；可使用 `--plot` / `--no-plot` 覆盖。
 
 ### 解读 RSS 与泄漏
 
-长时间运行结果（2026-07 矩阵、1.5.0 中修复的事件循环端口泄漏，以及 1.5.0 上的复跑）：
+长时间运行结果（2026-07 矩阵、1.5.0 中修复的事件循环端口泄漏、2.2.1+ 根除的 `fetchAbort` RSS 泄漏及 2.2.1+ 实测验证）：
 **[浸泡测试 RSS 分析](guides/soak-rss-analysis.zh-CN.md)**。
 
 ## 应用内工具
