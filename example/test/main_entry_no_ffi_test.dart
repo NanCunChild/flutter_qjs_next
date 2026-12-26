@@ -200,41 +200,60 @@ void main() {
   test(
     'no public signature of any main-entry class leaks dart:ffi types',
     () {
-      final checks = <String, List<String>>{
-        'lib/src/runtime_base.dart': ['JsRuntime'],
-        'lib/src/quickjs/quickjs_runtime.dart': ['QuickJsRuntime'],
-        'lib/src/quickjs/isolate.dart': ['JsIsolateRuntime'],
-        'lib/src/quickjs/object.dart': [
-          'JsError',
-          'JsErrorCode',
-          'JsInvokable',
-        ],
-        'lib/src/quickjs/ffi.dart': [
-          'JsRef',
-          'JsInterruptHandle',
-          'JsResourceUsage',
-          'JsMemoryUsage',
-        ],
-        'lib/src/runtime_pool.dart': ['JsRuntimePool', 'JsRuntimePoolConfig'],
-        'lib/src/module_bundle.dart': ['JsModuleBundle'],
-        'lib/src/logger.dart': ['JsLogger'],
-        'lib/src/web/web_apis.dart': ['JsWebApis', 'JsWebModule'],
-        'lib/src/web/src/fetch_host.dart': [
-          'JsFetchOptions',
-          'JsFetchRequest',
-          'JsFetchResponse',
-        ],
+      const mainEntryClasses = <String>{
+        'JsRuntime',
+        'QuickJsRuntime',
+        'JsIsolateRuntime',
+        'JsError',
+        'JsErrorCode',
+        'JsInvokable',
+        'JsRef',
+        'JsInterruptHandle',
+        'JsResourceUsage',
+        'JsMemoryUsage',
+        'JsRuntimePool',
+        'JsRuntimePoolConfig',
+        'JsModuleBundle',
+        'JsLogger',
+        'JsWebApis',
+        'JsWebModule',
+        'JsFetchOptions',
+        'JsFetchRequest',
+        'JsFetchResponse',
       };
 
+      final srcDir = Directory('${root.path}/lib/src');
+      final dartFiles = srcDir
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.dart'))
+          .toList()
+        ..sort((a, b) => a.path.compareTo(b.path));
+
+      final foundClasses = <String>{};
       final allViolations = <String>[];
-      for (final entry in checks.entries) {
-        final source = File('${root.path}/${entry.key}').readAsStringSync();
-        for (final className in entry.value) {
-          allViolations.addAll(
-            _findPublicFfiSignaturesInClass(source, className),
+      for (final file in dartFiles) {
+        final source = file.readAsStringSync();
+        for (final className in mainEntryClasses) {
+          final classRe = RegExp(
+            '^\\s*(?:abstract\\s+)?(?:base\\s+|final\\s+|interface\\s+|sealed\\s+)?class\\s+$className\\b',
+            multiLine: true,
           );
+          if (classRe.hasMatch(source)) {
+            foundClasses.add(className);
+            allViolations.addAll(
+              _findPublicFfiSignaturesInClass(source, className),
+            );
+          }
         }
       }
+      expect(
+        foundClasses,
+        mainEntryClasses,
+        reason:
+            'Missing main-entry class declarations under lib/src/**/*.dart: '
+            '${mainEntryClasses.difference(foundClasses)}',
+      );
       expect(
         allViolations,
         isEmpty,

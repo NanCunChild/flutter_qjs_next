@@ -7,480 +7,6 @@
  */
 part of 'quickjs_runtime.dart';
 
-abstract class _IsolateEncodable {
-  Map _encode();
-}
-
-const int _kIsolateCodecRecLimit = 64;
-
-bool _isIsolatePrimitive(dynamic v) =>
-    v == null || v is num || v is bool || v is String || v is TypedData;
-
-bool _needsEncode(dynamic root) {
-  if (_isIsolatePrimitive(root)) return false;
-  if (root is _IsolateEncodable ||
-      root is Error ||
-      root is Exception ||
-      root is Future) {
-    return true;
-  }
-  if (root is! List && root is! Map) return false;
-  final seen = Set<Object>.identity();
-  final work = <dynamic>[root];
-  while (work.isNotEmpty) {
-    final data = work.removeLast();
-    if (_isIsolatePrimitive(data)) continue;
-    if (data is _IsolateEncodable ||
-        data is Error ||
-        data is Exception ||
-        data is Future) {
-      return true;
-    }
-    if (data is List) {
-      if (data.isEmpty || !seen.add(data)) continue;
-      for (var i = 0; i < data.length; i++) {
-        final item = data[i];
-        if (!_isIsolatePrimitive(item)) work.add(item);
-      }
-    } else if (data is Map) {
-      if (data.isEmpty || !seen.add(data)) continue;
-      for (final entry in data.entries) {
-        final k = entry.key;
-        if (!_isIsolatePrimitive(k)) work.add(k);
-        final v = entry.value;
-        if (!_isIsolatePrimitive(v)) work.add(v);
-      }
-    }
-  }
-  return false;
-}
-
-bool _needsDecode(dynamic root) {
-  if (_isIsolatePrimitive(root)) return false;
-  if (root is! List && root is! Map) return false;
-  final seen = Set<Object>.identity();
-  final work = <dynamic>[root];
-  while (work.isNotEmpty) {
-    final data = work.removeLast();
-    if (_isIsolatePrimitive(data)) continue;
-    if (data is List) {
-      if (data.isEmpty || !seen.add(data)) continue;
-      for (var i = 0; i < data.length; i++) {
-        final item = data[i];
-        if (!_isIsolatePrimitive(item)) work.add(item);
-      }
-    } else if (data is Map) {
-      if (data.isEmpty) continue;
-      if (data.containsKey(#jsError) ||
-          data.containsKey(#jsFunctionPort) ||
-          data.containsKey(#jsFuturePort)) {
-        return true;
-      }
-      if (!seen.add(data)) continue;
-      for (final entry in data.entries) {
-        final k = entry.key;
-        if (!_isIsolatePrimitive(k)) work.add(k);
-        final v = entry.value;
-        if (!_isIsolatePrimitive(v)) work.add(v);
-      }
-    }
-  }
-  return false;
-}
-
-Map<dynamic, dynamic> _encodeFuture(
-  Future<dynamic> data,
-  _IsolateHostSession? session,
-) {
-  final futurePort = ReceivePort();
-  final replyPortCompleter = Completer<SendPort?>();
-  late final StreamSubscription<dynamic> sub;
-  var portClosed = false;
-  void closePort() {
-    if (portClosed) return;
-    portClosed = true;
-    session?.removeCleanup(closePort);
-    sub.cancel();
-    futurePort.close();
-    if (!replyPortCompleter.isCompleted) {
-      replyPortCompleter.complete(null);
-    }
-  }
-
-  sub = futurePort.listen((msg) {
-    if (msg is SendPort && !replyPortCompleter.isCompleted) {
-      replyPortCompleter.complete(msg);
-    }
-    closePort();
-  });
-  session?.addCleanup(closePort);
-
-  data.then(
-    (value) async {
-      final port = await replyPortCompleter.future;
-      closePort();
-      if (port != null) {
-        port.send(_encodeData(value, session: session));
-      }
-    },
-    onError: (e) async {
-      final port = await replyPortCompleter.future;
-      closePort();
-      if (port != null) {
-        port.send({#error: _encodeData(e, session: session)});
-      }
-    },
-  );
-  return {#jsFuturePort: futurePort.sendPort};
-}
-
-dynamic _encodeLeaf(
-  dynamic data,
-  Map<dynamic, dynamic> activeCache,
-  _IsolateHostSession? session,
-) {
-  if (_isIsolatePrimitive(data)) return data;
-  if (data is _JSFunction) {
-    if (activeCache.containsKey(data)) {
-      // Retain an extra ref when the same _JSFunction appears multiple times
-      // in one message so each remote handle owns its own ref count.
-      data.dup();
-    }
-    final encoded = _IsolateFunction._new(data, session: session)._encode();
-    activeCache[data] = encoded;
-    return encoded;
-  }
-  if (data is _IsolateEncodable) return data._encode();
-  if (data is Error) return JsError(data, data.stackTrace)._encode();
-  if (data is Exception) return JsError(data)._encode();
-  if (data is Future) return _encodeFuture(data, session);
-  return data;
-}
-
-dynamic _encodeDataIterative(
-  Object root,
-  Map<dynamic, dynamic> activeCache,
-  _IsolateHostSession? session,
-) {
-  final work = <Object?>[]; // triples: (dstContainer, keyOrIndex, srcVal)
-  dynamic allocate(Object container) {
-    final existing = activeCache[container];
-    if (existing != null) return existing;
-    if (container is List) {
-      final dst = List<dynamic>.filled(container.length, null, growable: true);
-      activeCache[container] = dst;
-      for (var i = container.length - 1; i >= 0; i--) {
-        work.add(dst);
-        work.add(i);
-        work.add(container[i]);
-      }
-      return dst;
-    }
-    if (container is Map) {
-      final dst = <dynamic, dynamic>{};
-      activeCache[container] = dst;
-      final entries = container.entries.toList(growable: false);
-      for (var i = entries.length - 1; i >= 0; i--) {
-        work.add(dst);
-        work.add(entries[i].key);
-        work.add(entries[i].value);
-      }
-      return dst;
-    }
-    return container;
-  }
-
-  final rootDst = allocate(root);
-  while (work.isNotEmpty) {
-    final rawVal = work.removeLast();
-    final rawKeyOrIdx = work.removeLast();
-    final dst = work.removeLast();
-    final dynamic encodedVal;
-    if (rawVal is List || rawVal is Map) {
-      encodedVal = allocate(rawVal as Object);
-    } else {
-      encodedVal = _encodeLeaf(rawVal, activeCache, session);
-    }
-    if (dst is List) {
-      dst[rawKeyOrIdx as int] = encodedVal;
-    } else if (dst is Map) {
-      final encodedKey = (rawKeyOrIdx is List || rawKeyOrIdx is Map)
-          ? allocate(rawKeyOrIdx as Object)
-          : _encodeLeaf(rawKeyOrIdx, activeCache, session);
-      dst[encodedKey] = encodedVal;
-    }
-  }
-  return rootDst;
-}
-
-dynamic _encodeData(
-  dynamic data, {
-  Map<dynamic, dynamic>? cache,
-  _IsolateHostSession? session,
-  int depth = 0,
-}) {
-  if (_isIsolatePrimitive(data)) {
-    return data;
-  }
-  // Copy-on-write fast path: return plain Lists/Maps untouched without
-  // deep-cloning when no nested value requires cross-isolate wrapping.
-  if (cache == null && (data is List || data is Map) && !_needsEncode(data)) {
-    return data;
-  }
-  if (data is _JSFunction) {
-    final activeCache = cache ?? Map<dynamic, dynamic>.identity();
-    return _encodeLeaf(data, activeCache, session);
-  }
-  // Check _IsolateEncodable before Exception/Error: JsError implements
-  // Exception and would otherwise recurse infinitely.
-  if (data is _IsolateEncodable) return data._encode();
-  if (data is Error) {
-    return _encodeData(
-      JsError(data, data.stackTrace),
-      cache: cache,
-      session: session,
-      depth: depth + 1,
-    );
-  }
-  if (data is Exception) {
-    return _encodeData(
-      JsError(data),
-      cache: cache,
-      session: session,
-      depth: depth + 1,
-    );
-  }
-  if (data is Future) {
-    return _encodeFuture(data, session);
-  }
-  if (data is List) {
-    final activeCache = cache ?? Map<dynamic, dynamic>.identity();
-    if (activeCache.containsKey(data)) return activeCache[data];
-    if (depth >= _kIsolateCodecRecLimit) {
-      return _encodeDataIterative(data, activeCache, session);
-    }
-    final ret = List<dynamic>.filled(data.length, null, growable: true);
-    activeCache[data] = ret;
-    for (int i = 0; i < data.length; ++i) {
-      ret[i] = _encodeData(
-        data[i],
-        cache: activeCache,
-        session: session,
-        depth: depth + 1,
-      );
-    }
-    return ret;
-  }
-  if (data is Map) {
-    final activeCache = cache ?? Map<dynamic, dynamic>.identity();
-    if (activeCache.containsKey(data)) return activeCache[data];
-    if (depth >= _kIsolateCodecRecLimit) {
-      return _encodeDataIterative(data, activeCache, session);
-    }
-    final ret = <dynamic, dynamic>{};
-    activeCache[data] = ret;
-    for (final entry in data.entries) {
-      ret[_encodeData(
-        entry.key,
-        cache: activeCache,
-        session: session,
-        depth: depth + 1,
-      )] = _encodeData(
-        entry.value,
-        cache: activeCache,
-        session: session,
-        depth: depth + 1,
-      );
-    }
-    return ret;
-  }
-  return data;
-}
-
-Future<dynamic> _decodeFuturePort(SendPort port, _IsolateHostSession? session) {
-  final futureCompleter = Completer<dynamic>();
-  futureCompleter.future.catchError((e) {});
-  if (session != null && session.closed) {
-    futureCompleter.completeError(
-      session.cancelledError('JsIsolateRuntime closed'),
-    );
-    return futureCompleter.future;
-  }
-  final futurePort = ReceivePort();
-  late final StreamSubscription<dynamic> sub;
-  late final void Function() onSessionClosed;
-  var portClosed = false;
-  void closePort({bool cancelled = false}) {
-    if (portClosed) return;
-    portClosed = true;
-    session?.removeCleanup(onSessionClosed);
-    sub.cancel();
-    futurePort.close();
-    if (cancelled && !futureCompleter.isCompleted) {
-      futureCompleter.completeError(
-        session?.cancelledError('JsIsolateRuntime closed') ??
-            JsError(
-              'JsIsolateRuntime closed',
-              null,
-              JsErrorCode.cancelled,
-              'CancellationError',
-              JsInterruptReason.cancelled,
-            ),
-      );
-    }
-  }
-
-  onSessionClosed = () => closePort(cancelled: true);
-
-  sub = futurePort.listen((value) {
-    closePort();
-    if (futureCompleter.isCompleted) return;
-    if (value is Map && value.containsKey(#error)) {
-      futureCompleter.completeError(
-        _decodeData(value[#error], session: session),
-      );
-    } else {
-      futureCompleter.complete(_decodeData(value, session: session));
-    }
-  });
-  session?.addCleanup(onSessionClosed);
-  port.send(futurePort.sendPort);
-  return futureCompleter.future;
-}
-
-dynamic _decodeSpecialMap(Map obj, _IsolateHostSession? session) {
-  final err = JsError._decode(obj);
-  if (err != null) return err;
-  final fn = _IsolateFunction._decode(obj, session: session);
-  if (fn != null) return fn;
-  if (obj.containsKey(#jsFuturePort)) {
-    return _decodeFuturePort(obj[#jsFuturePort] as SendPort, session);
-  }
-  return null;
-}
-
-dynamic _decodeDataIterative(
-  Object root,
-  Map<dynamic, dynamic> activeCache,
-  _IsolateHostSession? session,
-) {
-  final work = <Object?>[]; // triples: (dstContainer, keyOrIndex, srcVal)
-  dynamic allocate(Object container) {
-    final existing = activeCache[container];
-    if (existing != null) return existing;
-    if (container is List) {
-      final dst = List<dynamic>.filled(container.length, null, growable: true);
-      activeCache[container] = dst;
-      for (var i = container.length - 1; i >= 0; i--) {
-        work.add(dst);
-        work.add(i);
-        work.add(container[i]);
-      }
-      return dst;
-    }
-    if (container is Map) {
-      final special = _decodeSpecialMap(container, session);
-      if (special != null) return special;
-      final dst = <dynamic, dynamic>{};
-      activeCache[container] = dst;
-      final entries = container.entries.toList(growable: false);
-      for (var i = entries.length - 1; i >= 0; i--) {
-        work.add(dst);
-        work.add(entries[i].key);
-        work.add(entries[i].value);
-      }
-      return dst;
-    }
-    return container;
-  }
-
-  final rootDst = allocate(root);
-  while (work.isNotEmpty) {
-    final rawVal = work.removeLast();
-    final rawKeyOrIdx = work.removeLast();
-    final dst = work.removeLast();
-    final dynamic decodedVal = (rawVal is List || rawVal is Map)
-        ? allocate(rawVal as Object)
-        : rawVal;
-    if (dst is List) {
-      dst[rawKeyOrIdx as int] = decodedVal;
-    } else if (dst is Map) {
-      final decodedKey = (rawKeyOrIdx is List || rawKeyOrIdx is Map)
-          ? allocate(rawKeyOrIdx as Object)
-          : rawKeyOrIdx;
-      dst[decodedKey] = decodedVal;
-    }
-  }
-  return rootDst;
-}
-
-dynamic _decodeData(
-  dynamic data, {
-  Map<dynamic, dynamic>? cache,
-  _IsolateHostSession? session,
-  int depth = 0,
-}) {
-  if (_isIsolatePrimitive(data)) {
-    return data;
-  }
-  // Copy-on-write fast path: plain Lists/Maps without wire sentinels need no
-  // deep clone after crossing Isolate SendPort.
-  if (cache == null && (data is List || data is Map) && !_needsDecode(data)) {
-    return data;
-  }
-  if (data is List) {
-    final activeCache = cache ?? Map<dynamic, dynamic>.identity();
-    if (activeCache.containsKey(data)) return activeCache[data];
-    if (depth >= _kIsolateCodecRecLimit) {
-      return _decodeDataIterative(data, activeCache, session);
-    }
-    final ret = List<dynamic>.filled(data.length, null, growable: true);
-    activeCache[data] = ret;
-    for (int i = 0; i < data.length; ++i) {
-      ret[i] = _decodeData(
-        data[i],
-        cache: activeCache,
-        session: session,
-        depth: depth + 1,
-      );
-    }
-    return ret;
-  }
-  if (data is Map) {
-    final special = _decodeSpecialMap(data, session);
-    if (special != null) return special;
-    final activeCache = cache ?? Map<dynamic, dynamic>.identity();
-    if (activeCache.containsKey(data)) return activeCache[data];
-    if (depth >= _kIsolateCodecRecLimit) {
-      return _decodeDataIterative(data, activeCache, session);
-    }
-    final ret = <dynamic, dynamic>{};
-    activeCache[data] = ret;
-    for (final entry in data.entries) {
-      ret[_decodeData(
-        entry.key,
-        cache: activeCache,
-        session: session,
-        depth: depth + 1,
-      )] = _decodeData(
-        entry.value,
-        cache: activeCache,
-        session: session,
-        depth: depth + 1,
-      );
-    }
-    return ret;
-  }
-  return data;
-}
-
-dynamic _normalizeIsolateError(dynamic error, {JsInterruptReason? reason}) {
-  if (error is JsError) {
-    return _normalizeJsError(error, reason: reason);
-  }
-  return error;
-}
-
 void _runJsIsolate(Map spawnMessage) async {
   SendPort sendPort = spawnMessage[#port];
   ReceivePort port = ReceivePort();
@@ -895,8 +421,12 @@ void _runJsIsolate(Map spawnMessage) async {
 
 typedef _JsAsyncModuleHandler = Future<String> Function(String name);
 
+/// Explicit lifecycle state machine for [JsIsolateRuntime].
+enum _IsolateState { idle, starting, running, closing, terminating, terminated }
+
 /// QuickJS runtime executing on a dedicated background Dart [Isolate].
 class JsIsolateRuntime {
+  _IsolateState _state = _IsolateState.idle;
   Future<SendPort>? _sendPort;
   Completer<SendPort>? _sendPortCompleter;
   SendPort? _resolvedSendPort;
@@ -914,9 +444,6 @@ class JsIsolateRuntime {
   Future<void>? _terminatedFuture;
   Timer? _wallTimer;
   bool _deadlineArmed = false;
-  bool _closing = false;
-  bool _terminating = false;
-  bool _terminated = false;
   bool _interrupted = false;
   bool _pendingInterrupt = false;
   bool _handleFreePending = false;
@@ -925,6 +452,15 @@ class JsIsolateRuntime {
   int _engineGeneration = 0;
   String? _cancelReason;
   JsInterruptReason _lastInterruptReason = JsInterruptReason.none;
+
+  bool get _isClosing => _state == _IsolateState.closing;
+  bool get _isTerminated => _state == _IsolateState.terminated;
+  bool get _isTerminalOrTerminating =>
+      _state == _IsolateState.terminating || _state == _IsolateState.terminated;
+  bool get _isStoppingOrStopped =>
+      _state == _IsolateState.closing ||
+      _state == _IsolateState.terminating ||
+      _state == _IsolateState.terminated;
 
   /// Max C-stack size for QuickJS in bytes (defaults to [kDefaultJsStackSize]).
   final int stackSize;
@@ -1051,8 +587,10 @@ class JsIsolateRuntime {
   /// evaluation (or after [close] before reopening); mutating an active
   /// session throws [StateError].
   void setHostFunctions(Map<String, Function> functions) {
-    if (_terminated) throw StateError('JsIsolateRuntime was terminated');
-    if (_closing) throw StateError('JsIsolateRuntime is closing');
+    if (_isTerminalOrTerminating) {
+      throw StateError('JsIsolateRuntime was terminated');
+    }
+    if (_isClosing) throw StateError('JsIsolateRuntime is closing');
     if (_hostFunctionsBound) {
       throw StateError(
         'host functions must be registered before eval (inject-once)',
@@ -1074,7 +612,7 @@ class JsIsolateRuntime {
     }
     _hostFunctions.clear();
     _pendingHostFunctions.clear();
-    if (!_terminated && !_terminating && _initialHostFunctions.isNotEmpty) {
+    if (!_isTerminalOrTerminating && _initialHostFunctions.isNotEmpty) {
       _pendingHostFunctions.addAll(_initialHostFunctions);
     }
     _hostFunctionsBound = false;
@@ -1121,7 +659,7 @@ class JsIsolateRuntime {
     final deadline = wallDeadline;
     if (deadline == null || deadline <= Duration.zero) return;
     _wallTimer = Timer(deadline, () {
-      if (_terminated || _sendPort == null) return;
+      if (_isTerminalOrTerminating || _sendPort == null) return;
       _deadlineExpired = true;
       _interrupted = true;
       _lastInterruptReason = JsInterruptReason.wallDeadline;
@@ -1208,6 +746,7 @@ class JsIsolateRuntime {
     required bool freeHandle,
     bool closeExitPort = true,
     bool resetInterruptState = false,
+    _IsolateState? nextState,
   }) {
     _wallTimer?.cancel();
     _wallTimer = null;
@@ -1231,6 +770,11 @@ class JsIsolateRuntime {
     _resolvedSendPort = null;
     _isolate = null;
     _isolateFuture = null;
+    if (nextState != null) {
+      _state = nextState;
+    } else if (!_isTerminalOrTerminating) {
+      _state = _IsolateState.idle;
+    }
     if (resetInterruptState) {
       _interrupted = false;
       _pendingInterrupt = false;
@@ -1282,14 +826,14 @@ class JsIsolateRuntime {
       _exitCompleter = null;
       return;
     }
-    if (!_closing && !_terminated && !_terminating && _sendPort != null) {
+    if (!_isStoppingOrStopped && _sendPort != null) {
       final exitGen = _engineGeneration;
       // Yield one event-loop turn before closing `_port`/`_errorPort` so any
       // already-enqueued `#initError` or uncaught error message is delivered
       // instead of being overwritten with a generic `isolateExited` error.
       Timer.run(() {
         if (exitGen != _engineGeneration) return;
-        if (_closing || _terminated || _terminating || _sendPort == null) {
+        if (_isStoppingOrStopped || _sendPort == null) {
           return;
         }
         if (!_terminalErrorReported) {
@@ -1301,15 +845,20 @@ class JsIsolateRuntime {
           );
           _failPending(error);
         }
-        _teardown(freeHandle: true);
+        _teardown(freeHandle: true, nextState: _IsolateState.idle);
       });
     }
   }
 
   void _ensureEngine() {
-    if (_terminated) throw StateError('JsIsolateRuntime was terminated');
-    if (_closing) throw StateError('JsIsolateRuntime is closing');
-    if (_sendPort != null) return;
+    if (_isTerminalOrTerminating) {
+      throw StateError('JsIsolateRuntime was terminated');
+    }
+    if (_isClosing) throw StateError('JsIsolateRuntime is closing');
+    if (_state == _IsolateState.starting || _state == _IsolateState.running) {
+      return;
+    }
+    _state = _IsolateState.starting;
     final port = ReceivePort();
     final errorPort = ReceivePort();
     final exitPort = ReceivePort();
@@ -1394,7 +943,7 @@ class JsIsolateRuntime {
       },
     );
     errorPort.listen((msg) {
-      if (generation != _engineGeneration || _terminating || _terminated) {
+      if (generation != _engineGeneration || _isTerminalOrTerminating) {
         return;
       }
       _terminalErrorReported = true;
@@ -1429,11 +978,14 @@ class JsIsolateRuntime {
       if (msg is SendPort) {
         if (generation == _engineGeneration) {
           _resolvedSendPort = msg;
-          if (_terminating || _terminated) {
+          if (_isTerminalOrTerminating) {
             try {
               msg.send({#type: #close});
             } catch (_) {}
             return;
+          }
+          if (_state == _IsolateState.starting) {
+            _state = _IsolateState.running;
           }
           if (!completer.isCompleted) {
             completer.complete(msg);
@@ -1579,12 +1131,12 @@ class JsIsolateRuntime {
   /// Returns `null` when no engine is running (or after disposal/termination).
   Future<JsMemoryUsage?> getMemoryUsage() async {
     final sendPortFuture = _sendPort;
-    if (sendPortFuture == null || _terminated || _terminating || _closing) {
+    if (sendPortFuture == null || _isStoppingOrStopped) {
       return null;
     }
     try {
       final sendPort = await sendPortFuture;
-      if (_terminated || _terminating || _closing || _sendPort == null) {
+      if (_isStoppingOrStopped || _sendPort == null) {
         return null;
       }
       final data = await _sendRequest(sendPort, {#type: #memory});
@@ -1604,10 +1156,13 @@ class JsIsolateRuntime {
   /// `webApis`, and `hostFunctions`). Idempotent and a no-op when no worker is
   /// running or after termination.
   Future<void> close() {
-    if (_terminated) return Future<void>.value();
+    if (_isTerminated) return Future<void>.value();
+    if (_state == _IsolateState.terminating) {
+      return _terminatedFuture ?? Future<void>.value();
+    }
     final existing = _closeFuture;
     if (existing != null) return existing;
-    if (_sendPort == null) {
+    if (_state == _IsolateState.idle || _sendPort == null) {
       _cleanupHostState();
       _interrupted = false;
       _pendingInterrupt = false;
@@ -1615,21 +1170,22 @@ class JsIsolateRuntime {
       _lastInterruptReason = JsInterruptReason.none;
       return Future<void>.value();
     }
-    _closing = true;
+    _state = _IsolateState.closing;
     final future = () async {
       try {
         final sendPort = await _sendPort!;
         await _sendRequest(sendPort, {#type: #close});
         final exited = await _waitForExit(const Duration(seconds: 2));
-        if (!_terminated && !_terminating) {
+        if (!_isTerminalOrTerminating) {
           _teardown(
             freeHandle: exited,
             closeExitPort: exited,
             resetInterruptState: true,
+            nextState: _IsolateState.idle,
           );
         }
       } catch (e) {
-        if (_terminated || _terminating) {
+        if (_isTerminalOrTerminating) {
           // terminate() took over while close() was awaiting #close: wait for
           // termination to finish and complete cleanly.
           final term = _terminatedFuture;
@@ -1637,17 +1193,20 @@ class JsIsolateRuntime {
           return;
         }
         final exited = await _waitForExit(const Duration(seconds: 2));
-        if (!_terminated && !_terminating) {
+        if (!_isTerminalOrTerminating) {
           _teardown(
             freeHandle: exited,
             closeExitPort: exited,
             resetInterruptState: true,
+            nextState: _IsolateState.idle,
           );
         }
         rethrow;
       } finally {
         _closeFuture = null;
-        if (!_terminated && !_terminating) _closing = false;
+        if (_state == _IsolateState.closing) {
+          _state = _IsolateState.idle;
+        }
       }
     }();
     _closeFuture = future;
@@ -1672,8 +1231,7 @@ class JsIsolateRuntime {
       terminate(grace: grace);
 
   Future<void> _terminateInternal(Duration grace) async {
-    _terminating = true;
-    _closing = true;
+    _state = _IsolateState.terminating;
     _interrupted = true;
     if (_lastInterruptReason == JsInterruptReason.none) {
       _lastInterruptReason = JsInterruptReason.cancelled;
@@ -1696,10 +1254,7 @@ class JsIsolateRuntime {
     );
     final sendPortFuture = _sendPort;
     if (sendPortFuture == null) {
-      _terminated = true;
-      _teardown(freeHandle: true);
-      _closing = false;
-      _terminating = false;
+      _teardown(freeHandle: true, nextState: _IsolateState.terminated);
       return;
     }
     final resolved = _resolvedSendPort;
@@ -1728,17 +1283,18 @@ class JsIsolateRuntime {
       } catch (_) {}
       exited = await _waitForExit(grace);
     }
-    _terminated = true;
-    _teardown(freeHandle: exited, closeExitPort: exited);
-    _closing = false;
-    _terminating = false;
+    _teardown(
+      freeHandle: exited,
+      closeExitPort: exited,
+      nextState: _IsolateState.terminated,
+    );
   }
 
   Future<SendPort> _acquireReadySendPort() async {
-    if (_terminated || _terminating) {
+    if (_isTerminalOrTerminating) {
       throw StateError('JsIsolateRuntime was terminated');
     }
-    if (_closing) throw StateError('JsIsolateRuntime is closing');
+    if (_isClosing) throw StateError('JsIsolateRuntime is closing');
     if (_interrupted || _deadlineExpired) throw _currentInterruptError();
     final handle = _interruptHandle;
     if (handle != null &&
@@ -1752,7 +1308,7 @@ class JsIsolateRuntime {
     final sendPort = await _sendPort!;
     // Re-check terminal/cancel states after startup, while still allowing an
     // evaluate started *before* a graceful close() to proceed before #close.
-    if (_terminated || _terminating) {
+    if (_isTerminalOrTerminating) {
       throw StateError('JsIsolateRuntime was terminated');
     }
     if (_interrupted || _deadlineExpired) throw _currentInterruptError();
@@ -1839,10 +1395,10 @@ class JsIsolateRuntime {
     Iterable<String> expressions, {
     String? sourceUrl,
   }) async {
-    if (_terminated || _terminating) {
+    if (_isTerminalOrTerminating) {
       throw StateError('JsIsolateRuntime was terminated');
     }
-    if (_closing) throw StateError('JsIsolateRuntime is closing');
+    if (_isClosing) throw StateError('JsIsolateRuntime is closing');
     final items = expressions.toList(growable: false);
     if (items.isEmpty) return const [];
     final result = await evalJson(
@@ -1858,17 +1414,17 @@ class JsIsolateRuntime {
   /// terminated.
   Future<void> runGC() async {
     final sendPortFuture = _sendPort;
-    if (sendPortFuture == null || _terminated || _terminating || _closing) {
+    if (sendPortFuture == null || _isStoppingOrStopped) {
       return;
     }
     try {
       final sendPort = await sendPortFuture;
-      if (_terminated || _terminating || _closing || _sendPort == null) {
+      if (_isStoppingOrStopped || _sendPort == null) {
         return;
       }
       await _sendRequest(sendPort, {#type: #runGC});
     } catch (_) {
-      if (!_terminated && !_terminating && !_closing) rethrow;
+      if (!_isStoppingOrStopped) rethrow;
     }
   }
 

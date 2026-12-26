@@ -38,8 +38,12 @@ export 'ffi.dart'
         trimNativeHeap;
 
 part 'isolate.dart';
+part 'isolate_bridge.dart';
 part 'object.dart';
-part 'wrapper.dart';
+part 'wrapper_external_buffers.dart';
+part 'wrapper_fast_encoder.dart';
+part 'wrapper_legacy_codec.dart';
+part 'wrapper_wire_decoder.dart';
 
 /// Handler function to manage js module.
 typedef _JsModuleHandler = String Function(String name);
