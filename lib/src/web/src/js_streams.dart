@@ -11,7 +11,7 @@ const String _jsStreams = r'''
   const g = globalThis;
   const {
     define, customInspect, cloneHooks, NOT_CLONED, DOMException, illegal, has,
-    isAbortSignal, createSignal,
+    isAbortSignal, createSignal, signalAbort,
     TextEncoder, TextDecoder,
   } = internal;
 
@@ -316,7 +316,19 @@ const String _jsStreams = r'''
     else writableWriterResolveReady(writer);
   }
 
+  const writableCloseQueuedOrInFlight = (stream) =>
+    stream.closeRequest !== undefined || stream.inFlightCloseRequest !== undefined;
+
   function writableAbort(stream, reason) {
+    if (stream.state === 'closed' || stream.state === 'errored') return Promise.resolve(undefined);
+    const controller = stream.controller;
+    if (!controller.aborted) {
+      controller.aborted = true;
+      controller.abortReason = reason;
+      if (controller.abortSignal !== undefined) {
+        signalAbort(controller.abortSignal, reason);
+      }
+    }
     if (stream.state === 'closed' || stream.state === 'errored') return Promise.resolve(undefined);
     if (stream.pendingAbortRequest !== undefined) return stream.pendingAbortRequest.promise;
     const wasAlreadyErroring = stream.state === 'erroring';
@@ -329,7 +341,7 @@ const String _jsStreams = r'''
     return request.promise;
   }
   function writableClose(stream) {
-    if (stream.state === 'closed' || stream.state === 'errored') {
+    if (stream.state === 'closed' || stream.state === 'errored' || writableCloseQueuedOrInFlight(stream)) {
       return rejected(new TypeError('The stream is closing or closed'));
     }
     const request = deferred();
@@ -358,7 +370,7 @@ const String _jsStreams = r'''
       return rejected(error);
     }
     if (stream.state === 'erroring' || stream.state === 'errored') return rejected(stream.storedError);
-    if (stream.state === 'closed' || stream.closeRequest !== undefined) {
+    if (stream.state === 'closed' || writableCloseQueuedOrInFlight(stream)) {
       return rejected(new TypeError('The stream is closing or closed'));
     }
     const promise = writableAddWriteRequest(stream);
@@ -445,7 +457,7 @@ const String _jsStreams = r'''
     const controller = {
       stream, queue: [], queueTotalSize: 0, started: false, strategyHWM: highWaterMark,
       strategySizeAlgorithm: sizeAlgorithm, writeAlgorithm, closeAlgorithm, abortAlgorithm,
-      facade: undefined,
+      facade: undefined, aborted: false, abortReason: undefined, abortSignal: undefined,
     };
     controller.facade = createWritableController(controller);
     stream.controller = controller;
@@ -577,6 +589,7 @@ const String _jsStreams = r'''
       const impl = this.#impl;
       const reader = acquireReader(impl);
       let reading = false;
+      let closed = false;
       let canceled1 = false;
       let canceled2 = false;
       let reason1;
@@ -590,16 +603,20 @@ const String _jsStreams = r'''
         readerRead(reader).then((result) => {
           reading = false;
           if (result.done) {
+            closed = true;
             if (!canceled1) controllerClose(branch1.controller);
             if (!canceled2) controllerClose(branch2.controller);
+            if (!canceled1 || !canceled2) cancelResult.resolve(undefined);
             return;
           }
           if (!canceled1) controllerEnqueue(branch1.controller, result.value);
           if (!canceled2) controllerEnqueue(branch2.controller, result.value);
         }, (error) => {
           reading = false;
+          closed = true;
           controllerError(branch1.controller, error);
           controllerError(branch2.controller, error);
+          if (!canceled1 || !canceled2) cancelResult.resolve(undefined);
         });
         return Promise.resolve(undefined);
       };
@@ -612,7 +629,13 @@ const String _jsStreams = r'''
           reason2 = reason;
         }
         if (canceled1 && canceled2) {
-          readableCancel(impl, [reason1, reason2]).then(cancelResult.resolve, cancelResult.reject);
+          if (!closed) {
+            readableCancel(impl, [reason1, reason2]).then(cancelResult.resolve, cancelResult.reject);
+          } else {
+            cancelResult.resolve(undefined);
+          }
+        } else if (closed) {
+          cancelResult.resolve(undefined);
         }
         return cancelResult.promise;
       };
@@ -634,7 +657,14 @@ const String _jsStreams = r'''
           });
         },
         return(value = undefined) {
-          if (!preventCancel) readerCancel(reader, value);
+          if (reader.stream === undefined) {
+            return Promise.resolve({ value, done: true });
+          }
+          if (!preventCancel) {
+            const cancelPromise = readerCancel(reader, value);
+            readerRelease(reader);
+            return cancelPromise.then(() => ({ value, done: true }));
+          }
           readerRelease(reader);
           return Promise.resolve({ value, done: true });
         },
@@ -697,6 +727,9 @@ const String _jsStreams = r'''
     get signal() {
       if (this.#controller.abortSignal === undefined) {
         this.#controller.abortSignal = createSignal();
+        if (this.#controller.aborted) {
+          signalAbort(this.#controller.abortSignal, this.#controller.abortReason);
+        }
       }
       return this.#controller.abortSignal;
     }
@@ -724,7 +757,7 @@ const String _jsStreams = r'''
       const stream = this.#writer.stream;
       if (stream === undefined) throw new TypeError('Writer was released');
       if (stream.state === 'errored' || stream.state === 'erroring') return null;
-      if (stream.state === 'closed') return 0;
+      if (stream.state === 'closed' || writableCloseQueuedOrInFlight(stream)) return 0;
       return controllerWritableDesiredSize(stream.controller);
     }
     write(chunk = undefined) {
@@ -819,25 +852,55 @@ const String _jsStreams = r'''
       await abortBoth(signal.reason);
       return finish(signal.reason);
     }
+    const ABORTED = Symbol('aborted');
+    let aborted = false;
     let abortReason;
-    const onAbort = () => { abortReason = signal.reason; };
+    const abortDeferred = deferred();
+    const onAbort = () => {
+      aborted = true;
+      abortReason = signal.reason;
+      abortDeferred.resolve(ABORTED);
+    };
     if (signal !== undefined && signal !== null) signal.addEventListener('abort', onAbort, { once: true });
+    const destErrored = writer.closed.promise.then(() => new Promise(() => {}));
+    destErrored.catch(() => {});
 
+    let lastWrite;
     try {
       while (true) {
-        if (abortReason !== undefined) {
+        if (aborted) {
           await abortBoth(abortReason);
           return finish(abortReason);
         }
-        await writer.ready.promise;
-        const result = await readerRead(reader);
+        const readyOutcome = await Promise.race([writer.ready.promise, abortDeferred.promise]);
+        if (readyOutcome === ABORTED || aborted) {
+          await abortBoth(abortReason);
+          return finish(abortReason);
+        }
+        const result = await Promise.race([readerRead(reader), abortDeferred.promise, destErrored]);
+        if (result === ABORTED || aborted) {
+          await abortBoth(abortReason);
+          return finish(abortReason);
+        }
         if (result.done) break;
-        const write = writableWrite(destination, result.value);
-        write.catch(() => {});
+        lastWrite = writableWrite(destination, result.value);
+        lastWrite.catch(() => {});
       }
-      if (!preventClose) await writableClose(destination);
+      if (aborted) {
+        await abortBoth(abortReason);
+        return finish(abortReason);
+      }
+      if (!preventClose) {
+        await writableClose(destination);
+      } else if (lastWrite !== undefined) {
+        await lastWrite;
+      }
       return finish(undefined);
     } catch (error) {
+      if (aborted) {
+        await abortBoth(abortReason);
+        return finish(abortReason);
+      }
       if (source.state === 'errored') {
         if (!preventAbort) await abortBoth(source.storedError);
         return finish(source.storedError);
@@ -857,6 +920,30 @@ const String _jsStreams = r'''
     }
   }
 
+  function transformSetBackpressure(state, backpressure) {
+    if (state.backpressure === backpressure) return;
+    if (state.backpressureChange !== undefined) {
+      state.backpressureChange.resolve(undefined);
+    }
+    state.backpressureChange = deferred();
+    state.backpressure = backpressure;
+  }
+  function transformUnblockWrite(state) {
+    if (state.backpressureChange !== undefined) {
+      state.backpressureChange.resolve(undefined);
+    }
+  }
+  function transformError(state, reason) {
+    controllerError(state.readable.controller, reason);
+    writableErrorIfNeeded(state.writable, reason);
+    transformUnblockWrite(state);
+  }
+  function transformErrorWritableAndUnblockWrite(state, reason) {
+    controllerClearAlgorithms(state.readable.controller);
+    writableErrorIfNeeded(state.writable, reason);
+    transformUnblockWrite(state);
+  }
+
   class TransformStreamDefaultController {
     #state;
     constructor(key, state) {
@@ -864,16 +951,32 @@ const String _jsStreams = r'''
       this.#state = state;
     }
     get desiredSize() { return controllerDesiredSize(this.#state.readable.controller); }
-    enqueue(chunk = undefined) { controllerEnqueue(this.#state.readable.controller, chunk); }
+    enqueue(chunk = undefined) {
+      const state = this.#state;
+      const readableController = state.readable.controller;
+      if (!controllerCanCloseOrEnqueue(readableController)) {
+        throw new TypeError('The stream is not in a state that permits enqueue');
+      }
+      try {
+        controllerEnqueue(readableController, chunk);
+      } catch (error) {
+        transformErrorWritableAndUnblockWrite(state, error);
+        throw state.readable.storedError;
+      }
+      const desiredSize = controllerDesiredSize(readableController);
+      if (desiredSize !== null && desiredSize <= 0) {
+        transformSetBackpressure(state, true);
+      }
+    }
     error(reason = undefined) {
-      controllerError(this.#state.readable.controller, reason);
-      writableErrorIfNeeded(this.#state.writable, reason);
+      transformError(this.#state, reason);
     }
     terminate() {
-      const readableController = this.#state.readable.controller;
+      const state = this.#state;
+      const readableController = state.readable.controller;
       if (controllerCanCloseOrEnqueue(readableController)) controllerClose(readableController);
       const error = new TypeError('The transform stream has been terminated');
-      writableErrorIfNeeded(this.#state.writable, error);
+      transformErrorWritableAndUnblockWrite(state, error);
     }
   }
   Object.defineProperty(TransformStreamDefaultController.prototype, Symbol.toStringTag,
@@ -889,47 +992,86 @@ const String _jsStreams = r'''
       }
       const writableOptions = writableStrategy === undefined || writableStrategy === null ? {} : writableStrategy;
       const readableOptions = readableStrategy === undefined || readableStrategy === null ? {} : readableStrategy;
-      const state = { readable: undefined, writable: undefined, controller: undefined, backpressure: deferred() };
-      state.controller = new TransformStreamDefaultController(illegal, state);
-      state.backpressure.resolve(undefined);
+      const writableHWM = extractHighWaterMark(writableOptions, 1);
+      const writableSize = extractSizeAlgorithm(writableOptions);
+      const readableHWM = extractHighWaterMark(readableOptions, 0);
+      const readableSize = extractSizeAlgorithm(readableOptions);
 
-      const transform = (chunk) => {
-        if (typeof source.transform === 'function') return source.transform.call(source, chunk, state.controller);
-        controllerEnqueue(state.readable.controller, chunk);
-        return undefined;
+      const state = {
+        readable: undefined, writable: undefined, controller: undefined,
+        backpressure: undefined, backpressureChange: undefined,
+      };
+      state.controller = new TransformStreamDefaultController(illegal, state);
+      const startDeferred = deferred();
+
+      const performTransform = (chunk) => {
+        let result;
+        try {
+          result = typeof source.transform === 'function'
+            ? source.transform.call(source, chunk, state.controller)
+            : state.controller.enqueue(chunk);
+        } catch (error) {
+          transformError(state, error);
+          throw error;
+        }
+        return Promise.resolve(result).catch((error) => {
+          transformError(state, error);
+          throw error;
+        });
       };
       const flush = () => (typeof source.flush === 'function' ? source.flush.call(source, state.controller) : undefined);
 
       state.writable = createWritableStream(
-        () => undefined,
-        (chunk) => Promise.resolve(transform(chunk)).catch((error) => {
-          controllerError(state.readable.controller, error);
-          throw error;
-        }),
-        () => Promise.resolve(flush()).then(() => {
+        (writableController) => {
+          writableController.signal.addEventListener('abort', () => {
+            transformUnblockWrite(state);
+          }, { once: true });
+          return startDeferred.promise;
+        },
+        (chunk) => {
+          if (state.backpressure) {
+            return state.backpressureChange.promise.then(() => {
+              if (state.writable.state === 'erroring' || state.writable.state === 'errored') {
+                throw state.writable.storedError;
+              }
+              return performTransform(chunk);
+            });
+          }
+          return performTransform(chunk);
+        },
+        () => Promise.resolve().then(() => flush()).then(() => {
+          if (state.readable.state === 'errored') throw state.readable.storedError;
           if (controllerCanCloseOrEnqueue(state.readable.controller)) controllerClose(state.readable.controller);
         }, (error) => {
-          controllerError(state.readable.controller, error);
+          transformError(state, error);
           throw error;
         }),
         (reason) => {
           controllerError(state.readable.controller, reason);
+          transformUnblockWrite(state);
           return undefined;
         },
-        extractHighWaterMark(writableOptions, 1),
-        extractSizeAlgorithm(writableOptions),
+        writableHWM,
+        writableSize,
       );
       state.readable = createReadableStream(
-        () => undefined,
-        () => undefined,
+        () => startDeferred.promise,
+        () => {
+          if (state.backpressure) transformSetBackpressure(state, false);
+          return state.backpressureChange.promise;
+        },
         (reason) => {
-          writableErrorIfNeeded(state.writable, reason);
+          transformErrorWritableAndUnblockWrite(state, reason);
           return undefined;
         },
-        extractHighWaterMark(readableOptions, 0),
-        extractSizeAlgorithm(readableOptions),
+        readableHWM,
+        readableSize,
       );
-      if (typeof source.start === 'function') source.start.call(source, state.controller);
+      transformSetBackpressure(state, controllerDesiredSize(state.readable.controller) <= 0);
+      const startResult = typeof source.start === 'function'
+        ? source.start.call(source, state.controller)
+        : undefined;
+      Promise.resolve(startResult).then(startDeferred.resolve, startDeferred.reject);
       this.#readable = makeReadable(state.readable);
       this.#writable = makeWritable(state.writable);
     }

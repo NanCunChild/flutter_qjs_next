@@ -32,8 +32,19 @@ const String _jsEncoding = r'''
       const byte = bytes[length - back];
       if (byte < 0x80) return 0;
       if (byte >= 0xc0) {
+        if (byte < 0xc2 || byte > 0xf4) return 0;
         const needed = byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
-        return needed > back ? back : 0;
+        if (needed <= back) return 0;
+        if (back >= 2) {
+          const next = bytes[length - back + 1];
+          if ((byte === 0xe0 && next < 0xa0) ||
+            (byte === 0xed && next > 0x9f) ||
+            (byte === 0xf0 && next < 0x90) ||
+            (byte === 0xf4 && next > 0x8f)) {
+            return 0;
+          }
+        }
+        return back;
       }
     }
     return 0;
@@ -84,7 +95,7 @@ const String _jsEncoding = r'''
           (bytes[0] === 0xef && (bytes.length < 2 || bytes[1] === 0xbb))) {
           this.#pending = bytes.slice();
           return '';
-        } else {
+        } else if (bytes.length > 0) {
           this.#bomSeen = true;
         }
       }

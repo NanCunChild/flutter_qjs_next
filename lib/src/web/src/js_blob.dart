@@ -43,12 +43,22 @@ const String _jsBlob = r'''
         this.#type = options.type;
         return;
       }
+      if (options !== undefined && options !== null && typeof options !== 'object' && typeof options !== 'function') {
+        throw new TypeError("Failed to construct 'Blob': parameter 2 is not of type 'BlobPropertyBag'.");
+      }
       const init = options === undefined || options === null ? {} : options;
-      const native = String(init.endings === undefined ? 'transparent' : init.endings) === 'native';
+      const endings = init.endings === undefined ? 'transparent' : String(init.endings);
+      if (endings !== 'transparent' && endings !== 'native') {
+        throw new TypeError("Failed to construct 'Blob': The provided value '" + endings +
+          "' is not a valid enum value of type EndingType.");
+      }
+      const native = endings === 'native';
       const chunks = [];
       let total = 0;
-      if (blobParts !== undefined && blobParts !== null) {
-        if (typeof blobParts[Symbol.iterator] !== 'function') {
+      if (blobParts !== undefined) {
+        if (blobParts === null ||
+          (typeof blobParts !== 'object' && typeof blobParts !== 'function') ||
+          typeof blobParts[Symbol.iterator] !== 'function') {
           throw new TypeError("Failed to construct 'Blob': The provided value cannot be converted to a sequence.");
         }
         for (const part of blobParts) {
@@ -132,6 +142,12 @@ const String _jsBlob = r'''
       }
       if (arguments.length < 2) {
         throw new TypeError("Failed to construct 'File': 2 arguments required.");
+      }
+      if (fileBits === undefined) {
+        throw new TypeError("Failed to construct 'File': The provided value cannot be converted to a sequence.");
+      }
+      if (options !== undefined && options !== null && typeof options !== 'object' && typeof options !== 'function') {
+        throw new TypeError("Failed to construct 'File': parameter 3 is not of type 'FilePropertyBag'.");
       }
       const init = options === undefined || options === null ? {} : options;
       super(fileBits, init);

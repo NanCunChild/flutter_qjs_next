@@ -845,7 +845,7 @@ const String _jsUrl = r'''
     #update() {
       if (this.#url === null) return;
       const serialized = serializeFormUrlencoded(this.#pairs);
-      this.#url.record.query = serialized === '' ? null : serialized;
+      urlRecord(this.#url).query = serialized === '' ? null : serialized;
     }
     get size() { return this.#pairs.length; }
     append(name, value) {
@@ -952,7 +952,6 @@ const String _jsUrl = r'''
       this.#record = record;
       this.#params = createSearchParams(this, record.query);
     }
-    get record() { return this.#record; }
     static parse(url, base = undefined) {
       try {
         return new URL(url, base);

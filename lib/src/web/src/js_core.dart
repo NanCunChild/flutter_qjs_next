@@ -40,6 +40,7 @@ const String _jsCore = r'''
 
   // Intrinsics captured before any user code runs.
   const objectToString = Object.prototype.toString;
+  const objectHasOwn = Object.prototype.hasOwnProperty;
   const functionToString = Function.prototype.toString;
   const TypedArrayPrototype = ObjectGetPrototypeOf(Uint8Array.prototype);
   const taTag = getter(TypedArrayPrototype, Symbol.toStringTag);
@@ -220,8 +221,13 @@ const String _jsCore = r'''
 
   function inspectObject(value, depth, seen) {
     if (typeof value[customInspect] === 'function') {
-      const custom = value[customInspect](MAX_DEPTH - depth, {}, (v) => inspect(v, depth + 1, seen));
-      return typeof custom === 'string' ? custom : inspect(custom, depth, seen);
+      seen.push(value);
+      try {
+        const custom = value[customInspect](MAX_DEPTH - depth, {}, (v) => inspect(v, depth + 1, seen));
+        return typeof custom === 'string' ? custom : inspect(custom, depth, seen);
+      } finally {
+        seen.pop();
+      }
     }
     if (isError(value)) return depth === 0 ? errorWithStack(value) : '[' + errorHeader(value) + ']';
     const name = constructorName(value);
@@ -576,6 +582,9 @@ const String _jsCore = r'''
     if (isDOMException(value)) {
       out = new DOMException(value.message, value.name);
       memory.set(value, out);
+      const stack = ObjectGetOwnPropertyDescriptor(value, 'stack');
+      if (stack !== undefined && typeof stack.value === 'string') define(out, 'stack', stack.value);
+      if (ReflectApply(objectHasOwn, value, ['cause'])) define(out, 'cause', cloneValue(value.cause, memory));
       return out;
     }
     switch (ReflectApply(objectToString, value, [])) {
@@ -630,14 +639,18 @@ const String _jsCore = r'''
       }
       case '[object Error]': {
         const name = value.name;
+        const isAggregate = name === 'AggregateError' && typeof AggregateError === 'function';
         const Ctor = typeof name === 'string' && errorConstructors[name] !== undefined ? errorConstructors[name] : Error;
-        out = new Ctor();
+        out = isAggregate ? new AggregateError([]) : new Ctor();
         memory.set(value, out);
         const message = ObjectGetOwnPropertyDescriptor(value, 'message');
         if (message !== undefined && 'value' in message) define(out, 'message', String(message.value));
         const stack = ObjectGetOwnPropertyDescriptor(value, 'stack');
         if (stack !== undefined && typeof stack.value === 'string') define(out, 'stack', stack.value);
-        if (Object.prototype.hasOwnProperty.call(value, 'cause')) define(out, 'cause', cloneValue(value.cause, memory));
+        if (isAggregate && ReflectApply(objectHasOwn, value, ['errors'])) {
+          define(out, 'errors', cloneValue(value.errors, memory));
+        }
+        if (ReflectApply(objectHasOwn, value, ['cause'])) define(out, 'cause', cloneValue(value.cause, memory));
         return out;
       }
       case '[object WeakMap]':

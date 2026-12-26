@@ -12,10 +12,12 @@ const String _jsHttp = r'''
     bufferSourceBytes, isBlob, isFormData,
     FormData, getBlobBytes, createBlob, createFile, formDataEntries,
     URLSearchParams, searchParamsPairs, serializeFormUrlencoded, parseFormUrlencoded, parseURL, serializeURL,
-    isAbortSignal, createSignal, signalAbort,
-    createReadableStream, controllerEnqueue, controllerClose, controllerError,
-    makeReadable, getReadable, acquireReader, readerRead, readerRelease, readableCancel,
+    isAbortSignal, createSignal,
+    createReadableStream, controllerEnqueue, controllerClose,
+    makeReadable, getReadable, acquireReader, readerRead, readerRelease,
   } = internal;
+  const cryptoInstance = g.crypto;
+  const randomUUID = cryptoInstance.randomUUID;
 
   const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
   const INVALID_VALUE = /[\u0000\r\n]/;
@@ -158,7 +160,7 @@ const String _jsHttp = r'''
 
   // ---- body ----
   function randomBoundary() {
-    return '----flutterqjsformboundary' + g.crypto.randomUUID().replace(/-/g, '');
+    return '----flutterqjsformboundary' + randomUUID.call(cryptoInstance).replace(/-/g, '');
   }
   function formDataBytes(formData, boundary) {
     const chunks = [];
@@ -230,6 +232,9 @@ const String _jsHttp = r'''
     }
     const stream = getReadable(body);
     if (stream !== null) {
+      if (stream.disturbed || stream.reader !== undefined) {
+        throw new TypeError('Body stream is locked or disturbed.');
+      }
       return { source: null, stream: body, length: null, type: null };
     }
     const bytes = natives.utf8Encode(String(body));
@@ -276,6 +281,10 @@ const String _jsHttp = r'''
     return bytes;
   }
 
+  function unescapeDisposition(text) {
+    return text.replace(/%0A/gi, '\n').replace(/%0D/gi, '\r').replace(/%22/g, '"');
+  }
+
   function parseMultipart(bytes, boundary) {
     const formData = new FormData();
     const entries = formDataEntries(formData);
@@ -311,10 +320,10 @@ const String _jsHttp = r'''
         const value = line.slice(colon + 1).trim();
         if (key === 'content-type') contentType = value;
         if (key !== 'content-disposition') continue;
-        const nameMatch = /name="([^"]*)"/.exec(value);
-        const fileMatch = /filename="([^"]*)"/.exec(value);
-        if (nameMatch !== null) name = nameMatch[1];
-        if (fileMatch !== null) filename = fileMatch[1];
+        const nameMatch = /(?:^|;\s*)name="([^"]*)"/i.exec(value);
+        const fileMatch = /(?:^|;\s*)filename="([^"]*)"/i.exec(value);
+        if (nameMatch !== null) name = unescapeDisposition(nameMatch[1]);
+        if (fileMatch !== null) filename = unescapeDisposition(fileMatch[1]);
       }
       if (name !== null) {
         entries.push([name, filename === undefined
@@ -333,6 +342,9 @@ const String _jsHttp = r'''
     if (state.body === null || state.body.stream === null) return false;
     return getReadable(state.body.stream).disturbed;
   }
+  function isBodyLocked(state) {
+    return state.body !== null && state.body.stream !== null && getReadable(state.body.stream).reader !== undefined;
+  }
 
   // `state` is the shared body record of Request / Response.
   function bodyStream(state) {
@@ -343,6 +355,9 @@ const String _jsHttp = r'''
   async function consumeBody(state, kind) {
     if (isBodyUsed(state)) {
       throw new TypeError('Body has already been consumed.');
+    }
+    if (isBodyLocked(state)) {
+      throw new TypeError('Body stream is locked.');
     }
     state.bodyUsed = true;
     let bytes;
@@ -365,9 +380,11 @@ const String _jsHttp = r'''
       case 'formData': {
         const type = state.headers.get('content-type');
         if (type !== null && type.toLowerCase().startsWith('multipart/form-data')) {
-          const match = /boundary=("?)([^";]+)\1/.exec(type);
+          const match = /(?:;\s*)boundary=(?:"([^"]+)"|([^";\s]+))\s*(?:;|$)/i.exec(type);
           if (match === null) throw new TypeError('Missing multipart boundary');
-          return parseMultipart(bytes, match[2]);
+          const boundary = (match[1] !== undefined ? match[1] : match[2]).replace(/\s+$/, '');
+          if (boundary === '') throw new TypeError('Missing multipart boundary');
+          return parseMultipart(bytes, boundary);
         }
         if (type !== null && type.toLowerCase().startsWith('application/x-www-form-urlencoded')) {
           const formData = new FormData();
@@ -421,6 +438,7 @@ const String _jsHttp = r'''
       let integrity = '';
       let keepalive = false;
 
+      let inputBody = null;
       if (source !== null) {
         url = source.url;
         method = source.method;
@@ -433,14 +451,7 @@ const String _jsHttp = r'''
         referrer = source.referrer;
         integrity = source.integrity;
         keepalive = source.keepalive;
-        if (options.body === undefined && source.body !== null) {
-          // The spec transfers the body: the source request becomes unusable.
-          if (isBodyUsed(source)) {
-            throw new TypeError("Failed to construct 'Request': Request body is already used.");
-          }
-          body = source.body;
-          source.bodyUsed = true;
-        }
+        inputBody = source.body;
       } else {
         const record = parseURL(String(input));
         if (record === null) {
@@ -479,11 +490,19 @@ const String _jsHttp = r'''
         const headers = new Headers(options.headers);
         headerList = headersList(headers).map((entry) => [entry[0], entry[1]]);
       }
-      if (options.body !== undefined && options.body !== null) {
-        if (method === 'GET' || method === 'HEAD') {
-          throw new TypeError('Request with GET/HEAD method cannot have body.');
-        }
+      const hasInitBody = options.body !== undefined && options.body !== null;
+      if ((hasInitBody || inputBody !== null) && (method === 'GET' || method === 'HEAD')) {
+        throw new TypeError('Request with GET/HEAD method cannot have body.');
+      }
+      if (hasInitBody) {
         body = extractBody(options.body);
+      } else if (inputBody !== null) {
+        // The spec transfers the body: the source request becomes unusable.
+        if (isBodyUsed(source) || isBodyLocked(source)) {
+          throw new TypeError("Failed to construct 'Request': Request body is already used.");
+        }
+        body = inputBody;
+        source.bodyUsed = true;
       }
 
       const headers = createHeaders(headerList, 'request');
@@ -520,7 +539,7 @@ const String _jsHttp = r'''
     text() { return consumeBody(this.#state, 'text'); }
     clone() {
       const state = this.#state;
-      if (isBodyUsed(state)) {
+      if (isBodyUsed(state) || isBodyLocked(state)) {
         throw new TypeError("Failed to execute 'clone' on 'Request': Request body is already used.");
       }
       return createRequest({
@@ -600,11 +619,10 @@ const String _jsHttp = r'''
       const options = init === undefined || init === null ? {} : init;
       const text = JSON.stringify(data);
       if (text === undefined) throw new TypeError('The data is not JSON serializable');
-      const response = new Response(text, options);
-      const list = headersList(response.headers);
-      const index = list.findIndex((entry) => entry[0] === 'content-type');
-      if (index >= 0) list[index] = ['content-type', 'application/json'];
-      else list.push(['content-type', 'application/json']);
+      const response = new Response(natives.utf8Encode(text), options);
+      if (!response.headers.has('content-type')) {
+        headersList(response.headers).push(['content-type', 'application/json']);
+      }
       return response;
     }
 
@@ -624,7 +642,7 @@ const String _jsHttp = r'''
     json() { return consumeBody(this.#state, 'json'); }
     text() { return consumeBody(this.#state, 'text'); }
     clone() {
-      if (isBodyUsed(this.#state)) {
+      if (isBodyUsed(this.#state) || isBodyLocked(this.#state)) {
         throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used.");
       }
       const body = cloneBodyState(this.#state);

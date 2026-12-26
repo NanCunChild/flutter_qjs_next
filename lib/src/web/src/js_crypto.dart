@@ -8,6 +8,10 @@ const String _jsCrypto = r'''
   'use strict';
   const g = globalThis;
   const { define, DOMException, illegal, bufferSourceBytes, customInspect, Crypto } = internal;
+  const btoa = g.btoa;
+  const atob = g.atob;
+  const cryptoInstance = g.crypto;
+  const getRandomValues = Crypto.prototype.getRandomValues;
 
   const HASHES = new Set(['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512']);
   const JWK_ALG = { __proto__: null, 'SHA-1': 'HS1', 'SHA-256': 'HS256', 'SHA-384': 'HS384', 'SHA-512': 'HS512' };
@@ -40,25 +44,37 @@ const String _jsCrypto = r'''
   function base64urlEncode(bytes) {
     let binary = '';
     for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-    return g.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   }
   function base64urlDecode(text) {
-    const binary = g.atob(String(text).replace(/-/g, '+').replace(/_/g, '/'));
+    const binary = atob(String(text).replace(/-/g, '+').replace(/_/g, '/'));
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     return bytes;
   }
   function checkUsages(usages, allowed) {
-    const list = Array.from(usages === undefined ? [] : usages, (usage) => String(usage));
+    if (usages === null || usages === undefined || typeof usages[Symbol.iterator] !== 'function') {
+      throw new TypeError('keyUsages must be a sequence');
+    }
+    const list = Array.from(usages, (usage) => String(usage));
     for (const usage of list) {
       if (!allowed.includes(usage)) {
-        throw new SyntaxError('Cannot create a key using the specified key usages: ' + usage);
+        throw new DOMException('Cannot create a key using the specified key usages: ' + usage, 'SyntaxError');
       }
+    }
+    if (list.length === 0) {
+      throw new DOMException('Usages cannot be empty', 'SyntaxError');
     }
     return list;
   }
+  function cloneAlgorithm(alg) {
+    const copy = { name: alg.name };
+    if (alg.hash !== undefined) copy.hash = { name: alg.hash.name };
+    if (alg.length !== undefined) copy.length = alg.length;
+    return copy;
+  }
 
-  let keyBytes;
+  let keyRecord;
   let createKey;
   class CryptoKey {
     #type;
@@ -76,13 +92,20 @@ const String _jsCrypto = r'''
     }
     get type() { return this.#type; }
     get extractable() { return this.#extractable; }
-    get algorithm() { return this.#algorithm; }
+    get algorithm() { return cloneAlgorithm(this.#algorithm); }
     get usages() { return this.#usages.slice(); }
     [customInspect]() {
       return 'CryptoKey { type: ' + JSON.stringify(this.#type) + ', algorithm: ' + this.#algorithm.name + ' }';
     }
     static {
-      keyBytes = (value) => (typeof value === 'object' && value !== null && #bytes in value ? value.#bytes : null);
+      keyRecord = (value) => (typeof value === 'object' && value !== null && #bytes in value
+        ? {
+          extractable: value.#extractable,
+          algorithm: value.#algorithm,
+          usages: value.#usages,
+          bytes: value.#bytes,
+        }
+        : null);
       createKey = (init) => new CryptoKey(illegal, init);
     }
   }
@@ -90,20 +113,20 @@ const String _jsCrypto = r'''
 
   function hmacKeyFromBytes(bytes, hash, extractable, usages) {
     return createKey({
-      type: 'secret', extractable: Boolean(extractable), usages,
+      type: 'secret', extractable: Boolean(extractable), usages: usages.slice(),
       algorithm: { name: 'HMAC', hash: { name: hash }, length: bytes.length * 8 },
       bytes: bytes.slice(),
     });
   }
   function requireHmacKey(key, usage, method) {
-    const bytes = keyBytes(key);
-    if (bytes === null || key.algorithm.name !== 'HMAC') {
+    const record = keyRecord(key);
+    if (record === null || record.algorithm.name !== 'HMAC') {
       throw new TypeError("Failed to execute '" + method + "' on 'SubtleCrypto': parameter is not a valid HMAC CryptoKey.");
     }
-    if (!key.usages.includes(usage)) {
+    if (!record.usages.includes(usage)) {
       throw new DOMException('key.usages does not permit this operation', 'InvalidAccessError');
     }
-    return bytes;
+    return record;
   }
 
   class SubtleCrypto {
@@ -127,18 +150,50 @@ const String _jsCrypto = r'''
         const hash = normalizeHash(algorithm.hash);
         if (hash === null) throw notSupported('HMAC hash ' + String(algorithm.hash));
         const usages = checkUsages(keyUsages, ['sign', 'verify']);
+        const ext = Boolean(extractable);
         let bytes;
         if (format === 'raw') {
           bytes = toBytes(keyData, 'importKey');
+          if (bytes.length === 0) {
+            throw new DOMException('Zero-length key is not supported', 'DataError');
+          }
         } else if (format === 'jwk') {
-          if (keyData === null || typeof keyData !== 'object' || keyData.kty !== 'oct') {
+          if (keyData === null || typeof keyData !== 'object' || keyData.kty !== 'oct' || keyData.k === undefined) {
             throw new DOMException('Invalid JWK key', 'DataError');
           }
-          bytes = base64urlDecode(keyData.k);
+          if (keyData.use !== undefined && String(keyData.use) !== 'sig') {
+            throw new DOMException('Invalid JWK "use" Parameter', 'DataError');
+          }
+          if (keyData.alg !== undefined && String(keyData.alg) !== JWK_ALG[hash]) {
+            throw new DOMException('JWK "alg" does not match the requested algorithm', 'DataError');
+          }
+          if (ext && keyData.ext === false) {
+            throw new DOMException('JWK "ext" Parameter and extractable mismatch', 'DataError');
+          }
+          if (keyData.key_ops !== undefined) {
+            if (keyData.key_ops === null || typeof keyData.key_ops !== 'object' ||
+              typeof keyData.key_ops[Symbol.iterator] !== 'function') {
+              throw new DOMException('Invalid JWK "key_ops" Parameter', 'DataError');
+            }
+            const ops = Array.from(keyData.key_ops, (op) => String(op));
+            for (const usage of usages) {
+              if (!ops.includes(usage)) {
+                throw new DOMException('Key operations and usage mismatch', 'DataError');
+              }
+            }
+          }
+          try {
+            bytes = base64urlDecode(keyData.k);
+          } catch (e) {
+            throw new DOMException('Invalid JWK "k" Parameter', 'DataError');
+          }
+          if (bytes.length === 0) {
+            throw new DOMException('Zero-length key is not supported', 'DataError');
+          }
         } else {
           throw notSupported("Key format '" + String(format) + "'");
         }
-        resolve(hmacKeyFromBytes(bytes, hash, extractable, usages));
+        resolve(hmacKeyFromBytes(bytes, hash, ext, usages));
       });
     }
 
@@ -153,28 +208,28 @@ const String _jsCrypto = r'''
         const bits = algorithm.length === undefined ? BLOCK_BYTES[hash] * 8 : Math.trunc(Number(algorithm.length));
         if (!(bits > 0)) throw new DOMException('Invalid key length', 'OperationError');
         const bytes = new Uint8Array(Math.ceil(bits / 8));
-        g.crypto.getRandomValues(bytes);
+        getRandomValues.call(cryptoInstance, bytes);
         resolve(hmacKeyFromBytes(bytes, hash, extractable, usages));
       });
     }
 
     exportKey(format, key) {
       return new Promise((resolve) => {
-        const bytes = keyBytes(key);
-        if (bytes === null) {
+        const record = keyRecord(key);
+        if (record === null) {
           throw new TypeError("Failed to execute 'exportKey' on 'SubtleCrypto': parameter 2 is not of type 'CryptoKey'.");
         }
-        if (!key.extractable) {
+        if (!record.extractable) {
           throw new DOMException('key is not extractable', 'InvalidAccessError');
         }
         if (format === 'raw') {
-          resolve(toArrayBuffer(bytes.slice()));
+          resolve(toArrayBuffer(record.bytes.slice()));
           return;
         }
         if (format === 'jwk') {
           resolve({
-            kty: 'oct', k: base64urlEncode(bytes), alg: JWK_ALG[key.algorithm.hash.name],
-            key_ops: key.usages, ext: key.extractable,
+            kty: 'oct', k: base64urlEncode(record.bytes), alg: JWK_ALG[record.algorithm.hash.name],
+            key_ops: record.usages.slice(), ext: record.extractable,
           });
           return;
         }
@@ -187,8 +242,8 @@ const String _jsCrypto = r'''
         if (algorithmName(algorithm).toUpperCase() !== 'HMAC') {
           throw notSupported(algorithmName(algorithm));
         }
-        const bytes = requireHmacKey(key, 'sign', 'sign');
-        resolve(toArrayBuffer(host.hmac(key.algorithm.hash.name, bytes, toBytes(data, 'sign'))));
+        const record = requireHmacKey(key, 'sign', 'sign');
+        resolve(toArrayBuffer(host.hmac(record.algorithm.hash.name, record.bytes, toBytes(data, 'sign'))));
       });
     }
 
@@ -197,8 +252,8 @@ const String _jsCrypto = r'''
         if (algorithmName(algorithm).toUpperCase() !== 'HMAC') {
           throw notSupported(algorithmName(algorithm));
         }
-        const bytes = requireHmacKey(key, 'verify', 'verify');
-        const expected = host.hmac(key.algorithm.hash.name, bytes, toBytes(data, 'verify'));
+        const record = requireHmacKey(key, 'verify', 'verify');
+        const expected = host.hmac(record.algorithm.hash.name, record.bytes, toBytes(data, 'verify'));
         const actual = toBytes(signature, 'verify');
         // Constant-time comparison.
         let diff = expected.length ^ actual.length;

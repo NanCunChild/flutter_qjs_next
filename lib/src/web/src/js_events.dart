@@ -8,6 +8,7 @@ const String _jsEvents = r'''
   const g = globalThis;
   const { define, DOMException, illegal, customInspect, reportError, cloneHooks, NOT_CLONED } = internal;
   const perf = g.performance;
+  const setTimeout = g.setTimeout;
 
   const NONE = 0;
   const AT_TARGET = 2;
@@ -140,10 +141,13 @@ const String _jsEvents = r'''
       for (const entry of list) {
         if (entry.callback === callback && entry.capture === capture) return;
       }
-      const entry = { callback, capture, once, removed: false };
+      const entry = { callback, capture, once, removed: false, signal: null, onAbort: null };
       list.push(entry);
       if (signal !== undefined && signal !== null) {
-        signal.addEventListener('abort', () => { this.#remove(key, entry); }, { once: true });
+        const onAbort = () => { this.#remove(key, entry); };
+        entry.signal = signal;
+        entry.onAbort = onAbort;
+        addListener.call(signal, 'abort', onAbort, { once: true });
       }
     }
 
@@ -176,10 +180,20 @@ const String _jsEvents = r'''
 
     #remove(key, entry) {
       entry.removed = true;
+      if (entry.signal !== null) {
+        const signal = entry.signal;
+        const onAbort = entry.onAbort;
+        entry.signal = null;
+        entry.onAbort = null;
+        removeListener.call(signal, 'abort', onAbort);
+      }
       const list = this.#listeners.get(key);
       if (list === undefined) return;
       const index = list.indexOf(entry);
-      if (index >= 0) list.splice(index, 1);
+      if (index >= 0) {
+        list.splice(index, 1);
+        if (list.length === 0) this.#listeners.delete(key);
+      }
     }
 
     #dispatch(event, trusted) {
@@ -211,6 +225,8 @@ const String _jsEvents = r'''
     }
   }
   Object.defineProperty(EventTarget.prototype, Symbol.toStringTag, { value: 'EventTarget', configurable: true });
+  const addListener = EventTarget.prototype.addEventListener;
+  const removeListener = EventTarget.prototype.removeEventListener;
 
   let createSignal;
   let signalAbort;
@@ -239,10 +255,28 @@ const String _jsEvents = r'''
       return signal;
     }
     static timeout(milliseconds) {
+      if (arguments.length === 0) {
+        throw new TypeError("Failed to execute 'timeout' on 'AbortSignal': 1 argument required, but only 0 present.");
+      }
+      const value = Number(milliseconds);
+      if (!Number.isFinite(value)) {
+        throw new TypeError("Failed to execute 'timeout' on 'AbortSignal': Value is not a finite number.");
+      }
+      const delay = Math.trunc(value);
+      if (delay < 0 || delay > Number.MAX_SAFE_INTEGER) {
+        throw new TypeError("Failed to execute 'timeout' on 'AbortSignal': Value is outside the 'unsigned long long' value range.");
+      }
       const signal = new AbortSignal(illegal);
-      g.setTimeout(() => {
-        signalAbort(signal, new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
-      }, milliseconds);
+      const arm = (remaining) => {
+        if (remaining > 2147483647) {
+          setTimeout(() => arm(remaining - 2147483647), 2147483647);
+        } else {
+          setTimeout(() => {
+            signalAbort(signal, new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+          }, remaining);
+        }
+      };
+      arm(delay);
       return signal;
     }
     static any(signals) {
@@ -259,8 +293,18 @@ const String _jsEvents = r'''
           return result;
         }
       }
-      for (const signal of list) {
-        signal.addEventListener('abort', () => { signalAbort(result, signal.reason); }, { once: true });
+      const unique = new Set(list);
+      const subscriptions = [];
+      for (const signal of unique) {
+        const onSourceAbort = () => {
+          for (const sub of subscriptions) {
+            removeListener.call(sub[0], 'abort', sub[1]);
+          }
+          subscriptions.length = 0;
+          signalAbort(result, signal.reason);
+        };
+        subscriptions.push([signal, onSourceAbort]);
+        addListener.call(signal, 'abort', onSourceAbort, { once: true });
       }
       return result;
     }
