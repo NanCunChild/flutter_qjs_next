@@ -953,6 +953,8 @@ dynamic _unpackFastResult(
         frameReleased = true;
         releaseFastBridgeFrame();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+        assert(false, 'Unknown FastResKind: $kind');
+        JsLogger.warning('Unknown FastResKind: $kind');
         return null;
     }
   } finally {

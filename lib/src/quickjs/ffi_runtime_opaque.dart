@@ -101,6 +101,11 @@ class RuntimeOpaque {
   final int? memoryLimit;
   final Pointer<Int32> freedCountPtr;
   int? _dartObjectClassId;
+
+  /// Captured native `BigInt` constructor from context bootstrap (before any
+  /// user script runs), freed when the context is destroyed.
+  Pointer<JSValue>? intrinsicBigInt;
+
   RuntimeOpaque(this._channel, this.port, this.memoryLimit, this.freedCountPtr);
 
   int? get dartObjectClassId => _dartObjectClassId;
@@ -117,13 +122,6 @@ class RuntimeOpaque {
     if (id == null) return false;
     ref._runtimeRefId = null;
     return _ref.remove(id) != null;
-  }
-
-  JsRef? getRef(bool Function(JsRef ref) test) {
-    for (final ref in _ref.values) {
-      if (test(ref)) return ref;
-    }
-    return null;
   }
 
   JsRef? refById(int id) => _ref[id];
@@ -157,7 +155,8 @@ int jsRuntimeReferenceCount(Pointer<JSRuntime> rt) {
   return opaque._ref.length;
 }
 
-final Map<Pointer<JSRuntime>, RuntimeOpaque> runtimeOpaques = Map();
+final Map<Pointer<JSRuntime>, RuntimeOpaque> runtimeOpaques =
+    <Pointer<JSRuntime>, RuntimeOpaque>{};
 
 /// Context-address → [RuntimeOpaque] lookup with a 1-entry inline cache so hot
 /// callbacks and helpers avoid a `jsGetRuntime(ctx)` FFI call + map lookup.
@@ -181,18 +180,11 @@ Pointer<JSValue> channelDispacher(
   int type,
   Pointer<JSValue> argv,
 ) {
-  final RuntimeOpaque? runtimeOpaque;
-  if (type == JSChannelType.FREE_OBJECT) {
-    runtimeOpaque = runtimeOpaques[ctx.cast<JSRuntime>()];
-  } else {
-    runtimeOpaque = runtimeOpaqueForContext(ctx);
-  }
-
+  final runtimeOpaque = runtimeOpaqueForContext(ctx);
   assert(
     runtimeOpaque != null,
     'The requested runtime opaque does not exist: $ctx',
   );
-
   return runtimeOpaque!._channel(ctx, type, argv);
 }
 
@@ -220,71 +212,30 @@ final void Function(Pointer<JSRuntime>) _jsFreeRuntime = _qjsLib
     .lookup<NativeFunction<Void Function(Pointer<JSRuntime>)>>('jsFreeRuntime')
     .asFunction();
 
-/// Release Dart-side references while [ctx] is still valid.
+/// Release all Dart-side references while [ctx] is still valid.
 ///
-/// QuickJS contexts must be released before the runtime, but [JsRef] cleanup
-/// needs the context to free JSValues. Returning the leak report lets callers
-/// finish native teardown before surfacing the diagnostic.
-String? jsReleaseRuntimeRefs(Pointer<JSRuntime> rt, Pointer<JSContext> ctx) {
-  final referenceleak = <String>[];
+/// QuickJS contexts must be released before the runtime, and [JsRef] cleanup
+/// needs the context to free underlying `JSValue` handles.
+void jsReleaseRuntimeRefs(Pointer<JSRuntime> rt, Pointer<JSContext> ctx) {
   final opaque = runtimeOpaques[rt];
-  if (opaque == null) return null;
-  drainFreedDartObjects(rt, opaque);
-
-  while (true) {
-    JsRef? ref;
-    for (final candidate in opaque._ref.values) {
-      if (candidate is JSRefLeakable) {
-        ref = candidate;
-        break;
-      }
-    }
-    if (ref == null) break;
-    ref.destroy();
-  }
+  if (opaque == null) return;
   drainFreedDartObjects(rt, opaque);
   while (opaque._ref.isNotEmpty) {
-    final ref = opaque._ref.values.first;
-    final objStrs = ref.toString().split('\n');
-    final objStr = objStrs.isNotEmpty ? objStrs[0] + " ..." : objStrs[0];
-    referenceleak.add(
-      "  ${identityHashCode(ref)}\t${ref._refCount + 1}\t${ref.runtimeType.toString()}\t$objStr",
-    );
-    ref.destroy();
+    opaque._ref.values.first.destroy();
   }
-  return referenceleak.isEmpty
-      ? null
-      : 'reference leak:\n    ADDR\tREF\tTYPE\tPROP\n${referenceleak.join('\n')}';
+  drainFreedDartObjects(rt, opaque);
 }
 
 void jsFreeRuntime(Pointer<JSRuntime> rt) {
-  final referenceleak = <String>[];
   // Keep [runtimeOpaques] until after ref cleanup so nested [destroy]/[free]
   // can still [removeRef] (e.g. Future resolve/reject held by _DartObject).
   final opaque = runtimeOpaques[rt];
   if (opaque != null) {
     drainFreedDartObjects(rt, opaque);
-    while (true) {
-      JsRef? ref;
-      for (final candidate in opaque._ref.values) {
-        if (candidate is JSRefLeakable) {
-          ref = candidate;
-          break;
-        }
-      }
-      if (ref == null) break;
-      ref.destroy();
+    while (opaque._ref.isNotEmpty) {
+      opaque._ref.values.first.destroy();
     }
     drainFreedDartObjects(rt, opaque);
-    while (opaque._ref.isNotEmpty) {
-      final ref = opaque._ref.values.first;
-      final objStrs = ref.toString().split('\n');
-      final objStr = objStrs.isNotEmpty ? objStrs[0] + " ..." : objStrs[0];
-      referenceleak.add(
-        "  ${identityHashCode(ref)}\t${ref._refCount + 1}\t${ref.runtimeType.toString()}\t$objStr",
-      );
-      ref.destroy();
-    }
     jsInterruptHandleDetach(rt);
     runtimeOpaques.remove(rt);
     _contextOpaques.removeWhere((_, op) => identical(op, opaque));
@@ -299,10 +250,6 @@ void jsFreeRuntime(Pointer<JSRuntime> rt) {
     }
   }
   _jsFreeRuntime(rt);
-  if (referenceleak.isNotEmpty) {
-    throw ('reference leak:\n    ADDR\tREF\tTYPE\tPROP\n' +
-        referenceleak.join('\n'));
-  }
 }
 
 /// JSContext *jsNewContext(JSRuntime *rt)
@@ -314,14 +261,27 @@ final Pointer<JSContext> Function(Pointer<JSRuntime> rt) _jsNewContext = _qjsLib
 
 Pointer<JSContext> jsNewContext(Pointer<JSRuntime> rt) {
   final ctx = _jsNewContext(rt);
-  if (ctx.address == 0) throw Exception('Context create failed!');
+  if (ctx.address == 0) throw StateError('Context create failed');
   final runtimeOpaque = runtimeOpaques[rt];
-  if (runtimeOpaque == null) throw Exception('Runtime has been released!');
+  if (runtimeOpaque == null) {
+    _jsFreeContext(ctx);
+    throw StateError('Runtime has been released');
+  }
   runtimeOpaque._dartObjectClassId = jsNewClass(ctx, 'DartObject');
   final addr = ctx.address;
   _contextOpaques[addr] = runtimeOpaque;
   _lastCtxAddr = addr;
   _lastCtxOpaque = runtimeOpaque;
+  // Capture intrinsic BigInt constructor before any user code can tamper with
+  // `globalThis.BigInt`.
+  final bigIntVal = jsEval(ctx, 'BigInt', '<intrinsic>', kJsEvalFlagGlobal);
+  if (bigIntVal.address != 0 && jsIsException(bigIntVal) == 0) {
+    runtimeOpaque.intrinsicBigInt = bigIntVal;
+  } else if (bigIntVal.address != 0) {
+    jsFreeValue(ctx, bigIntVal);
+    final exc = jsGetException(ctx);
+    if (exc.address != 0) jsFreeValue(ctx, exc);
+  }
   return ctx;
 }
 
@@ -332,7 +292,12 @@ final void Function(Pointer<JSContext>) _jsFreeContext = _qjsLib
 
 void jsFreeContext(Pointer<JSContext> ctx) {
   final addr = ctx.address;
-  _contextOpaques.remove(addr);
+  final op = _contextOpaques.remove(addr);
+  final intrinsicBigInt = op?.intrinsicBigInt;
+  if (intrinsicBigInt != null) {
+    op!.intrinsicBigInt = null;
+    jsFreeValue(ctx, intrinsicBigInt);
+  }
   if (_lastCtxAddr == addr) {
     _lastCtxAddr = 0;
     _lastCtxOpaque = null;

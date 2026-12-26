@@ -1,10 +1,3 @@
-/*
- * @Description: isolate
- * @Author: ekibun
- * @Date: 2020-10-02 13:49:03
- * @LastEditors: ekibun
- * @LastEditTime: 2020-10-03 22:21:31
- */
 part of 'quickjs_runtime.dart';
 
 void _runJsIsolate(Map spawnMessage) async {
@@ -445,7 +438,6 @@ class JsIsolateRuntime {
   Timer? _wallTimer;
   bool _deadlineArmed = false;
   bool _interrupted = false;
-  bool _pendingInterrupt = false;
   bool _handleFreePending = false;
   bool _deadlineExpired = false;
   bool _terminalErrorReported = false;
@@ -777,7 +769,6 @@ class JsIsolateRuntime {
     }
     if (resetInterruptState) {
       _interrupted = false;
-      _pendingInterrupt = false;
       _cancelReason = null;
       _lastInterruptReason = JsInterruptReason.none;
     }
@@ -873,10 +864,6 @@ class JsIsolateRuntime {
     _terminalErrorReported = false;
     _engineGeneration++;
     final generation = _engineGeneration;
-    if (_pendingInterrupt) {
-      _pendingInterrupt = false;
-      handle.cancel();
-    }
     final completer = Completer<SendPort>();
     // Prevent unhandled zone errors if startup fails during terminate().
     completer.future.then<void>((_) {}, onError: (_) {});
@@ -1090,7 +1077,6 @@ class JsIsolateRuntime {
     _interrupted = true;
     _lastInterruptReason = JsInterruptReason.cancelled;
     if (_sendPort == null) {
-      _pendingInterrupt = true;
       return;
     }
     _hostSession.close(reason: JsInterruptReason.cancelled, message: reason);
@@ -1165,7 +1151,6 @@ class JsIsolateRuntime {
     if (_state == _IsolateState.idle || _sendPort == null) {
       _cleanupHostState();
       _interrupted = false;
-      _pendingInterrupt = false;
       _cancelReason = null;
       _lastInterruptReason = JsInterruptReason.none;
       return Future<void>.value();

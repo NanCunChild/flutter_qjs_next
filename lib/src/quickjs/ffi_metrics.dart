@@ -403,27 +403,27 @@ JsMemoryUsage jsComputeMemoryUsage(Pointer<JSRuntime> rt) {
 /// Native bridge operation counters used by diagnostic tests and profiling.
 final void Function() jsBridgeStatsReset = _qjsLib
     .lookup<NativeFunction<Void Function()>>('jsBridgeStatsReset')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 final int Function() jsBridgeStatsAllocCalls = _qjsLib
     .lookup<NativeFunction<Uint64 Function()>>('jsBridgeStatsAllocCalls')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 final int Function() jsBridgeStatsAllocBytes = _qjsLib
     .lookup<NativeFunction<Uint64 Function()>>('jsBridgeStatsAllocBytes')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 final int Function() jsBridgeStatsFreeCalls = _qjsLib
     .lookup<NativeFunction<Uint64 Function()>>('jsBridgeStatsFreeCalls')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 final int Function() jsBridgeStatsMemcpyCalls = _qjsLib
     .lookup<NativeFunction<Uint64 Function()>>('jsBridgeStatsMemcpyCalls')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 final int Function() jsBridgeStatsMemcpyBytes = _qjsLib
     .lookup<NativeFunction<Uint64 Function()>>('jsBridgeStatsMemcpyBytes')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 final void Function(int) jsBridgeStatsRecordCopy = _qjsLib
     .lookup<NativeFunction<Void Function(IntPtr)>>('jsBridgeStatsRecordCopy')
@@ -431,23 +431,23 @@ final void Function(int) jsBridgeStatsRecordCopy = _qjsLib
 
 final int Function() jsBridgeStatsCopyCalls = _qjsLib
     .lookup<NativeFunction<Uint64 Function()>>('jsBridgeStatsCopyCalls')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 final int Function() jsBridgeStatsCopyBytes = _qjsLib
     .lookup<NativeFunction<Uint64 Function()>>('jsBridgeStatsCopyBytes')
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 final int Function() jsBridgeStatsOwnedTypedArrayCalls = _qjsLib
     .lookup<NativeFunction<Uint64 Function()>>(
       'jsBridgeStatsOwnedTypedArrayCalls',
     )
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 final int Function() jsBridgeStatsTypedArrayDataCalls = _qjsLib
     .lookup<NativeFunction<Uint64 Function()>>(
       'jsBridgeStatsTypedArrayDataCalls',
     )
-    .asFunction();
+    .asFunction(isLeaf: true);
 
 /// Strongly typed snapshot of native bridge allocation and transfer counters.
 final class JsBridgeStats {

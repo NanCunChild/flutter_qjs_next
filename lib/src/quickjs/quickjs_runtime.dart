@@ -324,17 +324,9 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
                   JsLogger.warning('Unhandled promise rejection', err);
                 }
                 return nullptr;
-              case JSChannelType.FREE_OBJECT:
-                final rt = ctx.cast<JSRuntime>();
-                _DartObject.fromAddress(rt, ptr.address)?.free();
-                return nullptr;
             }
             throw JsError('call channel with wrong type');
           } catch (e) {
-            if (type == JSChannelType.FREE_OBJECT) {
-              JsLogger.error('DartObject release error', e);
-              return nullptr;
-            }
             if (type == JSChannelType.PROMISE_TRACK) {
               JsLogger.error('Host promise rejection handler error', e);
               return nullptr;
@@ -418,33 +410,26 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
       try {
         _executePendingJob();
       } catch (_) {}
-      final referenceLeak = _freeContext(rt);
+      _freeContext(rt);
       jsInterruptHandleDetach(rt);
       _rt = null;
       _opaque = null;
       _needsInitialization = true;
-      try {
-        jsFreeRuntime(rt);
-      } on String catch (e) {
-        throw JsError(e);
-      }
-      if (referenceLeak != null) throw JsError(referenceLeak);
+      jsFreeRuntime(rt);
     } finally {
       _closing = false;
     }
   }
 
   /// Release Dart-side refs and free the current JSContext, keeping [rt].
-  /// Returns the reference leak report, if any.
-  String? _freeContext(Pointer<JSRuntime> rt) {
+  void _freeContext(Pointer<JSRuntime> rt) {
     final ctx = _ctx;
-    if (ctx == null) return null;
-    final referenceLeak = jsReleaseRuntimeRefs(rt, ctx);
+    if (ctx == null) return;
+    jsReleaseRuntimeRefs(rt, ctx);
     _ctx = null;
     try {
       jsFreeContext(ctx);
     } catch (_) {}
-    return referenceLeak;
   }
 
   /// Drop native heap + channels and re-run initialization (bridges, Web APIs).
@@ -504,7 +489,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     try {
       executePendingJobs();
     } catch (_) {}
-    final referenceLeak = _freeContext(rt);
+    _freeContext(rt);
     jsInterruptHandleDetach(rt);
     final Pointer<JSContext> ctx;
     try {
@@ -532,7 +517,6 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
       } catch (_) {}
       rethrow;
     }
-    if (referenceLeak != null) throw JsError(referenceLeak);
   }
 
   void _maybeDrainJobs() {
@@ -977,10 +961,6 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     stopDispatch();
     try {
       close();
-    } on JsError catch (e) {
-      // Surface unreclaimed JsRef (functions/objects) so callers can detect leaks.
-      if (e.message.contains('reference leak')) rethrow;
-      JsLogger.error('QuickJS dispose failed', e);
     } catch (e) {
       JsLogger.error('QuickJS dispose failed', e);
     }

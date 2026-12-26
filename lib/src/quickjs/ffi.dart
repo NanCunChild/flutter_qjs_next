@@ -1,10 +1,3 @@
-/*
- * @Description: ffi
- * @Author: ekibun
- * @Date: 2020-09-19 10:29:04
- * @LastEditors: ekibun
- * @LastEditTime: 2020-12-02 11:14:35
- */
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
@@ -22,16 +15,6 @@ part 'ffi_library.dart';
 part 'ffi_metrics.dart';
 part 'ffi_runtime_opaque.dart';
 part 'ffi_typed_array_transfer.dart';
-
-extension ListFirstWhere<T> on Iterable<T> {
-  T? firstWhereOrNull(bool Function(T) test) {
-    try {
-      return firstWhere(test);
-    } on StateError {
-      return null;
-    }
-  }
-}
 
 /// Reference-counted base class for Dart handles backed by native QuickJS
 /// values (such as [JsInvokable]).
@@ -69,38 +52,65 @@ abstract class JsRef {
   static void _freeRef(JsRef ref) => ref.free();
   static void _dupRef(JsRef ref) => ref.dup();
 
-  static void _callRecursive(
-    dynamic obj,
-    void Function(JsRef) cb, [
-    Set<Object>? cache,
-  ]) {
-    if (obj == null ||
-        obj is num ||
-        obj is bool ||
-        obj is String ||
-        obj is TypedData) {
+  /// Iterative traversal with an explicit work stack + identity visited set so
+  /// arbitrarily deep or cyclic graphs cannot overflow the Dart call stack.
+  static void _callRecursive(dynamic root, void Function(JsRef) cb) {
+    if (root == null ||
+        root is num ||
+        root is bool ||
+        root is String ||
+        root is TypedData) {
       return;
     }
-    if (obj is JsRef) {
-      if (cache != null && !cache.add(obj)) return;
-      cb(obj);
+    if (root is JsRef) {
+      cb(root);
       return;
     }
-    if (obj is List) {
-      if (cache == null && _flatListFastPath(obj, cb)) return;
-      cache ??= Set<Object>.identity();
-      if (!cache.add(obj)) return;
-      final len = obj.length;
-      for (var i = 0; i < len; i++) {
-        _callRecursive(obj[i], cb, cache);
+    if (root is List && _flatListFastPath(root, cb)) {
+      return;
+    }
+    if (root is! List && root is! Map) {
+      return;
+    }
+    final seen = Set<Object>.identity();
+    final work = <dynamic>[root];
+    while (work.isNotEmpty) {
+      final obj = work.removeLast();
+      if (obj == null ||
+          obj is num ||
+          obj is bool ||
+          obj is String ||
+          obj is TypedData) {
+        continue;
       }
-      return;
-    }
-    if (obj is Map) {
-      cache ??= Set<Object>.identity();
-      if (!cache.add(obj)) return;
-      for (final value in obj.values) {
-        _callRecursive(value, cb, cache);
+      if (obj is JsRef) {
+        if (seen.add(obj)) cb(obj);
+        continue;
+      }
+      if (obj is List) {
+        if (!seen.add(obj)) continue;
+        final len = obj.length;
+        for (var i = len - 1; i >= 0; i--) {
+          final item = obj[i];
+          if (item != null &&
+              item is! num &&
+              item is! bool &&
+              item is! String &&
+              item is! TypedData) {
+            work.add(item);
+          }
+        }
+      } else if (obj is Map) {
+        if (!seen.add(obj)) continue;
+        for (final value in obj.values) {
+          if (value != null &&
+              value is! num &&
+              value is! bool &&
+              value is! String &&
+              value is! TypedData) {
+            work.add(value);
+          }
+        }
       }
     }
   }
@@ -133,8 +143,6 @@ bool _flatListFastPath(List list, void Function(JsRef) cb) {
 /// Package-internal accessor for [JsRef]'s runtime table id.
 int? jsRefRuntimeId(JsRef ref) => ref._runtimeRefId;
 
-abstract class JSRefLeakable {}
-
 /// Package-internal eval flag constants.
 const int kJsEvalFlagGlobal = 0 << 0;
 const int kJsEvalFlagModule = 1 << 0;
@@ -143,7 +151,6 @@ class JSChannelType {
   static const METHON = 0;
   static const MODULE = 1;
   static const PROMISE_TRACK = 2;
-  static const FREE_OBJECT = 3;
 }
 
 class JSProp {

@@ -1,11 +1,46 @@
-/*
- * @Description: wrap object
- * @Author: ekibun
- * @Date: 2020-10-02 13:49:03
- * @LastEditors: ekibun
- * @LastEditTime: 2020-10-03 22:21:31
- */
 part of 'quickjs_runtime.dart';
+
+/// Returns true iff [typeStr] (a Dart `Function.runtimeType.toString()`)
+/// declares an outer named parameter literally named `thisVal` (ignoring
+/// substrings like `thisValue` and nested callback parameter lists).
+bool _hasNamedThisValParam(String typeStr) {
+  final openParen = typeStr.indexOf('(');
+  if (openParen < 0) return false;
+  var parenDepth = 0;
+  var braceStart = -1;
+  var braceEnd = -1;
+  for (var i = openParen; i < typeStr.length; i++) {
+    final c = typeStr.codeUnitAt(i);
+    if (c == 0x28 /* '(' */ ) {
+      parenDepth++;
+    } else if (c == 0x29 /* ')' */ ) {
+      parenDepth--;
+      if (parenDepth == 0) break;
+    } else if (c == 0x7B /* '{' */ && parenDepth == 1 && braceStart < 0) {
+      braceStart = i + 1;
+    } else if (c == 0x7D /* '}' */ && parenDepth == 1 && braceStart >= 0) {
+      braceEnd = i;
+      break;
+    }
+  }
+  if (braceStart < 0 || braceEnd <= braceStart) return false;
+  // Strip any nested parenthesized/angled/braced type expressions inside the
+  // outer named parameter block so nested callback signatures like
+  // `void Function({dynamic thisVal}) cb` cannot false-match.
+  final topLevel = StringBuffer();
+  var depth = 0;
+  for (var i = braceStart; i < braceEnd; i++) {
+    final c = typeStr.codeUnitAt(i);
+    if (c == 0x28 || c == 0x3C || c == 0x7B) {
+      depth++;
+    } else if (c == 0x29 || c == 0x3E || c == 0x7D) {
+      if (depth > 0) depth--;
+    } else if (depth == 0) {
+      topLevel.writeCharCode(c);
+    }
+  }
+  return RegExp(r'\bthisVal\b').hasMatch(topLevel.toString());
+}
 
 /// Callable handle to a JavaScript or Dart function across the QuickJS bridge.
 abstract class JsInvokable extends JsRef {
@@ -31,10 +66,10 @@ class _DartFunction extends JsInvokable {
   final Function _func;
   _DartFunction(this._func);
 
-  /// Whether [_func] takes a named `thisVal` (computed once, not per call).
-  late final bool _passThis = RegExp(
-    '{.*thisVal.*}',
-  ).hasMatch(_func.runtimeType.toString());
+  /// Whether [_func] takes an outer named `thisVal` parameter (computed once).
+  late final bool _passThis = _hasNamedThisValParam(
+    _func.runtimeType.toString(),
+  );
 
   dynamic _invokeRaw(List args, [dynamic thisVal]) {
     // Dynamic closure calls for common arities avoid Function.apply's
@@ -87,8 +122,8 @@ class _DartFunction extends JsInvokable {
   void destroy() {}
 }
 
-/// implement this to capture js object release.
-class _DartObject extends JsRef implements JSRefLeakable {
+/// Tracks a Dart object exposed to QuickJS until QuickJS releases it.
+class _DartObject extends JsRef {
   Object? _obj;
   Pointer<JSContext>? _ctx;
   RuntimeOpaque? _opaque;
@@ -260,7 +295,7 @@ final class JsError extends _IsolateEncodable implements Exception {
 
 /// JS Object reference
 /// call [free] to release js object.
-class _JSObject extends JsRef implements JSRefLeakable {
+class _JSObject extends JsRef {
   Pointer<JSValue>? _val;
   Pointer<JSContext>? _ctx;
   Pointer<JSRuntime>? _rt;

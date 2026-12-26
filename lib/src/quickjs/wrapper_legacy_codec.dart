@@ -1,10 +1,3 @@
-/*
- * @Description: wrapper
- * @Author: ekibun
- * @Date: 2020-09-19 22:07:47
- * @LastEditors: ekibun
- * @LastEditTime: 2020-12-02 11:14:03
- */
 part of 'quickjs_runtime.dart';
 
 JsError _normalizeJsError(JsError error, {JsInterruptReason? reason}) {
@@ -87,12 +80,13 @@ void _definePropertyValue(
   dynamic key,
   dynamic val, {
   Map<dynamic, Pointer<JSValue>>? cache,
+  int depth = 0,
 }) {
-  final jsAtomVal = _dartToJs(ctx, key, cache: cache);
+  final jsAtomVal = _dartToJs(ctx, key, cache: cache, depth: depth);
   var jsAtom = 0;
   try {
     jsAtom = jsValueToAtom(ctx, jsAtomVal);
-    final jsVal = _dartToJs(ctx, val, cache: cache);
+    final jsVal = _dartToJs(ctx, val, cache: cache, depth: depth);
     jsDefinePropertyValue(ctx, obj, jsAtom, jsVal, JSProp.C_W_E);
   } finally {
     if (jsAtom != 0) jsFreeAtom(ctx, jsAtom);
@@ -114,11 +108,20 @@ Pointer<JSValue> _jsGetPropertyValue(
   return jsProp;
 }
 
+/// Maximum recursion depth for fallback Dart-side [_dartToJs] traversal so
+/// deeply nested graphs fail cleanly with [JsError] before overflowing Dart's
+/// native call stack.
+const int _kMaxDartToJsDepth = 512;
+
 Pointer<JSValue> _dartToJs(
   Pointer<JSContext> ctx,
   dynamic val, {
   Map<dynamic, Pointer<JSValue>>? cache,
+  int depth = 0,
 }) {
+  if (depth > _kMaxDartToJsDepth) {
+    throw JsError('RangeError: Maximum object conversion depth exceeded');
+  }
   if (val == null) return jsUNDEFINED();
   // Check JsError before Error/Exception: JsError implements Exception and
   // would otherwise recurse infinitely.
@@ -220,11 +223,26 @@ Pointer<JSValue> _dartToJs(
     if (val.bitLength <= 63) {
       return jsNewBigInt64(ctx, val.toInt());
     }
-    final code = 'BigInt("${val.toString()}")';
-    final jsVal = jsEval(ctx, code, '<bigint>', kJsEvalFlagGlobal);
+    final bigIntCtor = runtimeOpaqueForContext(ctx)?.intrinsicBigInt;
+    if (bigIntCtor == null) {
+      throw JsError('Failed to create BigInt from Dart value');
+    }
+    final strVal = jsNewString(ctx, val.toString());
+    if (jsIsException(strVal) != 0) {
+      jsFreeValue(ctx, strVal);
+      throw _parseJSException(ctx);
+    }
+    final undef = jsUNDEFINED();
+    final Pointer<JSValue> jsVal;
+    try {
+      jsVal = jsCall(ctx, bigIntCtor, undef, [strVal]);
+    } finally {
+      jsFreeValue(ctx, strVal);
+      jsFreeValue(ctx, undef);
+    }
     if (jsIsException(jsVal) != 0) {
       jsFreeValue(ctx, jsVal);
-      throw JsError('Failed to create BigInt from Dart value');
+      throw _parseJSException(ctx);
     }
     return jsVal;
   }
@@ -264,7 +282,7 @@ Pointer<JSValue> _dartToJs(
     // handles: jsDefinePropertyValue* deletes the value pointer it consumes.
     final ownedCache = Map<dynamic, Pointer<JSValue>>.identity();
     try {
-      return _dartToJs(ctx, val, cache: ownedCache);
+      return _dartToJs(ctx, val, cache: ownedCache, depth: depth);
     } finally {
       for (final cached in ownedCache.values) {
         jsFreeValue(ctx, cached);
@@ -279,7 +297,7 @@ Pointer<JSValue> _dartToJs(
     cache[val] = jsDupValue(ctx, ret);
     try {
       for (int i = 0; i < val.length; ++i) {
-        final jsItem = _dartToJs(ctx, val[i], cache: cache);
+        final jsItem = _dartToJs(ctx, val[i], cache: cache, depth: depth + 1);
         jsDefinePropertyValueUint32(ctx, ret, i, jsItem, JSProp.C_W_E);
       }
       return ret;
@@ -293,7 +311,14 @@ Pointer<JSValue> _dartToJs(
     cache[val] = jsDupValue(ctx, ret);
     try {
       for (MapEntry<dynamic, dynamic> entry in val.entries) {
-        _definePropertyValue(ctx, ret, entry.key, entry.value, cache: cache);
+        _definePropertyValue(
+          ctx,
+          ret,
+          entry.key,
+          entry.value,
+          cache: cache,
+          depth: depth + 1,
+        );
       }
       return ret;
     } catch (_) {
@@ -519,7 +544,7 @@ dynamic _jsToDart(
         }
         final len = plen.value;
         malloc.free(plen);
-        final ret = Map();
+        final ret = <dynamic, dynamic>{};
         cache[valptr] = ret;
         var i = 0;
         try {
@@ -548,9 +573,16 @@ dynamic _jsToDart(
         }
         return ret;
       }
+    case JSTag.NULL:
+    case JSTag.UNDEFINED:
+    case JSTag.UNINITIALIZED:
+    case JSTag.SYMBOL:
+      return null;
     default:
+      assert(false, 'Unhandled QuickJS value tag: $tag');
+      JsLogger.warning('Unhandled QuickJS value tag: $tag');
+      return null;
   }
-  return null;
 }
 
 /// Host-callback argument kinds aligned with `HostArgKind` in `cxx/ffi.cpp`.
