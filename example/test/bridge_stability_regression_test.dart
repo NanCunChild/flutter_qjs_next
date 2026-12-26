@@ -202,6 +202,45 @@ void main() {
         throwsA(isA<JsError>()),
       );
       expect(readBridgeStatsReport().freeCalls, freesBefore + 1);
+
+      // Truncated str8 whose raw payload bytes mimic typedArrayExternal with a
+      // bogus pointer (0xdeadbeef) must NOT be scanned as external tokens!
+      final truncatedStr = Uint8List(1 + 4 + 1 + 29);
+      final tbd = ByteData.sublistView(truncatedStr);
+      var toff = 0;
+      truncatedStr[toff++] = QjsWireTag.str8;
+      tbd.setUint32(
+          toff, 1000, Endian.host); // declared > actual remaining bytes
+      toff += 4;
+      truncatedStr[toff++] = QjsWireTag.typedArrayExternal;
+      tbd.setInt32(toff, 2, Endian.host);
+      tbd.setUint64(toff + 4, 16, Endian.host);
+      tbd.setUint64(toff + 12, 0xdeadbeef, Endian.host);
+      tbd.setUint64(toff + 20, 0xdeadbeef, Endian.host);
+      truncatedStr[toff + 28] = 1; // jsFreeBuffer (would crash on 0xdeadbeef!)
+
+      final freesBeforeTrunc = readBridgeStatsReport().freeCalls;
+      expect(
+        () => debugDecodeWireStreamForTest(truncatedStr),
+        throwsA(isA<JsError>()),
+      );
+      expect(readBridgeStatsReport().freeCalls, freesBeforeTrunc);
+
+      // Unknown tag followed by bytes mimicking arrayBufferExternal(0xdeadbeef)
+      // must also skip unaligned forward scan.
+      final unknownTagBuf = Uint8List(1 + 1 + 25);
+      final ubd = ByteData.sublistView(unknownTagBuf);
+      unknownTagBuf[0] = 0xFE; // unknown wire tag
+      unknownTagBuf[1] = QjsWireTag.arrayBufferExternal;
+      ubd.setUint64(2, 16, Endian.host);
+      ubd.setUint64(10, 0xdeadbeef, Endian.host);
+      ubd.setUint64(18, 0xdeadbeef, Endian.host);
+      unknownTagBuf[26] = 1;
+      expect(
+        () => debugDecodeWireStreamForTest(unknownTagBuf),
+        throwsA(isA<JsError>()),
+      );
+      expect(readBridgeStatsReport().freeCalls, freesBeforeTrunc);
     });
 
     test(

@@ -1564,6 +1564,11 @@ dynamic _decodeWireStream(
   final stackKind = _wireStackKind;
   final stackIdx = _wireStackIdx;
   final stackCount = _wireStackCount;
+  // Tracks whether `pos` is currently aligned on a wire tag boundary.
+  // Only aligned failures (invalid backref/keyRef, attach/alloc failure) may
+  // scan forward for unread external tokens; truncated records and unknown
+  // tags leave `pos` inside unaligned payload bytes and must not be scanned.
+  var posAligned = false;
   try {
     dynamic rootResult;
     Object? parent;
@@ -1572,6 +1577,7 @@ dynamic _decodeWireStream(
     var listIdx = 0;
 
     while (true) {
+      posAligned = false;
       if (pos >= wireLen) {
         throw JsError('InternalError: truncated wire stream');
       }
@@ -1585,6 +1591,7 @@ dynamic _decodeWireStream(
           }
           val = data.getInt32(pos, Endian.host);
           pos += 4;
+          posAligned = true;
           break;
         case QjsWireTag.str8Tiny:
           if (pos >= wireLen) {
@@ -1594,13 +1601,15 @@ dynamic _decodeWireStream(
           if (wireLen - pos < len) {
             throw JsError('InternalError: truncated wire stream');
           }
+          final start = pos;
+          pos += len;
+          posAligned = true;
           if (len == 0) {
             val = '';
           } else if (len == 1) {
-            val = String.fromCharCode(buf[pos++]);
+            val = String.fromCharCode(buf[start]);
           } else {
-            val = String.fromCharCodes(buf, pos, pos + len);
-            pos += len;
+            val = String.fromCharCodes(buf, start, start + len);
           }
           break;
         case QjsWireTag.object:
@@ -1612,6 +1621,7 @@ dynamic _decodeWireStream(
           if (count > ((wireLen - pos) >> 1)) {
             throw JsError('InternalError: truncated wire stream');
           }
+          posAligned = true;
           final map = <dynamic, dynamic>{};
           objs.add(map);
           val = map;
@@ -1641,6 +1651,7 @@ dynamic _decodeWireStream(
           if (len > wireLen - pos) {
             throw JsError('InternalError: truncated wire stream');
           }
+          posAligned = true;
           final list = List<dynamic>.filled(len, null, growable: true);
           objs.add(list);
           val = list;
@@ -1667,14 +1678,18 @@ dynamic _decodeWireStream(
           }
           val = data.getFloat64(pos, Endian.host);
           pos += 8;
+          posAligned = true;
           break;
         case QjsWireTag.nullVal:
+          posAligned = true;
           val = null;
           break;
         case QjsWireTag.boolFalse:
+          posAligned = true;
           val = false;
           break;
         case QjsWireTag.boolTrue:
+          posAligned = true;
           val = true;
           break;
         case QjsWireTag.str8:
@@ -1686,12 +1701,10 @@ dynamic _decodeWireStream(
           if (wireLen - pos < len) {
             throw JsError('InternalError: truncated wire stream');
           }
-          if (len == 0) {
-            val = '';
-          } else {
-            val = String.fromCharCodes(buf, pos, pos + len);
-            pos += len;
-          }
+          final start = pos;
+          pos += len;
+          posAligned = true;
+          val = len == 0 ? '' : String.fromCharCodes(buf, start, start + len);
           break;
         case QjsWireTag.str16:
           if (wireLen - pos < 4) {
@@ -1702,8 +1715,10 @@ dynamic _decodeWireStream(
           if (len > ((wireLen - pos) >> 1)) {
             throw JsError('InternalError: truncated wire stream');
           }
-          val = _readWireUtf16(data, pos, len);
+          final start = pos;
           pos += len << 1;
+          posAligned = true;
+          val = _readWireUtf16(data, start, len);
           break;
         case QjsWireTag.int32Array:
           if (wireLen - pos < 4) {
@@ -1714,11 +1729,15 @@ dynamic _decodeWireStream(
           if (len > ((wireLen - pos) >> 2)) {
             throw JsError('InternalError: truncated wire stream');
           }
+          final start = pos;
+          pos += len << 2;
+          posAligned = true;
           final list = List<dynamic>.filled(len, null, growable: true);
           objs.add(list);
+          var p = start;
           for (var i = 0; i < len; i++) {
-            list[i] = data.getInt32(pos, Endian.host);
-            pos += 4;
+            list[i] = data.getInt32(p, Endian.host);
+            p += 4;
           }
           val = list;
           break;
@@ -1731,11 +1750,15 @@ dynamic _decodeWireStream(
           if (len > ((wireLen - pos) >> 3)) {
             throw JsError('InternalError: truncated wire stream');
           }
+          final start = pos;
+          pos += len << 3;
+          posAligned = true;
           final list = List<dynamic>.filled(len, null, growable: true);
           objs.add(list);
+          var p = start;
           for (var i = 0; i < len; i++) {
-            list[i] = data.getFloat64(pos, Endian.host);
-            pos += 8;
+            list[i] = data.getFloat64(p, Endian.host);
+            p += 8;
           }
           val = list;
           break;
@@ -1745,6 +1768,7 @@ dynamic _decodeWireStream(
           }
           final id = data.getUint32(pos, Endian.host);
           pos += 4;
+          posAligned = true;
           if (id >= objs.length) {
             throw JsError('InternalError: invalid wire backref $id');
           }
@@ -1754,8 +1778,10 @@ dynamic _decodeWireStream(
           if (wireLen - pos < 8) {
             throw JsError('InternalError: truncated wire stream');
           }
-          val = BigInt.from(data.getInt64(pos, Endian.host));
+          final raw = data.getInt64(pos, Endian.host);
           pos += 8;
+          posAligned = true;
+          val = BigInt.from(raw);
           break;
         case QjsWireTag.dartObject:
           if (wireLen - pos < 8) {
@@ -1763,6 +1789,7 @@ dynamic _decodeWireStream(
           }
           final opaqueId = data.getUint64(pos, Endian.host);
           pos += 8;
+          posAligned = true;
           final ref = opaque?.refById(opaqueId);
           val = ref is _DartObject ? ref._obj : null;
           break;
@@ -1776,10 +1803,12 @@ dynamic _decodeWireStream(
           if (wireLen - pos < byteLen) {
             throw JsError('InternalError: truncated wire stream');
           }
+          final start = pos;
+          pos += byteLen;
+          posAligned = true;
           final copy = Uint8List(byteLen);
           if (byteLen > 0) {
-            copy.setRange(0, byteLen, buf, pos);
-            pos += byteLen;
+            copy.setRange(0, byteLen, buf, start);
           }
           val = _wrapCopiedBytesAsTypedData(copy, taType);
           break;
@@ -1792,10 +1821,12 @@ dynamic _decodeWireStream(
           if (wireLen - pos < byteLen) {
             throw JsError('InternalError: truncated wire stream');
           }
+          final start = pos;
+          pos += byteLen;
+          posAligned = true;
           final copy = Uint8List(byteLen);
           if (byteLen > 0) {
-            copy.setRange(0, byteLen, buf, pos);
-            pos += byteLen;
+            copy.setRange(0, byteLen, buf, start);
           }
           val = copy;
           break;
@@ -1813,6 +1844,7 @@ dynamic _decodeWireStream(
           );
           final finalizerKind = buf[pos + 28];
           pos += 29;
+          posAligned = true;
           val = _attachExternalTypedData(
             dataPtr,
             byteLen,
@@ -1834,6 +1866,7 @@ dynamic _decodeWireStream(
           );
           final finalizerKind = buf[pos + 24];
           pos += 25;
+          posAligned = true;
           val = _attachExternalBytes(dataPtr, byteLen, tokenPtr, finalizerKind);
           break;
         case QjsWireTag.handle:
@@ -1842,6 +1875,7 @@ dynamic _decodeWireStream(
           }
           final hidx = data.getUint32(pos, Endian.host);
           pos += 4;
+          posAligned = true;
           deferredHandles?.add(
             _DeferredWireHandle(
               parent,
@@ -1889,6 +1923,7 @@ dynamic _decodeWireStream(
         listIdx = idx;
       } else {
         isListParent = false;
+        posAligned = false;
         if (pos >= wireLen) {
           throw JsError('InternalError: truncated wire stream');
         }
@@ -1899,6 +1934,7 @@ dynamic _decodeWireStream(
               throw JsError('InternalError: truncated wire stream');
             }
             final id = buf[pos++];
+            posAligned = true;
             if (id >= keys.length) {
               throw JsError('InternalError: invalid wire key ref $id');
             }
@@ -1912,14 +1948,16 @@ dynamic _decodeWireStream(
             if (wireLen - pos < len) {
               throw JsError('InternalError: truncated wire stream');
             }
+            final start = pos;
+            pos += len;
+            posAligned = true;
             final String s;
             if (len == 0) {
               s = '';
             } else if (len == 1) {
-              s = String.fromCharCode(buf[pos++]);
+              s = String.fromCharCode(buf[start]);
             } else {
-              s = String.fromCharCodes(buf, pos, pos + len);
-              pos += len;
+              s = String.fromCharCodes(buf, start, start + len);
             }
             keys.add(s);
             keyOrIndex = s;
@@ -1933,8 +1971,12 @@ dynamic _decodeWireStream(
             if (wireLen - pos < len) {
               throw JsError('InternalError: truncated wire stream');
             }
-            final s = len == 0 ? '' : String.fromCharCodes(buf, pos, pos + len);
+            final start = pos;
             pos += len;
+            posAligned = true;
+            final s = len == 0
+                ? ''
+                : String.fromCharCodes(buf, start, start + len);
             keys.add(s);
             keyOrIndex = s;
             break;
@@ -1947,8 +1989,10 @@ dynamic _decodeWireStream(
             if (len > ((wireLen - pos) >> 1)) {
               throw JsError('InternalError: truncated wire stream');
             }
-            final s = _readWireUtf16(data, pos, len);
+            final start = pos;
             pos += len << 1;
+            posAligned = true;
+            final s = _readWireUtf16(data, start, len);
             keys.add(s);
             keyOrIndex = s;
             break;
@@ -1958,6 +2002,7 @@ dynamic _decodeWireStream(
             }
             final id = data.getUint32(pos, Endian.host);
             pos += 4;
+            posAligned = true;
             if (id >= keys.length) {
               throw JsError('InternalError: invalid wire key ref $id');
             }
@@ -1969,7 +2014,9 @@ dynamic _decodeWireStream(
       }
     }
   } catch (_) {
-    _releaseUnreadWireExternalTokens(buf, data, pos, wireLen);
+    if (posAligned) {
+      _releaseUnreadWireExternalTokens(buf, data, pos, wireLen);
+    }
     rethrow;
   } finally {
     objs.clear();
