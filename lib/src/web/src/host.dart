@@ -143,23 +143,51 @@ class WebApiHost {
     return retained;
   }
 
+  static bool _shouldStopTimerOnError(Object error) {
+    if (error is StateError) return true;
+    if (error is JsError) {
+      final reason = error.interruptReason;
+      if (reason != null && reason != JsInterruptReason.none) {
+        return true;
+      }
+      if (error.code == JsErrorCode.cancelled ||
+          error.message.contains('JSValue released') ||
+          error.message.contains('disposed')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Run one host task (timer, network event): call into JS, then perform the
   /// microtask checkpoint unless the runtime leaves job draining to the caller.
-  void _runTask(JsInvokable? callback, List args) {
-    if (_disposed || callback == null) return;
+  void _runTask(JsInvokable? callback, List args, {int? timerId}) {
+    if (_disposed || callback == null) {
+      if (timerId != null) _cancel(timerId);
+      return;
+    }
     try {
       callback.invoke(args);
     } catch (e) {
+      if (_disposed || (timerId != null && _shouldStopTimerOnError(e))) {
+        if (timerId != null) _cancel(timerId);
+      }
       JsLogger.error('Web API host task failed', e);
+      return;
     }
     final runtime = _runtime;
     if (_disposed ||
-        (runtime is QuickJsRuntime && !runtime.autoExecutePendingJobs)) {
+        (runtime is QuickJsRuntime &&
+            (!runtime.autoExecutePendingJobs || !runtime.hasPendingJobs))) {
       return;
     }
     try {
       runtime.executePendingJobs();
-    } catch (_) {}
+    } catch (e) {
+      if (_disposed || (timerId != null && _shouldStopTimerOnError(e))) {
+        if (timerId != null) _cancel(timerId);
+      }
+    }
   }
 
   Map<String, Function> _coreHost() => {
@@ -192,7 +220,7 @@ class WebApiHost {
         duration < const Duration(milliseconds: 1)
             ? const Duration(milliseconds: 1)
             : duration,
-        (_) => _runTask(_fireTimer, [id]),
+        (_) => _runTask(_fireTimer, [id], timerId: id),
       );
     } else {
       _timers[id] = Timer(duration, () {

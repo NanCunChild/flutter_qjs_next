@@ -40,29 +40,34 @@ const String _jsFetch = r'''
       }
       const entry = {
         id: nextId++, resolve, reject, signal, controller: null, pull: null,
-        settled: false, onAbort: null, ended: false,
+        settled: false, onAbort: null, ended: false, started: false,
       };
-      const begin = (bytes) => {
-        if (entry.signal.aborted) {
-          reject(entry.signal.reason);
-          return;
+      entry.onAbort = () => {
+        const reason = entry.signal.reason;
+        if (entry.started) host.abort(entry.id);
+        const pull = entry.pull;
+        entry.pull = null;
+        if (!entry.settled) {
+          entry.settled = true;
+          reject(reason);
+        } else if (entry.controller !== null) {
+          controllerError(entry.controller, reason);
         }
-        pending.set(entry.id, entry);
-        entry.onAbort = () => {
-          const reason = entry.signal.reason;
-          host.abort(entry.id);
-          const pull = entry.pull;
-          entry.pull = null;
+        if (pull !== null) pull.reject(reason);
+        cleanup(entry);
+      };
+      signal.addEventListener('abort', entry.onAbort, { once: true });
+      const begin = (bytes) => {
+        if (entry.settled || entry.signal.aborted) {
           if (!entry.settled) {
             entry.settled = true;
-            reject(reason);
-          } else if (entry.controller !== null) {
-            controllerError(entry.controller, reason);
+            reject(entry.signal.reason);
           }
-          if (pull !== null) pull.reject(reason);
           cleanup(entry);
-        };
-        signal.addEventListener('abort', entry.onAbort, { once: true });
+          return;
+        }
+        entry.started = true;
+        pending.set(entry.id, entry);
         host.start(entry.id, request.url, request.method,
           headersList(request.headers).map((header) => [header[0], header[1]]),
           bytes, request.redirect);
@@ -70,7 +75,13 @@ const String _jsFetch = r'''
       const body = request.body === null
         ? Promise.resolve(null)
         : request.arrayBuffer().then((buffer) => new Uint8Array(buffer));
-      body.then(begin, (error) => reject(networkError(String(error))));
+      body.then(begin, (error) => {
+        if (!entry.settled) {
+          entry.settled = true;
+          reject(networkError(String(error)));
+        }
+        cleanup(entry);
+      });
     });
   }
 

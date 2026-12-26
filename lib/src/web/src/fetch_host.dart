@@ -109,31 +109,77 @@ class _HttpClientFetchHandler {
   }
 
   Future<JsFetchResponse> call(JsFetchRequest request) async {
+    var aborted = false;
+    var headersReceived = false;
+    HttpClientRequest? activeRequest;
+    unawaited(
+      request.onAbort.then((_) {
+        aborted = true;
+        if (headersReceived) return;
+        final req = activeRequest;
+        activeRequest = null;
+        if (req != null) {
+          try {
+            req.abort();
+          } catch (_) {}
+        }
+      }),
+    );
+    if (aborted) {
+      throw const _FetchFailure('request aborted');
+    }
     final httpRequest = await _http.openUrl(request.method, request.url);
+    if (aborted) {
+      try {
+        httpRequest.abort();
+      } catch (_) {}
+      throw const _FetchFailure('request aborted');
+    }
+    activeRequest = httpRequest;
     httpRequest.followRedirects = false;
+    final seenHeaders = <String>{};
     for (final header in request.headers) {
-      if (_skippedRequestHeaders.contains(header.key.toLowerCase())) continue;
-      httpRequest.headers.add(
-        header.key,
-        header.value,
-        preserveHeaderCase: true,
-      );
+      final lower = header.key.toLowerCase();
+      if (_skippedRequestHeaders.contains(lower)) continue;
+      if (seenHeaders.add(lower)) {
+        httpRequest.headers.set(
+          header.key,
+          header.value,
+          preserveHeaderCase: true,
+        );
+      } else {
+        httpRequest.headers.add(
+          header.key,
+          header.value,
+          preserveHeaderCase: true,
+        );
+      }
     }
     final body = request.body;
     if (body != null) {
       httpRequest.contentLength = body.length;
       httpRequest.add(body);
     }
-    unawaited(
-      request.onAbort.then((_) {
-        try {
-          httpRequest.abort();
-        } catch (_) {}
-      }),
-    );
-    final response = await httpRequest.close();
+    final HttpClientResponse response;
+    try {
+      response = await httpRequest.close();
+      headersReceived = true;
+    } finally {
+      activeRequest = null;
+    }
+    if (aborted) {
+      await _FetchHost._discardBody(response);
+      throw const _FetchFailure('request aborted');
+    }
+    final decompressed =
+        response.compressionState ==
+        HttpClientResponseCompressionState.decompressed;
     final headers = <MapEntry<String, String>>[];
     response.headers.forEach((name, values) {
+      if (decompressed) {
+        final lower = name.toLowerCase();
+        if (lower == 'content-encoding' || lower == 'content-length') return;
+      }
       for (final value in values) {
         headers.add(MapEntry(name, value));
       }
@@ -168,11 +214,21 @@ class _FetchOperation {
   List<MapEntry<String, String>> headers;
   Uint8List? body;
   final String redirect;
-  final Completer<void> abort = Completer<void>();
+  bool aborted = false;
+  Completer<void>? currentAbort;
   StreamSubscription<List<int>>? subscription;
   bool redirected = false;
-  bool responded = false;
+  bool inOnData = false;
   int received = 0;
+
+  void triggerAbort() {
+    aborted = true;
+    final hopAbort = currentAbort;
+    currentAbort = null;
+    if (hopAbort != null && !hopAbort.isCompleted) {
+      hopAbort.complete();
+    }
+  }
 }
 
 /// Dart side of the JS `fetch` implementation.
@@ -196,6 +252,130 @@ class _FetchHost {
     'content-location',
     'content-type',
   };
+  static const _sensitiveRedirectHeaders = {
+    'authorization',
+    'proxy-authorization',
+    'cookie',
+  };
+  static final RegExp _digitsPattern = RegExp(r'^[0-9]+$');
+  static final RegExp _octalPattern = RegExp(r'^[0-7]+$');
+  static final RegExp _hexPattern = RegExp(r'^[0-9A-Fa-f]+$');
+
+  static Future<void> _discardBody(Stream<List<int>> body) async {
+    try {
+      final sub = body.listen(null, onError: (_) {});
+      await sub.cancel();
+    } catch (_) {}
+  }
+
+  static String _describeFetchError(Object error) {
+    if (error is _FetchFailure) return error.message;
+    if (error is TimeoutException) return 'connection timed out';
+    if (error is HandshakeException || error is TlsException) {
+      return 'TLS handshake failed';
+    }
+    if (error is SocketException) return 'connection failed';
+    if (error is HttpException) return 'HTTP protocol error';
+    if (error is FormatException) return 'invalid URL';
+    if (error is IOException) return 'network I/O error';
+    return 'request failed';
+  }
+
+  static int? _parseIPv4Number(String input) {
+    if (input.isEmpty) return null;
+    var radix = 10;
+    var text = input;
+    if (text.length >= 2 &&
+        (text.startsWith('0x') || text.startsWith('0X'))) {
+      text = text.substring(2);
+      radix = 16;
+    } else if (text.length >= 2 && text.startsWith('0')) {
+      text = text.substring(1);
+      radix = 8;
+    }
+    if (text.isEmpty) return 0;
+    final pattern = radix == 10
+        ? _digitsPattern
+        : radix == 16
+        ? _hexPattern
+        : _octalPattern;
+    if (!pattern.hasMatch(text)) return null;
+    final parsed = int.tryParse(text, radix: radix);
+    if (parsed == null || parsed < 0 || parsed > 0xffffffff) return null;
+    return parsed;
+  }
+
+  static bool _endsInNumber(String host) {
+    final parts = host.split('.');
+    if (parts.length > 1 && parts.last.isEmpty) parts.removeLast();
+    if (parts.isEmpty) return false;
+    final last = parts.last;
+    if (last.isEmpty) return false;
+    if (_digitsPattern.hasMatch(last)) return true;
+    if (last.length >= 2 &&
+        (last.startsWith('0x') || last.startsWith('0X')) &&
+        (last.length == 2 || _hexPattern.hasMatch(last.substring(2)))) {
+      return true;
+    }
+    return false;
+  }
+
+  static int? _parseIPv4(String host) {
+    final parts = host.split('.');
+    if (parts.length > 1 && parts.last.isEmpty) parts.removeLast();
+    if (parts.isEmpty || parts.length > 4) return null;
+    final numbers = <int>[];
+    for (final part in parts) {
+      final value = _parseIPv4Number(part);
+      if (value == null) return null;
+      numbers.add(value);
+    }
+    for (var i = 0; i < numbers.length - 1; i++) {
+      if (numbers[i] > 255) return null;
+    }
+    final limit = 1 << (8 * (5 - numbers.length));
+    if (numbers.last >= limit) return null;
+    var address = numbers.removeLast();
+    for (var i = 0; i < numbers.length; i++) {
+      address += numbers[i] * (1 << (8 * (3 - i)));
+    }
+    return address;
+  }
+
+  static String _serializeIPv4(int address) =>
+      '${(address >> 24) & 0xff}.${(address >> 16) & 0xff}.'
+      '${(address >> 8) & 0xff}.${address & 0xff}';
+
+  static Uri _normalizeFetchUrl(Uri uri, {required String invalidMessage}) {
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') {
+      throw _FetchFailure('unsupported scheme: $scheme');
+    }
+    final host = uri.host;
+    if (host.isEmpty || host.startsWith('.') || host.contains('..')) {
+      throw _FetchFailure(invalidMessage);
+    }
+    if (!host.contains(':') && _endsInNumber(host)) {
+      final ipv4 = _parseIPv4(host);
+      if (ipv4 == null) throw _FetchFailure(invalidMessage);
+      final canonical = _serializeIPv4(ipv4);
+      if (canonical != host) return uri.replace(host: canonical);
+    }
+    return uri;
+  }
+
+  static bool _isSameHttpOrigin(Uri a, Uri b) {
+    if ((a.scheme != 'http' && a.scheme != 'https') ||
+        (b.scheme != 'http' && b.scheme != 'https')) {
+      return false;
+    }
+    if (a.host.isEmpty || b.host.isEmpty) return false;
+    int effectivePort(Uri u) =>
+        u.hasPort ? u.port : (u.scheme == 'https' ? 443 : 80);
+    return a.scheme == b.scheme &&
+        a.host.toLowerCase() == b.host.toLowerCase() &&
+        effectivePort(a) == effectivePort(b);
+  }
 
   Map<String, Function> hostFunctions() => {
     'start': _start,
@@ -221,7 +401,7 @@ class _FetchHost {
     if (_disposed) return;
     final parsed = Uri.tryParse(url);
     if (parsed == null) {
-      _fail(id, 'invalid URL: $url');
+      _fail(id, 'invalid URL');
       return;
     }
     final operation = _FetchOperation(
@@ -247,16 +427,18 @@ class _FetchHost {
     try {
       var redirects = 0;
       while (true) {
-        final scheme = operation.url.scheme;
-        if (scheme != 'http' && scheme != 'https') {
-          throw _FetchFailure('unsupported scheme: $scheme');
-        }
+        operation.url = _normalizeFetchUrl(
+          operation.url,
+          invalidMessage: 'invalid URL',
+        );
         final allowAsync = _options._allowUrlAsync;
         final allow = _options.allowUrl;
         final bool allowed;
         if (allowAsync != null) {
           allowed = await allowAsync(operation.url);
-          if (_disposed || !_operations.containsKey(operation.id)) {
+          if (_disposed ||
+              operation.aborted ||
+              !_operations.containsKey(operation.id)) {
             return;
           }
         } else if (allow != null) {
@@ -269,30 +451,48 @@ class _FetchHost {
             '${operation.url} is not allowed by the host policy',
           );
         }
+        if (_disposed ||
+            operation.aborted ||
+            !_operations.containsKey(operation.id)) {
+          return;
+        }
+        final hopAbort = Completer<void>();
+        operation.currentAbort = hopAbort;
         final response = await _handler(
           JsFetchRequest(
             url: operation.url,
             method: operation.method,
             headers: operation.headers,
             body: operation.body,
-            onAbort: operation.abort.future,
+            onAbort: hopAbort.future,
           ),
         );
-        if (_disposed || !_operations.containsKey(operation.id)) {
-          await response.body.drain<void>().catchError((_) {});
+        if (_disposed ||
+            operation.aborted ||
+            !_operations.containsKey(operation.id)) {
+          operation.currentAbort = null;
+          await _discardBody(response.body);
           return;
         }
         final location = _headerValue(response.headers, 'location');
         final isRedirect =
             _redirectStatuses.contains(response.status) && location != null;
         if (isRedirect && operation.redirect == 'error') {
-          throw _FetchFailure('redirect received with redirect: error');
+          operation.currentAbort = null;
+          await _discardBody(response.body);
+          throw const _FetchFailure('redirect received with redirect: error');
         }
         if (isRedirect && operation.redirect == 'follow') {
-          if (++redirects > _options.maxRedirects) {
-            throw _FetchFailure('too many redirects');
+          operation.currentAbort = null;
+          await _discardBody(response.body);
+          if (_disposed ||
+              operation.aborted ||
+              !_operations.containsKey(operation.id)) {
+            return;
           }
-          await response.body.drain<void>().catchError((_) {});
+          if (++redirects > _options.maxRedirects) {
+            throw const _FetchFailure('too many redirects');
+          }
           _applyRedirect(operation, response.status, location);
           continue;
         }
@@ -300,14 +500,25 @@ class _FetchHost {
         return;
       }
     } catch (error) {
-      _fail(operation.id, error is _FetchFailure ? error.message : '$error');
+      if (_disposed || operation.aborted) return;
+      _fail(operation.id, _describeFetchError(error));
     }
   }
 
   void _applyRedirect(_FetchOperation operation, int status, String location) {
-    final target = operation.url.resolve(location);
-    // 303, and 301/302 on POST, become a bodyless GET (fetch spec).
-    if (status == 303 ||
+    final parsedLocation = Uri.tryParse(location.trim());
+    if (parsedLocation == null) {
+      throw const _FetchFailure('invalid redirect URL');
+    }
+    final resolved = operation.url.resolveUri(parsedLocation);
+    final target = _normalizeFetchUrl(
+      resolved,
+      invalidMessage: 'invalid redirect URL',
+    );
+    // 303 (except GET/HEAD), and 301/302 on POST, become a bodyless GET (fetch spec).
+    if ((status == 303 &&
+            operation.method != 'GET' &&
+            operation.method != 'HEAD') ||
         ((status == 301 || status == 302) && operation.method == 'POST')) {
       operation.method = 'GET';
       operation.body = null;
@@ -315,9 +526,12 @@ class _FetchHost {
           .where((header) => !_bodyHeaders.contains(header.key.toLowerCase()))
           .toList();
     }
-    if (target.origin != operation.url.origin) {
+    if (!_isSameHttpOrigin(target, operation.url)) {
       operation.headers = operation.headers
-          .where((header) => header.key.toLowerCase() != 'authorization')
+          .where(
+            (header) =>
+                !_sensitiveRedirectHeaders.contains(header.key.toLowerCase()),
+          )
           .toList();
     }
     operation.url = target;
@@ -335,7 +549,6 @@ class _FetchHost {
   }
 
   void _deliverResponse(_FetchOperation operation, JsFetchResponse response) {
-    operation.responded = true;
     final subscription = response.body.listen(
       (chunk) {
         final active = _operations[operation.id];
@@ -350,16 +563,24 @@ class _FetchHost {
           );
           return;
         }
-        _web._runTask(_exports['onChunk'], [
-          operation.id,
-          chunk is Uint8List ? chunk : Uint8List.fromList(chunk),
-        ]);
+        active.inOnData = true;
+        try {
+          _web._runTask(_exports['onChunk'], [
+            operation.id,
+            chunk is Uint8List ? chunk : Uint8List.fromList(chunk),
+          ]);
+        } finally {
+          active.inOnData = false;
+        }
       },
       onDone: () {
-        if (_operations.remove(operation.id) == null) return;
+        final removed = _operations.remove(operation.id);
+        if (removed == null) return;
+        removed.currentAbort = null;
         _web._runTask(_exports['onEnd'], [operation.id]);
       },
-      onError: (Object error) => _fail(operation.id, '$error'),
+      onError: (Object error) =>
+          _fail(operation.id, _describeFetchError(error)),
       cancelOnError: true,
     );
     subscription.pause();
@@ -377,25 +598,35 @@ class _FetchHost {
   }
 
   void _pull(int id) {
-    _operations[id]?.subscription?.resume();
+    final active = _operations[id];
+    if (active == null) return;
+    if (active.inOnData) {
+      scheduleMicrotask(() {
+        if (!_disposed) _operations[id]?.subscription?.resume();
+      });
+    } else {
+      active.subscription?.resume();
+    }
   }
 
   void _cancel(int id) {
     final operation = _operations.remove(id);
     if (operation == null) return;
+    operation.currentAbort = null;
     unawaited(operation.subscription?.cancel().catchError((_) {}));
   }
 
   void _abortRequest(int id) {
     final operation = _operations.remove(id);
     if (operation == null) return;
-    if (!operation.abort.isCompleted) operation.abort.complete();
+    operation.triggerAbort();
     unawaited(operation.subscription?.cancel().catchError((_) {}));
   }
 
   void _fail(int id, String message) {
     final operation = _operations.remove(id);
     if (operation != null) {
+      operation.currentAbort = null;
       unawaited(operation.subscription?.cancel().catchError((_) {}));
     }
     _web._runTask(_exports['onError'], [id, message]);
@@ -405,7 +636,7 @@ class _FetchHost {
     if (_disposed) return;
     _disposed = true;
     for (final operation in _operations.values.toList()) {
-      if (!operation.abort.isCompleted) operation.abort.complete();
+      operation.triggerAbort();
       unawaited(operation.subscription?.cancel().catchError((_) {}));
     }
     _operations.clear();
