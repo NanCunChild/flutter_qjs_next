@@ -293,7 +293,14 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
                 }
                 return _dartToJs(ctx, result);
               case JSChannelType.MODULE:
-                if (moduleHandler == null) throw JsError('No ModuleHandler');
+                if (moduleHandler == null) {
+                  throw JsError(
+                    'No ModuleHandler',
+                    null,
+                    JsErrorCode.moduleNotFound,
+                    'ModuleError',
+                  );
+                }
                 // Ownership transferred to native js_module_loader (free(str)).
                 // Allocate with plugin CRT malloc so Windows cross-CRT free() is safe.
                 final source = moduleHandler!(ptr.cast<Utf8>().toDartString());
