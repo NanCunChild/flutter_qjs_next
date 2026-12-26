@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_qjs_next/flutter_qjs_next.dart';
+import 'package:flutter_qjs_next/src/web/web_apis.dart' show WebApiHost;
 import 'package:flutter_test/flutter_test.dart';
 
 class _CountingModuleMap extends MapBase<String, Uint8List> {
@@ -434,5 +436,93 @@ void main() {
       expect(report['r5'], '99:box-9:computed-ok');
       expect(report['receiverReadsAfterInspect'], 1);
     });
+
+    test(
+      'precompiles Web API bytecode once on host and transfers to worker across close() and reopen',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((req) async {
+          req.response
+            ..statusCode = 200
+            ..write('pong:${req.uri.path}');
+          await req.response.close();
+        });
+        final base = 'http://${server.address.address}:${server.port}';
+        final allowedPaths = <String>[];
+
+        WebApiHost.debugResetBytecodeCache();
+        expect(WebApiHost.debugScratchRuntimeCount, 0);
+
+        final iso = JsIsolateRuntime(
+          webApis: JsWebApis.standard(
+            userAgent: 'precompiled-iso/2.0',
+            fetch: JsFetchOptions(
+              allowUrl: (uri) {
+                allowedPaths.add(uri.path);
+                return uri.path == '/ping';
+              },
+            ),
+          ),
+        );
+        addTearDown(iso.dispose);
+
+        // Lazy: constructing JsIsolateRuntime does not compile upfront.
+        expect(WebApiHost.debugScratchRuntimeCount, 0);
+
+        const checkScript = '''
+          (async (baseUrl) => {
+            const u = new URL(baseUrl + '/ping?k=v');
+            const bytes = new TextEncoder().encode(u.searchParams.get('k'));
+            const hash = await crypto.subtle.digest('SHA-256', bytes);
+            const blobText = await new Blob(['ok']).text();
+            const fetched = await fetch(u.origin + u.pathname).then((r) => r.text());
+            return {
+              ua: navigator.userAgent,
+              hashBytes: hash.byteLength,
+              blobText,
+              fetched,
+              hasStreams: typeof ReadableStream === 'function',
+              hasHeaders: typeof Headers === 'function',
+              hasAbort: typeof AbortController === 'function',
+            };
+          })
+        ''';
+
+        final fn1 = await iso.eval(checkScript) as JsInvokable;
+        final res1 = await fn1.invoke([base]) as Map;
+        fn1.dispose();
+
+        // Host precompiled all 10 Web API modules in a single scratch runtime;
+        // worker isolate debug assert guarantees 0 scratch runtimes on worker.
+        expect(WebApiHost.debugScratchRuntimeCount, 1);
+        expect(allowedPaths, ['/ping']);
+        expect(res1, {
+          'ua': 'precompiled-iso/2.0',
+          'hashBytes': 32,
+          'blobText': 'ok',
+          'fetched': 'pong:/ping',
+          'hasStreams': true,
+          'hasHeaders': true,
+          'hasAbort': true,
+        });
+
+        // Close worker AND wipe host static cache: JsIsolateRuntime's instance
+        // cache (_cachedWebApiBytecode) must supply fresh TransferableTypedData
+        // chunks on reopen with 0 new scratch runtimes on both host and worker.
+        await iso.close();
+        WebApiHost.debugResetBytecodeCache();
+        allowedPaths.clear();
+
+        final fn2 = await iso.eval(checkScript) as JsInvokable;
+        final res2 = await fn2.invoke([base]) as Map;
+        fn2.dispose();
+
+        expect(WebApiHost.debugScratchRuntimeCount, 0);
+        expect(allowedPaths, ['/ping']);
+        expect(res2['fetched'], 'pong:/ping');
+        expect(res2['ua'], 'precompiled-iso/2.0');
+      },
+    );
   });
 }

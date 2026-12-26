@@ -99,6 +99,22 @@ void _runJsIsolate(Map spawnMessage) async {
   QuickJsRuntime? initQjs;
   final JsModuleBundle? bundle;
   try {
+    final rawWebApiBytecode = spawnMessage[#webApiBytecode];
+    if (rawWebApiBytecode is Map && rawWebApiBytecode.isNotEmpty) {
+      final seeded = <String, Uint8List>{};
+      rawWebApiBytecode.forEach((key, value) {
+        if (key is String) {
+          if (value is TransferableTypedData) {
+            seeded[key] = value.materialize().asUint8List();
+          } else if (value is Uint8List) {
+            seeded[key] = value;
+          }
+        }
+      });
+      if (seeded.isNotEmpty) {
+        WebApiHost.seedBytecodeCache(seeded);
+      }
+    }
     final timeoutMs = spawnMessage[#timeout] as int?;
     initQjs = QuickJsRuntime(
       stackSize: spawnMessage[#stackSize],
@@ -488,12 +504,24 @@ class JsIsolateRuntime {
   String? _cancelReason;
   JsInterruptReason _lastInterruptReason = JsInterruptReason.none;
   Uint8List? _cachedBundleBytes;
+  Map<String, Uint8List>? _cachedWebApiBytecode;
 
   TransferableTypedData? _prepareBundleTransfer() {
     final b = bundle;
     if (b == null) return null;
     final bytes = _cachedBundleBytes ??= b.toBytes();
     return TransferableTypedData.fromList(<TypedData>[bytes]);
+  }
+
+  Map<String, TransferableTypedData>? _prepareWebApiBytecodeTransfer() {
+    final cached = _cachedWebApiBytecode ??= WebApiHost.precompileModules(
+      webApis,
+    );
+    if (cached.isEmpty) return null;
+    return <String, TransferableTypedData>{
+      for (final entry in cached.entries)
+        entry.key: TransferableTypedData.fromList(<TypedData>[entry.value]),
+    };
   }
 
   bool get _isClosing => _state == _IsolateState.closing;
@@ -825,6 +853,7 @@ class JsIsolateRuntime {
     }
     if (_state == _IsolateState.terminated) {
       _cachedBundleBytes = null;
+      _cachedWebApiBytecode = null;
     }
     if (resetInterruptState) {
       _interrupted = false;
@@ -909,6 +938,7 @@ class JsIsolateRuntime {
       return;
     }
     final bundleTransfer = _prepareBundleTransfer();
+    final webApiBytecodeTransfer = _prepareWebApiBytecodeTransfer();
     _state = _IsolateState.starting;
     final port = ReceivePort();
     final errorPort = ReceivePort();
@@ -959,6 +989,8 @@ class JsIsolateRuntime {
         #wallDeadlineMs: resolveCallTimeoutMs(wallDeadline),
         #executionBudgetMs: resolveCallTimeoutMs(executionBudget),
         #webApiModules: resolvedWebModules,
+        if (webApiBytecodeTransfer != null)
+          #webApiBytecode: webApiBytecodeTransfer,
         #webApiUserAgent: webApis.userAgent,
         #logEnabled: _syncedLogEnabled,
         #logLevel: _syncedLogLevel,
