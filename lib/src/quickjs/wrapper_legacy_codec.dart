@@ -355,6 +355,7 @@ dynamic _jsToDart(
   Pointer<JSContext> ctx,
   Pointer<JSValue> val, {
   Map<int, dynamic>? cache,
+  List<Pointer<JSValue>>? pinned,
   int depth = 0,
 }) {
   if (depth > _kMaxJsToDartDepth) {
@@ -383,15 +384,43 @@ dynamic _jsToDart(
     case JSTag.OBJECT:
       if (cache == null) {
         // Getters and Proxy traps run JS during conversion: keep the whole
-        // top-level conversion inside one timeout window and active call guard.
+        // top-level conversion inside one timeout window and active call guard,
+        // and pin every cached JSObject* handle until the walk finishes so
+        // getters returning fresh objects cannot trigger LIFO ABA reuse.
         final op = runtimeOpaqueForContext(ctx);
+        final topPinned = <Pointer<JSValue>>[];
         if (op != null) op.activeCallDepth++;
         jsBeginCall(ctx);
         try {
-          return _jsToDart(ctx, val, cache: {}, depth: depth);
+          return _jsToDart(
+            ctx,
+            val,
+            cache: {},
+            pinned: topPinned,
+            depth: depth,
+          );
         } finally {
+          for (final handle in topPinned) {
+            jsFreeValue(ctx, handle);
+          }
           jsEndCall(ctx);
           if (op != null) op.activeCallDepth--;
+        }
+      }
+      if (pinned == null) {
+        final localPinned = <Pointer<JSValue>>[];
+        try {
+          return _jsToDart(
+            ctx,
+            val,
+            cache: cache,
+            pinned: localPinned,
+            depth: depth,
+          );
+        } finally {
+          for (final handle in localPinned) {
+            jsFreeValue(ctx, handle);
+          }
         }
       }
       final opaque = runtimeOpaqueForContext(ctx);
@@ -469,7 +498,13 @@ dynamic _jsToDart(
         final jsPromiseThen = _jsGetPropertyValue(ctx, val, 'then');
         final dynamic thenObj;
         try {
-          thenObj = _jsToDart(ctx, jsPromiseThen, cache: cache);
+          thenObj = _jsToDart(
+            ctx,
+            jsPromiseThen,
+            cache: cache,
+            pinned: pinned,
+            depth: depth + 1,
+          );
         } finally {
           jsFreeValue(ctx, jsPromiseThen);
         }
@@ -522,10 +557,18 @@ dynamic _jsToDart(
         }
         final ret = List<dynamic>.filled(length, null, growable: true);
         cache[valptr] = ret;
+        final dup = jsDupValue(ctx, val);
+        if (dup.address != 0) pinned.add(dup);
         for (var i = 0; i < length; ++i) {
           final jsProp = jsGetPropertyUint32(ctx, val, i);
           try {
-            ret[i] = _jsToDart(ctx, jsProp, cache: cache, depth: depth + 1);
+            ret[i] = _jsToDart(
+              ctx,
+              jsProp,
+              cache: cache,
+              pinned: pinned,
+              depth: depth + 1,
+            );
           } finally {
             jsFreeValue(ctx, jsProp);
           }
@@ -546,6 +589,8 @@ dynamic _jsToDart(
         malloc.free(plen);
         final ret = <dynamic, dynamic>{};
         cache[valptr] = ret;
+        final dup = jsDupValue(ctx, val);
+        if (dup.address != 0) pinned.add(dup);
         var i = 0;
         try {
           for (; i < len; ++i) {
@@ -556,7 +601,13 @@ dynamic _jsToDart(
               jsAtomValue = jsAtomToValue(ctx, jsAtom);
               jsProp = jsGetProperty(ctx, val, jsAtom);
               final key = jsReadRawString(ctx, jsAtomValue);
-              ret[key] = _jsToDart(ctx, jsProp, cache: cache, depth: depth + 1);
+              ret[key] = _jsToDart(
+                ctx,
+                jsProp,
+                cache: cache,
+                pinned: pinned,
+                depth: depth + 1,
+              );
             } finally {
               if (jsAtomValue != null) jsFreeValue(ctx, jsAtomValue);
               if (jsProp != null) jsFreeValue(ctx, jsProp);
