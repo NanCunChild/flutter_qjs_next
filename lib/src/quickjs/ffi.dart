@@ -499,9 +499,19 @@ JsResourceUsage jsRuntimeResourceUsage(Pointer<JSRuntime> rt) {
   }
 }
 
+/// Fast, allocation-free read of `mallocBytes + externalOwnedBytes` for [rt].
+/// Leaf-only and non-reentrant.
+int jsRuntimeTrackedBytes(Pointer<JSRuntime> rt) {
+  final out = _scratch.resourceUsageOut;
+  _jsRuntimeResourceUsage(rt, out, 11);
+  return out[0] + out[4];
+}
+
 /// Consume the last native interrupt reason recorded for [rt].
 JsInterruptReason jsTakeRuntimeInterruptReason(Pointer<JSRuntime> rt) =>
     jsInterruptReasonFromNative(_jsRuntimeTakeInterruptReason(rt));
+
+final Map<Pointer<JSRuntime>, JsInterruptHandle> _attachedInterruptHandles = {};
 
 /// Shared interrupt & resource-metrics control block passed between the host
 /// isolate and a QuickJS runtime.
@@ -511,6 +521,7 @@ JsInterruptReason jsTakeRuntimeInterruptReason(Pointer<JSRuntime> rt) =>
 final class JsInterruptHandle {
   Pointer<JSInterruptHandleOpaque>? _ptr;
   final bool _owned;
+  Pointer<JSRuntime>? _attachedRt;
 
   JsInterruptHandle._(this._ptr, this._owned);
 
@@ -581,6 +592,16 @@ final class JsInterruptHandle {
     if (!_owned) {
       throw StateError('Cannot dispose a borrowed JsInterruptHandle');
     }
+    final rt = _attachedRt;
+    if (rt != null) {
+      _attachedRt = null;
+      if (identical(_attachedInterruptHandles[rt], this)) {
+        _attachedInterruptHandles.remove(rt);
+      }
+      if (runtimeOpaques.containsKey(rt)) {
+        _jsSetInterruptHandle(rt, nullptr);
+      }
+    }
     _ptr = null;
     _jsFreeInterruptHandle(ptr);
   }
@@ -601,11 +622,32 @@ JsInterruptHandle jsInterruptHandleFromAddress(int address) {
 }
 
 void jsInterruptHandleAttach(JsInterruptHandle handle, Pointer<JSRuntime> rt) {
-  _jsSetInterruptHandle(rt, handle._requirePtr);
+  final ptr = handle._requirePtr;
+  final currentRt = handle._attachedRt;
+  if (currentRt != null && currentRt != rt) {
+    throw StateError(
+      'JsInterruptHandle is already attached to another active QuickJsRuntime',
+    );
+  }
+  final existingOnRt = _attachedInterruptHandles[rt];
+  if (existingOnRt != null && !identical(existingOnRt, handle)) {
+    if (existingOnRt._attachedRt == rt) {
+      existingOnRt._attachedRt = null;
+    }
+  }
+  _jsSetInterruptHandle(rt, ptr);
+  handle._attachedRt = rt;
+  _attachedInterruptHandles[rt] = handle;
 }
 
 void jsInterruptHandleDetach(Pointer<JSRuntime> rt) {
-  _jsSetInterruptHandle(rt, nullptr);
+  final existing = _attachedInterruptHandles.remove(rt);
+  if (existing != null && existing._attachedRt == rt) {
+    existing._attachedRt = null;
+  }
+  if (runtimeOpaques.containsKey(rt)) {
+    _jsSetInterruptHandle(rt, nullptr);
+  }
 }
 
 final DynamicLibrary _qjsLib = _openQuickJsLibrary();
@@ -644,6 +686,8 @@ const List<String> _requiredNativeSymbols = [
   'jsModuleSlotReject',
   'jsModuleSlotWait',
   'jsFreeModuleSource',
+  'jsLibcAlloc',
+  'jsLibcFree',
   'jsFreeBuffer',
   'jsAllocPooledBuffer',
   'jsFreePooledBuffer',
@@ -775,33 +819,174 @@ _jsDrainFreedDartObjects = _qjsLib
     >('jsDrainFreedDartObjects')
     .asFunction(isLeaf: true);
 
+/// void *jsLibcAlloc(size_t size) — plugin CRT malloc for cross-DLL handoffs.
+final Pointer<Void> Function(int size) jsLibcAlloc = _qjsLib
+    .lookup<NativeFunction<Pointer<Void> Function(Size)>>('jsLibcAlloc')
+    .asFunction(isLeaf: true);
+
+/// void jsLibcFree(void *ptr) — plugin CRT free for cross-DLL handoffs.
+final void Function(Pointer<Void> ptr) jsLibcFree = _qjsLib
+    .lookup<NativeFunction<Void Function(Pointer<Void>)>>('jsLibcFree')
+    .asFunction(isLeaf: true);
+
+/// NativeFinalizerFunction pointer to plugin CRT `free`.
+final Pointer<NativeFinalizerFunction> jsLibcFreeFinalizer = _qjsLib
+    .lookup<NativeFunction<Void Function(Pointer<Void>)>>('jsLibcFree');
+
+final NativeFinalizer _libcBufFinalizer = NativeFinalizer(jsLibcFreeFinalizer);
+
+/// Native buffer allocated via [jsLibcAlloc] and freed either deterministically
+/// via [dispose] or automatically by Dart GC / isolate shutdown via
+/// [NativeFinalizer].
+final class _ManagedNativeBuf implements Finalizable {
+  Pointer<Void> _ptr;
+  final int byteLength;
+
+  _ManagedNativeBuf(this.byteLength) : _ptr = jsLibcAlloc(byteLength) {
+    if (_ptr.address == 0) {
+      throw StateError(
+        'Out of memory allocating native scratch ($byteLength bytes)',
+      );
+    }
+    _libcBufFinalizer.attach(
+      this,
+      _ptr,
+      detach: this,
+      externalSize: byteLength,
+    );
+  }
+
+  Pointer<Void> get ptr => _ptr;
+
+  void dispose() {
+    final p = _ptr;
+    if (p.address == 0) return;
+    _ptr = nullptr;
+    _libcBufFinalizer.detach(this);
+    jsLibcFree(p);
+  }
+}
+
 const int _kFreedDrainCap = 64;
-final Pointer<IntPtr> _freedDrainBuf = malloc<IntPtr>(_kFreedDrainCap);
-bool _drainingFreedDartObjects = false;
+const int _kEvalScratchBytes = 8192;
+const int _kStrScratchBytes = 4096;
+
+/// Consolidated isolate-local native scratch buffers backed by one managed
+/// CRT allocation so worker isolates release all scratch deterministically on
+/// exit (and via [NativeFinalizer] if terminated abruptly).
+final class _IsolateNativeScratch {
+  static const int _freedDrainOff = 0; // 64 * 8 = 512
+  static const int _objectInfoOff = 512; // 8 * 8 = 64
+  static const int _resourceUsageOff = 576; // 11 * 8 = 88
+  static const int _rawStrLenOff = 664; // 8
+  static const int _rawStrIsWideOff = 672; // 8
+  static const int _rawStrOwnedOff = 680; // 8
+  static const int _cStringLenOff = 688; // 8
+  static const int _pendingJobsErrOff = 696; // 8
+  static const int _zeroedPrefixBytes = 704;
+  static const int _strScratchOff = 704; // 4096
+  static const int _evalScratchOff = 4800; // 8192
+  static const int _totalBytes = _evalScratchOff + _kEvalScratchBytes;
+
+  final _ManagedNativeBuf _buf;
+  late final Pointer<IntPtr> freedDrainBuf;
+  late final Pointer<Int64> jsObjectInfoOut;
+  late final Int64List jsObjectInfoView;
+  late final Pointer<Int64> resourceUsageOut;
+  late final Pointer<Uint32> rawStrLenOut;
+  late final Pointer<Int32> rawStrIsWideOut;
+  late final Pointer<Pointer<JSValue>> rawStrOwnedOut;
+  late final Pointer<IntPtr> cStringLength;
+  late final Pointer<Int32> pendingJobsErrorOut;
+  late final Pointer<Uint8> strScratchPtr;
+  late final Uint8List strScratchU8;
+  late final Uint16List strScratchU16;
+  late final Pointer<Uint8> evalScratchPtr;
+  late final Uint8List evalScratchView;
+
+  _IsolateNativeScratch() : _buf = _ManagedNativeBuf(_totalBytes) {
+    final base = _buf.ptr.cast<Uint8>();
+    base.asTypedList(_zeroedPrefixBytes).fillRange(0, _zeroedPrefixBytes, 0);
+    freedDrainBuf = (base + _freedDrainOff).cast<IntPtr>();
+    jsObjectInfoOut = (base + _objectInfoOff).cast<Int64>();
+    jsObjectInfoView = jsObjectInfoOut.asTypedList(8);
+    resourceUsageOut = (base + _resourceUsageOff).cast<Int64>();
+    rawStrLenOut = (base + _rawStrLenOff).cast<Uint32>();
+    rawStrIsWideOut = (base + _rawStrIsWideOff).cast<Int32>();
+    rawStrOwnedOut = (base + _rawStrOwnedOff).cast<Pointer<JSValue>>();
+    cStringLength = (base + _cStringLenOff).cast<IntPtr>();
+    pendingJobsErrorOut = (base + _pendingJobsErrOff).cast<Int32>();
+    strScratchPtr = base + _strScratchOff;
+    strScratchU8 = strScratchPtr.asTypedList(_kStrScratchBytes);
+    strScratchU16 = strScratchPtr.cast<Uint16>().asTypedList(
+      _kStrScratchBytes ~/ 2,
+    );
+    evalScratchPtr = base + _evalScratchOff;
+    evalScratchView = evalScratchPtr.asTypedList(_kEvalScratchBytes);
+  }
+
+  void dispose() => _buf.dispose();
+}
+
+_IsolateNativeScratch? _isolateScratch;
+_IsolateNativeScratch get _scratch =>
+    _isolateScratch ??= _IsolateNativeScratch();
+
+/// Releases all isolate-local native scratch buffers (including [FastBridgeFrame]
+/// pools) when not currently borrowed. Safe to call on worker isolate teardown;
+/// subsequent calls lazily re-allocate if needed.
+void releaseIsolateNativeScratch() {
+  if (!_evalScratchInUse &&
+      !_freedDrainBufInUse &&
+      !_pendingJobsErrorOutInUse) {
+    _isolateScratch?.dispose();
+    _isolateScratch = null;
+  }
+  if (_fastFrameDepth == 0 && _fastFrames.isNotEmpty) {
+    for (final frame in _fastFrames) {
+      frame._dispose();
+    }
+    _fastFrames.clear();
+  }
+}
+
+bool _freedDrainBufInUse = false;
 
 /// Drains deferred native `DartObject` finalizers queued on [rt].
 ///
 /// Checking when the queue is empty is a single native memory load with zero
 /// FFI overhead.
 void drainFreedDartObjects(Pointer<JSRuntime> rt, [RuntimeOpaque? opaque]) {
-  if (_drainingFreedDartObjects) return;
   final op = opaque ?? runtimeOpaques[rt];
-  if (op == null) return;
+  if (op == null || op.drainingFreedDartObjects) return;
   final countPtr = op.freedCountPtr;
   if (countPtr.address == 0 || countPtr.value == 0) return;
-  _drainingFreedDartObjects = true;
+  op.drainingFreedDartObjects = true;
+  final useSharedBuf = !_freedDrainBufInUse;
+  final Pointer<IntPtr> drainBuf;
+  if (useSharedBuf) {
+    _freedDrainBufInUse = true;
+    drainBuf = _scratch.freedDrainBuf;
+  } else {
+    drainBuf = malloc<IntPtr>(_kFreedDrainCap);
+  }
   try {
     while (countPtr.value > 0) {
-      final n = _jsDrainFreedDartObjects(rt, _freedDrainBuf, _kFreedDrainCap);
+      final n = _jsDrainFreedDartObjects(rt, drainBuf, _kFreedDrainCap);
       if (n == 0) break;
       for (var i = 0; i < n; i++) {
         try {
-          op.refById(_freedDrainBuf[i])?.free();
+          op.refById(drainBuf[i])?.free();
         } catch (_) {}
       }
     }
   } finally {
-    _drainingFreedDartObjects = false;
+    if (useSharedBuf) {
+      _freedDrainBufInUse = false;
+    } else {
+      malloc.free(drainBuf);
+    }
+    op.drainingFreedDartObjects = false;
   }
 }
 
@@ -843,6 +1028,9 @@ class RuntimeOpaque {
   /// True while a wake-up message for the [dispatch] loop is in flight, so
   /// bursts of evals/calls post at most one message per drain.
   bool drainScheduled = false;
+  int activeCallDepth = 0;
+  bool drainingFreedDartObjects = false;
+  void Function(JsInterruptReason reason)? onNativeInterrupt;
   ReceivePort? port;
   final int? memoryLimit;
   final Pointer<Int32> freedCountPtr;
@@ -1041,6 +1229,9 @@ Pointer<JSRuntime> jsNewRuntime(
   int? memoryLimit,
 }) {
   final rt = _jsNewRuntime(Pointer.fromFunction(channelDispacher), timeout);
+  if (rt.address == 0) {
+    throw StateError('Out of memory allocating JSRuntime');
+  }
   runtimeOpaques[rt] = RuntimeOpaque(
     callback,
     port,
@@ -1392,11 +1583,17 @@ void jsFreeRuntime(Pointer<JSRuntime> rt) {
       );
       ref.destroy();
     }
+    jsInterruptHandleDetach(rt);
     runtimeOpaques.remove(rt);
     _contextOpaques.removeWhere((_, op) => identical(op, opaque));
     if (identical(_lastCtxOpaque, opaque)) {
       _lastCtxAddr = 0;
       _lastCtxOpaque = null;
+    }
+  } else {
+    final existing = _attachedInterruptHandles.remove(rt);
+    if (existing != null && existing._attachedRt == rt) {
+      existing._attachedRt = null;
     }
   }
   _jsFreeRuntime(rt);
@@ -1471,23 +1668,19 @@ final void Function(Pointer<JSContext>) jsEndCall = _qjsLib
     .lookup<NativeFunction<Void Function(Pointer<JSContext>)>>('jsEndCall')
     .asFunction(isLeaf: true);
 
-/// Isolate-local scratch buffer for short UTF-8 scripts/names and bytecode
-/// buffers. Guarded against re-entrancy via [_evalScratchInUse].
-const int _kEvalScratchBytes = 8192;
-final Pointer<Uint8> _evalScratchPtr = malloc<Uint8>(_kEvalScratchBytes);
-final Uint8List _evalScratchView = _evalScratchPtr.asTypedList(
-  _kEvalScratchBytes,
-);
+/// Guard for isolate-local eval scratch buffer in [_IsolateNativeScratch].
 bool _evalScratchInUse = false;
 
-/// Encodes [input] into UTF-8 (NUL-terminated) in [_evalScratchPtr] when free
-/// and large enough, otherwise allocates with `malloc`. Returns `(ptr, byteLen,
-/// mustFree)`.
+/// Encodes [input] into UTF-8 (NUL-terminated) in [_scratch.evalScratchPtr]
+/// when free and large enough, otherwise allocates with `malloc`. Returns
+/// `(ptr, byteLen, mustFree)`.
 (Pointer<Uint8>, int, bool) _encodeUtf8ToNative(String input) {
   final strLen = input.length;
   // Fast ASCII path directly into scratch buffer without allocating a Dart
   // Uint8List via utf8.encode().
   if (!_evalScratchInUse && strLen < _kEvalScratchBytes) {
+    final scratch = _scratch;
+    final view = scratch.evalScratchView;
     var allAscii = true;
     for (var i = 0; i < strLen; i++) {
       final c = input.codeUnitAt(i);
@@ -1495,21 +1688,23 @@ bool _evalScratchInUse = false;
         allAscii = false;
         break;
       }
-      _evalScratchView[i] = c;
+      view[i] = c;
     }
     if (allAscii) {
-      _evalScratchView[strLen] = 0;
+      view[strLen] = 0;
       _evalScratchInUse = true;
-      return (_evalScratchPtr, strLen, false);
+      return (scratch.evalScratchPtr, strLen, false);
     }
   }
   final bytes = utf8.encode(input);
   final len = bytes.length;
   if (!_evalScratchInUse && len < _kEvalScratchBytes) {
-    if (len > 0) _evalScratchView.setRange(0, len, bytes);
-    _evalScratchView[len] = 0;
+    final scratch = _scratch;
+    final view = scratch.evalScratchView;
+    if (len > 0) view.setRange(0, len, bytes);
+    view[len] = 0;
     _evalScratchInUse = true;
-    return (_evalScratchPtr, len, false);
+    return (scratch.evalScratchPtr, len, false);
   }
   final ptr = malloc<Uint8>(len + 1);
   if (len > 0) ptr.asTypedList(len).setRange(0, len, bytes);
@@ -1517,14 +1712,15 @@ bool _evalScratchInUse = false;
   return (ptr, len, true);
 }
 
-/// Copies [bytes] into [_evalScratchPtr] when free and large enough, else
-/// allocates with `malloc` (no zero-fill). Returns `(ptr, mustFree)`.
+/// Copies [bytes] into [_scratch.evalScratchPtr] when free and large enough,
+/// else allocates with `malloc` (no zero-fill). Returns `(ptr, mustFree)`.
 (Pointer<Uint8>, bool) copyBytesToNativeScratch(Uint8List bytes) {
   final len = bytes.length;
   if (!_evalScratchInUse && len <= _kEvalScratchBytes) {
-    if (len > 0) _evalScratchView.setRange(0, len, bytes);
+    final scratch = _scratch;
+    if (len > 0) scratch.evalScratchView.setRange(0, len, bytes);
     _evalScratchInUse = true;
-    return (_evalScratchPtr, false);
+    return (scratch.evalScratchPtr, false);
   }
   final ptr = malloc<Uint8>(len == 0 ? 1 : len);
   if (len > 0) ptr.asTypedList(len).setRange(0, len, bytes);
@@ -1611,11 +1807,12 @@ Pointer<JSValue> jsEval(
   int evalFlags,
 ) {
   final (inputPtr, inputLen, freeInput) = _encodeUtf8ToNative(input);
-  final Pointer<Utf8> utf8filename = (filename == null || filename == '<eval>')
-      ? nullptr
-      : filename.toNativeUtf8();
+  Pointer<Utf8> utf8filename = nullptr;
   final Pointer<JSValue> val;
   try {
+    if (filename != null && filename != '<eval>') {
+      utf8filename = filename.toNativeUtf8();
+    }
     val = _jsEval(
       ctx,
       inputPtr.cast<Utf8>(),
@@ -1639,11 +1836,12 @@ Pointer<JSValue> jsEvalJson(
   String? filename,
 ) {
   final (inputPtr, inputLen, freeInput) = _encodeUtf8ToNative(input);
-  final Pointer<Utf8> utf8filename = (filename == null || filename == '<eval>')
-      ? nullptr
-      : filename.toNativeUtf8();
+  Pointer<Utf8> utf8filename = nullptr;
   final Pointer<JSValue> val;
   try {
+    if (filename != null && filename != '<eval>') {
+      utf8filename = filename.toNativeUtf8();
+    }
     val = _jsEvalJson(ctx, inputPtr.cast<Utf8>(), inputLen, utf8filename);
   } finally {
     releaseNativeScratch(inputPtr, freeInput);
@@ -1688,8 +1886,8 @@ jsInspectObject = _qjsLib
     .asFunction(isLeaf: true);
 
 /// Isolate-local out-buffer for [jsInspectObject] (8 Int64 slots).
-final Pointer<Int64> jsObjectInfoOut = calloc<Int64>(8);
-final Int64List jsObjectInfoView = jsObjectInfoOut.asTypedList(8);
+Pointer<Int64> get jsObjectInfoOut => _scratch.jsObjectInfoOut;
+Int64List get jsObjectInfoView => _scratch.jsObjectInfoView;
 
 /// DLLEXPORT int32_t jsValueGetTag(JSValue *val)
 final int Function(Pointer<JSValue> val) jsValueGetTag = _qjsLib
@@ -1790,36 +1988,24 @@ _jsGetStringRaw = _qjsLib
     >('jsGetStringRaw')
     .asFunction(isLeaf: true);
 
-/// Leaf-only scratch buffer for [jsNewString] (never re-entered across FFI).
-const int _kStrScratchBytes = 4096;
-final Pointer<Uint8> _strScratchPtr = malloc<Uint8>(_kStrScratchBytes);
-final Uint8List _strScratchU8 = _strScratchPtr.asTypedList(_kStrScratchBytes);
-final Uint16List _strScratchU16 = _strScratchPtr.cast<Uint16>().asTypedList(
-  _kStrScratchBytes ~/ 2,
-);
-
-/// Reused out-parameters for [_jsGetStringRaw] (leaf-only, never re-entered).
-final Pointer<Uint32> _rawStrLenOut = calloc<Uint32>();
-final Pointer<Int32> _rawStrIsWideOut = calloc<Int32>();
-final Pointer<Pointer<JSValue>> _rawStrOwnedOut = calloc<Pointer<JSValue>>();
-
 /// Reads a QuickJS string (or rope) directly into a Dart [String] from its
 /// internal Latin-1 (`str8`) or UTF-16 (`str16`) buffer, avoiding UTF-8
 /// transcoding.
 String jsReadRawString(Pointer<JSContext> ctx, Pointer<JSValue> val) {
+  final scratch = _scratch;
   final ptr = _jsGetStringRaw(
     ctx,
     val,
-    _rawStrLenOut,
-    _rawStrIsWideOut,
-    _rawStrOwnedOut,
+    scratch.rawStrLenOut,
+    scratch.rawStrIsWideOut,
+    scratch.rawStrOwnedOut,
   );
   if (ptr.address == 0) {
     return jsToCString(ctx, val);
   }
-  final len = _rawStrLenOut.value;
-  final isWide = _rawStrIsWideOut.value != 0;
-  final owned = _rawStrOwnedOut.value;
+  final len = scratch.rawStrLenOut.value;
+  final isWide = scratch.rawStrIsWideOut.value != 0;
+  final owned = scratch.rawStrOwnedOut.value;
   try {
     if (len == 0) return '';
     return isWide
@@ -1834,10 +2020,12 @@ String jsReadRawString(Pointer<JSContext> ctx, Pointer<JSValue> val) {
 /// without UTF-8 transcoding (preserves embedded U+0000 and lone surrogates).
 Pointer<JSValue> jsNewString(Pointer<JSContext> ctx, String str) {
   final len = str.length;
+  final scratch = _scratch;
   if (len == 0) {
-    return _jsNewStringLatin1(ctx, _strScratchPtr, 0);
+    return _jsNewStringLatin1(ctx, scratch.strScratchPtr, 0);
   }
   if (len <= _kStrScratchBytes) {
+    final u8 = scratch.strScratchU8;
     var wideIdx = -1;
     for (var i = 0; i < len; i++) {
       final c = str.codeUnitAt(i);
@@ -1845,21 +2033,22 @@ Pointer<JSValue> jsNewString(Pointer<JSContext> ctx, String str) {
         wideIdx = i;
         break;
       }
-      _strScratchU8[i] = c;
+      u8[i] = c;
     }
     if (wideIdx < 0) {
-      return _jsNewStringLatin1(ctx, _strScratchPtr, len);
+      return _jsNewStringLatin1(ctx, scratch.strScratchPtr, len);
     }
     if (len * 2 <= _kStrScratchBytes) {
-      // Fill backwards up to wideIdx so overwriting _strScratchPtr in-place
+      final u16 = scratch.strScratchU16;
+      // Fill backwards up to wideIdx so overwriting strScratchPtr in-place
       // never clobbers unread Latin-1 bytes.
       for (var i = len - 1; i >= wideIdx; i--) {
-        _strScratchU16[i] = str.codeUnitAt(i);
+        u16[i] = str.codeUnitAt(i);
       }
       for (var i = wideIdx - 1; i >= 0; i--) {
-        _strScratchU16[i] = _strScratchU8[i];
+        u16[i] = u8[i];
       }
-      return _jsNewStringUtf16(ctx, _strScratchPtr.cast<Uint16>(), len);
+      return _jsNewStringUtf16(ctx, scratch.strScratchPtr.cast<Uint16>(), len);
     }
     final buf = malloc<Uint16>(len);
     try {
@@ -1983,14 +2172,18 @@ const int kFastResHeaderBytes = 64;
 const int kFastResPayloadBytes = 65536;
 const int kFastResBufBytes = kFastResHeaderBytes + kFastResPayloadBytes;
 const int _kFastArgInitialCap = 16384;
+const int _kFastArgMaxRetainedCap = 256 * 1024;
+const int _kMaxRetainedFastFrames = 4;
 
 /// Re-entrant native scratch frame for fused `jsEvalFast` / `jsCallFast` calls.
 final class FastBridgeFrame {
+  _ManagedNativeBuf _argBuf;
   Pointer<Uint8> argPtr;
   int argCap;
   Uint8List argBytes;
   ByteData argData;
 
+  final _ManagedNativeBuf _resBuf;
   final Pointer<Uint8> resPtr;
   final Int64List resHeader;
   final Float64List resFloat64;
@@ -2002,10 +2195,12 @@ final class FastBridgeFrame {
   final List<Pointer<Uint8>> pooledBuffers = <Pointer<Uint8>>[];
 
   FastBridgeFrame._(
+    this._argBuf,
     this.argPtr,
     this.argCap,
     this.argBytes,
     this.argData,
+    this._resBuf,
     this.resPtr,
     this.resHeader,
     this.resFloat64,
@@ -2015,16 +2210,26 @@ final class FastBridgeFrame {
   );
 
   factory FastBridgeFrame() {
-    final argPtr = malloc<Uint8>(_kFastArgInitialCap);
+    final argBuf = _ManagedNativeBuf(_kFastArgInitialCap);
+    final _ManagedNativeBuf resBuf;
+    try {
+      resBuf = _ManagedNativeBuf(kFastResBufBytes);
+    } catch (_) {
+      argBuf.dispose();
+      rethrow;
+    }
+    final argPtr = argBuf.ptr.cast<Uint8>();
     final argBytes = argPtr.asTypedList(_kFastArgInitialCap);
-    final resPtr = malloc<Uint8>(kFastResBufBytes);
+    final resPtr = resBuf.ptr.cast<Uint8>();
     final payloadPtr = resPtr + kFastResHeaderBytes;
     final payloadBytes = payloadPtr.asTypedList(kFastResPayloadBytes);
     return FastBridgeFrame._(
+      argBuf,
       argPtr,
       _kFastArgInitialCap,
       argBytes,
       ByteData.sublistView(argBytes),
+      resBuf,
       resPtr,
       resPtr.cast<Int64>().asTypedList(8),
       resPtr.cast<Double>().asTypedList(8),
@@ -2041,20 +2246,40 @@ final class FastBridgeFrame {
     while (nextCap < needed) {
       nextCap *= 2;
     }
-    final nextPtr = malloc<Uint8>(nextCap);
+    final nextBuf = _ManagedNativeBuf(nextCap);
+    final nextPtr = nextBuf.ptr.cast<Uint8>();
     final nextBytes = nextPtr.asTypedList(nextCap);
     if (preserve > 0) {
       nextBytes.setRange(0, preserve, argBytes);
     }
-    malloc.free(argPtr);
+    _argBuf.dispose();
+    _argBuf = nextBuf;
     argPtr = nextPtr;
     argCap = nextCap;
     argBytes = nextBytes;
     argData = ByteData.sublistView(nextBytes);
   }
+
+  void _shrinkArgIfOversized() {
+    if (argCap <= _kFastArgMaxRetainedCap) return;
+    final nextBuf = _ManagedNativeBuf(_kFastArgInitialCap);
+    final nextPtr = nextBuf.ptr.cast<Uint8>();
+    final nextBytes = nextPtr.asTypedList(_kFastArgInitialCap);
+    _argBuf.dispose();
+    _argBuf = nextBuf;
+    argPtr = nextPtr;
+    argCap = _kFastArgInitialCap;
+    argBytes = nextBytes;
+    argData = ByteData.sublistView(nextBytes);
+  }
+
+  void _dispose() {
+    _argBuf.dispose();
+    _resBuf.dispose();
+  }
 }
 
-final List<FastBridgeFrame> _fastFrames = <FastBridgeFrame>[FastBridgeFrame()];
+final List<FastBridgeFrame> _fastFrames = <FastBridgeFrame>[];
 int _fastFrameDepth = 0;
 
 FastBridgeFrame acquireFastBridgeFrame() {
@@ -2065,9 +2290,23 @@ FastBridgeFrame acquireFastBridgeFrame() {
   return frame;
 }
 
-void releaseFastBridgeFrame() {
-  _fastFrameDepth--;
+void releaseFastBridgeFrame({bool shrink = true}) {
+  final idx = --_fastFrameDepth;
+  if (!shrink) return;
+  if (idx >= 0 && idx < _fastFrames.length) {
+    _fastFrames[idx]._shrinkArgIfOversized();
+  }
+  if (idx == 0 && _fastFrames.length > _kMaxRetainedFastFrames) {
+    for (var i = _fastFrames.length - 1; i >= _kMaxRetainedFastFrames; i--) {
+      _fastFrames[i]._dispose();
+      _fastFrames.removeLast();
+    }
+  }
 }
+
+int get debugFastBridgeFrameCount => _fastFrames.length;
+int get debugFastBridgeFrame0ArgCap =>
+    _fastFrames.isEmpty ? 0 : _fastFrames[0].argCap;
 
 /// void jsEvalFast(JSContext *ctx, const char *input, size_t input_len,
 ///     const char *filename, int32_t eval_flags, uint32_t dart_class_id,
@@ -2495,11 +2734,6 @@ _jsToCString = _qjsLib
     >('jsToCString')
     .asFunction();
 
-/// Reused out-parameter for [_jsToCString]. Native code writes it after any
-/// nested JS/Dart callbacks have returned, so reading it right after the call
-/// is safe.
-final Pointer<IntPtr> _cStringLength = calloc<IntPtr>();
-
 /// void jsFreeCString(JSContext *ctx, const char *ptr)
 final void Function(Pointer<JSContext> ctx, Pointer<Utf8> val)
 jsFreeCString = _qjsLib
@@ -2509,18 +2743,25 @@ jsFreeCString = _qjsLib
     .asFunction(isLeaf: true);
 
 String jsToCString(Pointer<JSContext> ctx, Pointer<JSValue> val) {
-  final ptr = _jsToCString(ctx, val, _cStringLength);
-  if (ptr.address == 0) throw Exception('JSValue cannot convert to string');
+  final lenPtr = _scratch.cStringLength;
+  final ptr = _jsToCString(ctx, val, lenPtr);
+  if (ptr.address == 0) {
+    final exc = jsGetException(ctx);
+    if (exc.address != 0) jsFreeValue(ctx, exc);
+    throw Exception('JSValue cannot convert to string');
+  }
   try {
-    final length = _cStringLength.value;
-    final bytes = ptr.cast<Uint8>();
+    final length = lenPtr.value;
+    if (length == 0) return '';
+    final bytes = ptr.cast<Uint8>().asTypedList(length);
     // Utf8Decoder silently drops a leading BOM: decode past it and restore it.
-    return length >= 3 &&
-            bytes[0] == 0xEF &&
-            bytes[1] == 0xBB &&
-            bytes[2] == 0xBF
-        ? '\uFEFF${(bytes + 3).cast<Utf8>().toDartString(length: length - 3)}'
-        : ptr.toDartString(length: length);
+    if (length >= 3 &&
+        bytes[0] == 0xEF &&
+        bytes[1] == 0xBB &&
+        bytes[2] == 0xBF) {
+      return '\uFEFF${utf8.decode(Uint8List.sublistView(bytes, 3), allowMalformed: true)}';
+    }
+    return utf8.decode(bytes, allowMalformed: true);
   } finally {
     jsFreeCString(ctx, ptr);
   }
@@ -2536,9 +2777,11 @@ _jsNewClass = _qjsLib
 
 int jsNewClass(Pointer<JSContext> ctx, String name) {
   final utf8name = name.toNativeUtf8();
-  final val = _jsNewClass(ctx, utf8name);
-  malloc.free(utf8name);
-  return val;
+  try {
+    return _jsNewClass(ctx, utf8name);
+  } finally {
+    malloc.free(utf8name);
+  }
 }
 
 /// DLLEXPORT JSValue *jsNewObjectClass(JSContext *ctx, uint32_t QJSClassId, void *opaque)
@@ -2576,15 +2819,6 @@ jsGetArrayBuffer = _qjsLib
       >
     >('jsGetArrayBuffer')
     .asFunction(isLeaf: true);
-
-/// Reused isolate-local out-parameters for non-reentrant [jsGetArrayBuffer] and
-/// [jsGetTypedArrayData] probes, eliminating per-object `malloc`/`calloc` calls.
-final Pointer<IntPtr> jsArrayBufferSizeOut = calloc<IntPtr>();
-final Pointer<Uint64> _jsTypedArrayInfoOut = calloc<Uint64>(2);
-final Pointer<IntPtr> jsTypedArrayLengthOut = _jsTypedArrayInfoOut
-    .cast<IntPtr>();
-final Pointer<Int32> jsTypedArrayTypeOut =
-    (_jsTypedArrayInfoOut.cast<Uint8>() + sizeOf<IntPtr>()).cast<Int32>();
 
 /// TypedArray element kinds aligned strictly with QuickJS `JSTypedArrayEnum`.
 enum JsTypedArrayKind {
@@ -2631,8 +2865,28 @@ final class JsTypedArrayTransfer {
   final JsTypedArrayKind kind;
   bool _transferred = false;
 
-  JsTypedArrayTransfer(this.pointer, this.byteLength, this.kind)
-    : assert(byteLength >= 0);
+  JsTypedArrayTransfer(this.pointer, this.byteLength, this.kind) {
+    if (byteLength < 0) {
+      throw ArgumentError.value(byteLength, 'byteLength', 'must be >= 0');
+    }
+    if (pointer.address == 0) {
+      throw ArgumentError.value(pointer, 'pointer', 'must not be nullptr');
+    }
+    if (byteLength % kind.bytesPerElement != 0) {
+      throw ArgumentError.value(
+        byteLength,
+        'byteLength',
+        'must be a multiple of ${kind.bytesPerElement} for $kind',
+      );
+    }
+    if ((pointer.address & (kind.bytesPerElement - 1)) != 0) {
+      throw ArgumentError.value(
+        pointer,
+        'pointer',
+        'must be ${kind.bytesPerElement}-byte aligned for $kind',
+      );
+    }
+  }
 
   /// Allocate a buffer for [elementCount] elements of [kind] for a zero-copy
   /// Dart-to-native handoff.
@@ -2658,7 +2912,12 @@ final class JsTypedArrayTransfer {
   }
 
   /// The native-owned bytes. Writes are visible to the eventual JS view.
-  Uint8List get bytes => pointer.asTypedList(byteLength);
+  Uint8List get bytes {
+    if (_transferred) {
+      throw StateError('TypedArray buffer was already transferred or disposed');
+    }
+    return pointer.asTypedList(byteLength);
+  }
 
   /// Whether ownership of this native buffer has been transferred to QuickJS
   /// or released via [dispose].
@@ -2959,14 +3218,18 @@ Pointer<JSValue> jsCall(
   final jsArgs = calloc<Uint8>(
     argv.isNotEmpty ? sizeOfJSValue * argv.length : 1,
   ).cast<JSValue>();
-  for (int i = 0; i < argv.length; ++i) {
-    Pointer<JSValue> jsArg = argv[i];
-    setJSValueList(jsArgs, i, jsArg);
+  final Pointer<JSValue> jsRet;
+  try {
+    for (int i = 0; i < argv.length; ++i) {
+      Pointer<JSValue> jsArg = argv[i];
+      setJSValueList(jsArgs, i, jsArg);
+    }
+    // Native jsCall dups the callee for the duration of the call, so no extra
+    // Dart-side dup/free round trip (2 FFI + 1 heap cell) is needed.
+    jsRet = _jsCall(ctx, funcObj, thisObj, argv.length, jsArgs);
+  } finally {
+    calloc.free(jsArgs);
   }
-  // Native jsCall dups the callee for the duration of the call, so no extra
-  // Dart-side dup/free round trip (2 FFI + 1 heap cell) is needed.
-  final jsRet = _jsCall(ctx, funcObj, thisObj, argv.length, jsArgs);
-  calloc.free(jsArgs);
   // Only wake a running [dispatch] loop, and only when there is work for it.
   // Without the guard the message queues on a ReceivePort nobody listens to
   // and the engine's port buffer grows for the life of the runtime.
@@ -3004,10 +3267,7 @@ _jsExecutePendingJobs = _qjsLib
     >('jsExecutePendingJobs')
     .asFunction();
 
-/// Reused out-parameter for [jsExecutePendingJobsBatch]. Safe to share: the
-/// value is read right after the native call returns, before any re-entrant
-/// batch could run.
-final Pointer<Int32> _pendingJobsErrorOut = calloc<Int32>();
+bool _pendingJobsErrorOutInUse = false;
 
 /// Runs up to [maxJobs] pending jobs in one FFI transition / accounting
 /// window. Returns `(completed, failed)`; when `failed` is true the failing
@@ -3015,8 +3275,24 @@ final Pointer<Int32> _pendingJobsErrorOut = calloc<Int32>();
 (int, bool) jsExecutePendingJobsBatch(Pointer<JSRuntime> rt, int maxJobs) {
   if (maxJobs <= 0) return (0, false);
   final clamped = maxJobs > 0x7fffffff ? 0x7fffffff : maxJobs;
-  final n = _jsExecutePendingJobs(rt, clamped, _pendingJobsErrorOut);
-  return (n, _pendingJobsErrorOut.value != 0);
+  if (!_pendingJobsErrorOutInUse) {
+    _pendingJobsErrorOutInUse = true;
+    final out = _scratch.pendingJobsErrorOut;
+    out.value = 0;
+    try {
+      final n = _jsExecutePendingJobs(rt, clamped, out);
+      return (n, out.value != 0);
+    } finally {
+      _pendingJobsErrorOutInUse = false;
+    }
+  }
+  final tempOut = calloc<Int32>();
+  try {
+    final n = _jsExecutePendingJobs(rt, clamped, tempOut);
+    return (n, tempOut.value != 0);
+  } finally {
+    calloc.free(tempOut);
+  }
 }
 
 /// JSValue *jsNewPromiseCapability(JSContext *ctx, JSValue *resolving_funcs)

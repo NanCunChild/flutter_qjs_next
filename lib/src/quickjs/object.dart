@@ -36,37 +36,41 @@ class _DartFunction extends JsInvokable {
     '{.*thisVal.*}',
   ).hasMatch(_func.runtimeType.toString());
 
+  dynamic _invokeRaw(List args, [dynamic thisVal]) {
+    // Dynamic closure calls for common arities avoid Function.apply's
+    // per-call argument-array / descriptor construction; semantics (arity
+    // and type errors) are the same as Function.apply.
+    final dynamic f = _func;
+    if (!_passThis) {
+      switch (args.length) {
+        case 0:
+          return f();
+        case 1:
+          return f(args[0]);
+        case 2:
+          return f(args[0], args[1]);
+        case 3:
+          return f(args[0], args[1], args[2]);
+        case 4:
+          return f(args[0], args[1], args[2], args[3]);
+      }
+      return Function.apply(_func, args);
+    }
+    switch (args.length) {
+      case 0:
+        return f(thisVal: thisVal);
+      case 1:
+        return f(args[0], thisVal: thisVal);
+      case 2:
+        return f(args[0], args[1], thisVal: thisVal);
+    }
+    return Function.apply(_func, args, {#thisVal: thisVal});
+  }
+
   @override
   dynamic invoke(List args, [thisVal]) {
     try {
-      // Dynamic closure calls for common arities avoid Function.apply's
-      // per-call argument-array / descriptor construction; semantics (arity
-      // and type errors) are the same as Function.apply.
-      final dynamic f = _func;
-      if (!_passThis) {
-        switch (args.length) {
-          case 0:
-            return f();
-          case 1:
-            return f(args[0]);
-          case 2:
-            return f(args[0], args[1]);
-          case 3:
-            return f(args[0], args[1], args[2]);
-          case 4:
-            return f(args[0], args[1], args[2], args[3]);
-        }
-        return Function.apply(_func, args);
-      }
-      switch (args.length) {
-        case 0:
-          return f(thisVal: thisVal);
-        case 1:
-          return f(args[0], thisVal: thisVal);
-        case 2:
-          return f(args[0], args[1], thisVal: thisVal);
-      }
-      return Function.apply(_func, args, {#thisVal: thisVal});
+      return _invokeRaw(args, thisVal);
     } finally {
       // Release even when the host function throws.
       JsRef.freeRecursive(args);
@@ -310,78 +314,96 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
       throw JsError("InternalError: JSValue released");
     }
     final opaque = _opaque;
-    final frame = acquireFastBridgeFrame();
-    final tempHandles = frame.tempHandles;
-    final ownedBuffers = frame.ownedBuffers;
-    final pooledBuffers = frame.pooledBuffers;
-    Pointer<JSValue>? tempThis;
-    var calledNative = false;
+    if (opaque != null) opaque.activeCallDepth++;
     try {
-      var offset = 0;
-      final argc = args.length;
-      for (var i = 0; i < argc; i++) {
-        offset = _encodeFastArg(ctx, frame, offset, args[i]);
-      }
-      final Pointer<JSValue> thisPtr;
-      if (thisVal == null) {
-        thisPtr = nullptr;
-      } else if (thisVal is _JSObject) {
-        final h = thisVal._val;
-        if (h == null) throw JsError("InternalError: JSValue released");
-        thisPtr = h;
-      } else {
-        tempThis = _dartToJs(ctx, thisVal);
-        thisPtr = tempThis;
-      }
-      calledNative = true;
-      jsCallFast(
-        ctx,
-        val,
-        thisPtr,
-        frame.argPtr,
-        offset,
-        argc,
-        opaque?.dartObjectClassId ?? 0,
-        frame.resPtr,
-        kFastResBufBytes,
-      );
-    } catch (_) {
-      if (!calledNative) {
-        if (ownedBuffers.isNotEmpty) {
-          for (var i = 0; i < ownedBuffers.length; i++) {
-            jsFreeBuffer(ownedBuffers[i]);
+      final frame = acquireFastBridgeFrame();
+      final tempHandles = frame.tempHandles;
+      final ownedBuffers = frame.ownedBuffers;
+      final pooledBuffers = frame.pooledBuffers;
+      Pointer<JSValue>? tempThis;
+      var calledNative = false;
+      try {
+        var offset = 0;
+        final argc = args.length;
+        for (var i = 0; i < argc; i++) {
+          offset = _encodeFastArg(ctx, frame, offset, args[i]);
+        }
+        final Pointer<JSValue> thisPtr;
+        if (thisVal == null) {
+          thisPtr = nullptr;
+        } else if (thisVal is _JSObject) {
+          final h = thisVal._val;
+          if (h == null) throw JsError("InternalError: JSValue released");
+          if (thisVal._ctx != ctx) {
+            throw JsError(
+              'TypeError: JsRef belongs to a different QuickJsRuntime',
+            );
+          }
+          thisPtr = h;
+        } else {
+          tempThis = _dartToJs(ctx, thisVal);
+          thisPtr = tempThis;
+        }
+        calledNative = true;
+        jsCallFast(
+          ctx,
+          val,
+          thisPtr,
+          frame.argPtr,
+          offset,
+          argc,
+          opaque?.dartObjectClassId ?? 0,
+          frame.resPtr,
+          kFastResBufBytes,
+        );
+      } catch (_) {
+        if (!calledNative) {
+          if (ownedBuffers.isNotEmpty) {
+            for (var i = 0; i < ownedBuffers.length; i++) {
+              jsFreeBuffer(ownedBuffers[i]);
+            }
+          }
+          if (pooledBuffers.isNotEmpty) {
+            for (var i = 0; i < pooledBuffers.length; i++) {
+              jsFreePooledBuffer(pooledBuffers[i]);
+            }
           }
         }
-        if (pooledBuffers.isNotEmpty) {
-          for (var i = 0; i < pooledBuffers.length; i++) {
-            jsFreePooledBuffer(pooledBuffers[i]);
+        ownedBuffers.clear();
+        pooledBuffers.clear();
+        releaseFastBridgeFrame();
+        rethrow;
+      } finally {
+        ownedBuffers.clear();
+        pooledBuffers.clear();
+        var freedTemp = false;
+        if (tempThis != null) {
+          jsFreeValue(ctx, tempThis);
+          freedTemp = true;
+        }
+        if (tempHandles.isNotEmpty) {
+          for (var i = 0; i < tempHandles.length; i++) {
+            jsFreeValue(ctx, tempHandles[i]);
           }
+          tempHandles.clear();
+          freedTemp = true;
+        }
+        if (freedTemp) {
+          drainFreedDartObjects(rt, opaque);
         }
       }
-      ownedBuffers.clear();
-      pooledBuffers.clear();
-      releaseFastBridgeFrame();
-      rethrow;
-    } finally {
-      ownedBuffers.clear();
-      pooledBuffers.clear();
-      if (tempThis != null) jsFreeValue(ctx, tempThis);
-      if (tempHandles.isNotEmpty) {
-        for (var i = 0; i < tempHandles.length; i++) {
-          jsFreeValue(ctx, tempHandles[i]);
-        }
-        tempHandles.clear();
+      final flags = frame.resHeader[7];
+      if (opaque == null || !opaque.eventLoopActive) {
+        return _unpackFastResult(ctx, rt, opaque, frame, flags);
       }
-    }
-    final flags = frame.resHeader[7];
-    if (opaque == null || !opaque.eventLoopActive) {
-      return _unpackFastResult(ctx, rt, opaque, frame, flags);
-    }
-    try {
-      return _unpackFastResult(ctx, rt, opaque, frame, flags);
+      try {
+        return _unpackFastResult(ctx, rt, opaque, frame, flags);
+      } finally {
+        // Coalesced wake-up, only when jobs / deferred finalizers are queued.
+        wakeEventLoop(opaque, hasNativeWork(rt, opaque));
+      }
     } finally {
-      // Coalesced wake-up, only when jobs / deferred finalizers are queued.
-      wakeEventLoop(opaque, hasNativeWork(rt, opaque));
+      if (opaque != null) opaque.activeCallDepth--;
     }
   }
 
@@ -391,6 +413,8 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
     if (ctx == null || val == null) {
       throw JsError("InternalError: JSValue released");
     }
+    final opaque = _opaque;
+    if (opaque != null) opaque.activeCallDepth++;
     final jsArgs = <Pointer<JSValue>>[];
     Pointer<JSValue>? jsThis;
     try {
@@ -404,6 +428,7 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
       for (final jsArg in jsArgs) {
         jsFreeValue(ctx, jsArg);
       }
+      if (opaque != null) opaque.activeCallDepth--;
     }
   }
 

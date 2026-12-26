@@ -7,6 +7,39 @@
  */
 part of 'quickjs_runtime.dart';
 
+JsError _normalizeJsError(JsError error, {JsInterruptReason? reason}) {
+  var nextReason = error.interruptReason;
+  if (reason != null && reason != JsInterruptReason.none) {
+    nextReason ??= reason;
+  }
+  final message = error.message;
+  if (nextReason == null) {
+    if (message.contains('InternalError: out of memory')) {
+      nextReason = JsInterruptReason.memoryLimit;
+    } else if (message.contains('InternalError: stack overflow')) {
+      nextReason = JsInterruptReason.stack;
+    }
+  }
+  var nextCode = error.code;
+  var nextCategory = error.category;
+  if (nextCode == null &&
+      (message.contains('could not load module') ||
+          message.contains('Module Not found'))) {
+    nextCode = JsErrorCode.moduleNotFound;
+    nextCategory ??= 'ModuleError';
+  }
+  if (nextReason != error.interruptReason ||
+      nextCode != error.code ||
+      nextCategory != error.category) {
+    return error.copyWith(
+      code: nextCode,
+      category: nextCategory,
+      interruptReason: nextReason,
+    );
+  }
+  return error;
+}
+
 dynamic _parseJSException(Pointer<JSContext> ctx, [Pointer<JSValue>? perr]) {
   final e = perr ?? jsGetException(ctx);
   dynamic err;
@@ -20,16 +53,16 @@ dynamic _parseJSException(Pointer<JSContext> ctx, [Pointer<JSValue>? perr]) {
   // `throw` this, so returning null would surface as a TypeError with no clue
   // about what actually failed.
   err ??= JsError('QuickJS reported a failure without an exception');
-  if (err is! JsError) {
-    err = JsError(err);
+  JsError jsErr = err is JsError ? err : JsError(err);
+  final runtimeReason = jsTakeRuntimeInterruptReason(jsGetRuntime(ctx));
+  jsErr = _normalizeJsError(jsErr, reason: runtimeReason);
+  final effectiveReason = runtimeReason != JsInterruptReason.none
+      ? runtimeReason
+      : jsErr.interruptReason;
+  if (effectiveReason != null && effectiveReason != JsInterruptReason.none) {
+    runtimeOpaqueForContext(ctx)?.onNativeInterrupt?.call(effectiveReason);
   }
-  if (err.interruptReason == null) {
-    final reason = jsTakeRuntimeInterruptReason(jsGetRuntime(ctx));
-    if (reason != JsInterruptReason.none) {
-      err = err.copyWith(interruptReason: reason);
-    }
-  }
-  return err;
+  return jsErr;
 }
 
 String? _readOptionalStringProperty(
@@ -106,11 +139,18 @@ Pointer<JSValue>? _typedDataToJs(Pointer<JSContext> ctx, TypedData val) {
   _checkBridgeBufferLimit(ctx, byteLength);
   final ptr = jsAllocBuffer(byteLength);
   if (ptr.address == 0) throw JsError('Out of memory');
-  final Uint8List bytes = val is Uint8List
-      ? val
-      : val.buffer.asUint8List(val.offsetInBytes, byteLength);
-  jsBridgeStatsRecordCopy(byteLength);
-  ptr.asTypedList(byteLength).setAll(0, bytes);
+  try {
+    final Uint8List bytes = val is Uint8List
+        ? val
+        : val.buffer.asUint8List(val.offsetInBytes, byteLength);
+    jsBridgeStatsRecordCopy(byteLength);
+    if (byteLength > 0) {
+      ptr.asTypedList(byteLength).setAll(0, bytes);
+    }
+  } catch (_) {
+    jsFreeBuffer(ptr);
+    rethrow;
+  }
   return jsNewTypedArrayOwned(
     ctx,
     ptr,
@@ -185,8 +225,30 @@ void _checkBridgeBufferLimit(
   RuntimeOpaque? opaque,
 ]) {
   final limit = (opaque ?? runtimeOpaqueForContext(ctx))?.memoryLimit;
-  if (limit != null && limit > 0 && byteLength > limit) {
-    throw JsError('Bridge buffer exceeds the runtime memory limit');
+  if (limit == null || limit <= 0) return;
+  if (byteLength > limit) {
+    throw JsError(
+      'Bridge buffer exceeds the runtime memory limit',
+      null,
+      null,
+      'InternalError',
+      JsInterruptReason.memoryLimit,
+    );
+  }
+  if (byteLength > 0) {
+    final rt = jsGetRuntime(ctx);
+    if (jsRuntimeTrackedBytes(rt) + byteLength > limit) {
+      jsRunGC(rt);
+      if (jsRuntimeTrackedBytes(rt) + byteLength > limit) {
+        throw JsError(
+          'Bridge buffer exceeds the runtime memory limit',
+          null,
+          null,
+          'InternalError',
+          JsInterruptReason.memoryLimit,
+        );
+      }
+    }
   }
 }
 
@@ -217,45 +279,70 @@ Pointer<JSValue> _dartToJs(
   }
   if (val is Error) return _dartToJs(ctx, JsError(val, val.stackTrace));
   if (val is Exception) return _dartToJs(ctx, JsError(val));
-  if (val is _JSObject) return jsDupValue(ctx, val._val!);
+  if (val is _JSObject) {
+    final handle = val._val;
+    if (handle == null) throw JsError('InternalError: JSValue released');
+    if (val._ctx != ctx) {
+      throw JsError('TypeError: JsRef belongs to a different QuickJsRuntime');
+    }
+    return jsDupValue(ctx, handle);
+  }
   if (val is Future) {
     final resolvingFunc = calloc<Uint8>(sizeOfJSValue * 2).cast<JSValue>();
     final resolvingFunc2 = Pointer<JSValue>.fromAddress(
       resolvingFunc.address + sizeOfJSValue,
     );
-    final Pointer<JSValue> ret;
-    final _JSFunction res;
-    final _JSFunction rej;
+    Pointer<JSValue>? ret;
+    _JSFunction? res;
+    _JSFunction? rej;
     try {
       ret = jsNewPromiseCapability(ctx, resolvingFunc);
       if (jsIsException(ret) != 0) {
         return ret;
       }
       try {
-        res = _jsToDart(ctx, resolvingFunc);
-        rej = _jsToDart(ctx, resolvingFunc2);
+        res = _jsToDart(ctx, resolvingFunc) as _JSFunction;
+        rej = _jsToDart(ctx, resolvingFunc2) as _JSFunction;
       } finally {
         jsFreeValue(ctx, resolvingFunc, free: false);
         jsFreeValue(ctx, resolvingFunc2, free: false);
       }
+    } catch (_) {
+      res?.free();
+      rej?.free();
+      if (ret != null) jsFreeValue(ctx, ret);
+      rethrow;
     } finally {
       calloc.free(resolvingFunc);
     }
-    final refRes = _DartObject(ctx, res);
-    final refRej = _DartObject(ctx, rej);
-    res.free();
-    rej.free();
+    final resFn = res;
+    final rejFn = rej;
+    final refRes = _DartObject(ctx, resFn);
+    final refRej = _DartObject(ctx, rejFn);
+    resFn.free();
+    rejFn.free();
     val
         .then(
           (value) {
             // Engine may already be disposed (JSValue released).
+            if (resFn._val == null) return;
             try {
-              res.invoke([value]);
-            } catch (_) {}
+              resFn.invoke([value]);
+            } catch (e) {
+              // If marshaling/delivering `value` failed while the runtime is
+              // still alive, reject the JS Promise instead of leaving it
+              // unsettled forever.
+              if (rejFn._val != null) {
+                try {
+                  rejFn.invoke([e]);
+                } catch (_) {}
+              }
+            }
           },
           onError: (e) {
+            if (rejFn._val == null) return;
             try {
-              rej.invoke([e]);
+              rejFn.invoke([e]);
             } catch (_) {}
           },
         )
@@ -300,13 +387,20 @@ Pointer<JSValue> _dartToJs(
     _checkBridgeBufferLimit(ctx, bytes.length);
     final ptr = jsAllocBuffer(bytes.length);
     if (ptr.address == 0) throw JsError('Out of memory');
-    ptr.asTypedList(bytes.length).setAll(0, bytes);
+    try {
+      if (bytes.isNotEmpty) {
+        ptr.asTypedList(bytes.length).setAll(0, bytes);
+      }
+    } catch (_) {
+      jsFreeBuffer(ptr);
+      rethrow;
+    }
     return jsNewArrayBufferOwned(ctx, ptr, bytes.length);
   }
   if (cache == null) {
     // The top-level call owns the cache. Entries hold their own duplicated
     // handles: jsDefinePropertyValue* deletes the value pointer it consumes.
-    final ownedCache = <dynamic, Pointer<JSValue>>{};
+    final ownedCache = Map<dynamic, Pointer<JSValue>>.identity();
     try {
       return _dartToJs(ctx, val, cache: ownedCache);
     } finally {
@@ -402,12 +496,15 @@ dynamic _jsToDart(
     case JSTag.OBJECT:
       if (cache == null) {
         // Getters and Proxy traps run JS during conversion: keep the whole
-        // top-level conversion inside one timeout window.
+        // top-level conversion inside one timeout window and active call guard.
+        final op = runtimeOpaqueForContext(ctx);
+        if (op != null) op.activeCallDepth++;
         jsBeginCall(ctx);
         try {
           return _jsToDart(ctx, val, cache: {}, depth: depth);
         } finally {
           jsEndCall(ctx);
+          if (op != null) op.activeCallDepth--;
         }
       }
       final opaque = runtimeOpaqueForContext(ctx);
@@ -509,7 +606,9 @@ dynamic _jsToDart(
             (e) {
               if (!completer.isCompleted) {
                 JsRef.dupRecursive(e);
-                completer.completeError(e);
+                completer.completeError(
+                  e ?? JsError('Promise rejected with null/undefined'),
+                );
               }
             },
           ], jsPromise);
@@ -727,13 +826,14 @@ bool _isFastHostReturn(dynamic v) =>
     v is bool ||
     v is int ||
     v is double ||
-    v is String ||
+    (v is String && v.length <= 65536) ||
     (v is BigInt && v.bitLength <= 63);
 
 /// Encodes [result] into a scratch [FastBridgeFrame] and publishes it through
 /// the native `HostRet` slot, returning the slot address as the sentinel the
-/// native `js_channel` recognizes. The frame is released before returning:
-/// native decodes it immediately, with no Dart code running in between.
+/// native `js_channel` recognizes. The frame is released before returning
+/// without shrinking or trimming: native decodes it immediately, with no Dart
+/// code running in between.
 Pointer<JSValue> _writeFastHostReturn(
   Pointer<JSContext> ctx,
   Pointer<JSValue> retSlot,
@@ -744,7 +844,7 @@ Pointer<JSValue> _writeFastHostReturn(
   try {
     len = _encodeFastArg(ctx, frame, 0, result);
   } finally {
-    releaseFastBridgeFrame();
+    releaseFastBridgeFrame(shrink: false);
   }
   final slot = retSlot.cast<Uint64>();
   slot[0] = frame.argPtr.address;
@@ -831,6 +931,9 @@ int _encodeFastArg(
   if (val is _JSObject) {
     final handle = val._val;
     if (handle == null) throw JsError('InternalError: JSValue released');
+    if (val._ctx != ctx) {
+      throw JsError('TypeError: JsRef belongs to a different QuickJsRuntime');
+    }
     frame.ensureArgCapacity(offset + 9, offset);
     frame.argBytes[offset] = FastArgTag.jsValueHandle;
     frame.argData.setUint64(offset + 1, handle.address, Endian.host);
@@ -984,7 +1087,7 @@ int _encodeFastGraph(
       val is double ||
       val is bool ||
       val is _JSObject ||
-      val is TypedData ||
+      (val is TypedData && _typedDataKind(val) != null) ||
       val is JsTypedArrayTransfer ||
       val is ByteBuffer ||
       (val is BigInt && val.bitLength <= 63)) {
@@ -1058,7 +1161,7 @@ int _encodeFastGraphIterative(
   final work = <dynamic>[root];
   while (work.isNotEmpty) {
     final val = work.removeLast();
-    if (val is TypedData ||
+    if ((val is TypedData && _typedDataKind(val) != null) ||
         val == null ||
         val is int ||
         val is String ||
@@ -1149,10 +1252,11 @@ Pointer<NativeFinalizerFunction> _externalFinalizerForKind(int finalizerKind) =>
       2 => jsReleaseExternalBufferFinalizer,
       3 => jsFreePooledBufferFinalizer,
       4 => jsReleaseRawBufferFinalizer,
-      _ => malloc.nativeFree,
+      _ => jsLibcFreeFinalizer,
     };
 
 void _releaseExternalToken(Pointer<Void> tokenPtr, int finalizerKind) {
+  if (tokenPtr.address == 0) return;
   if (finalizerKind == 1) {
     jsFreeBuffer(tokenPtr.cast<Uint8>());
   } else if (finalizerKind == 2) {
@@ -1162,7 +1266,7 @@ void _releaseExternalToken(Pointer<Void> tokenPtr, int finalizerKind) {
   } else if (finalizerKind == 4) {
     jsReleaseRawBuffer(tokenPtr);
   } else {
-    malloc.free(tokenPtr);
+    jsLibcFree(tokenPtr);
   }
 }
 
@@ -1200,6 +1304,7 @@ TypedData _attachExternalTypedData(
   }
   final finalizer = _externalFinalizerForKind(finalizerKind);
   final addr = dataPtr.address;
+  final Uint8List attachedBytes;
   try {
     switch (kind) {
       case JsTypedArrayKind.int8:
@@ -1277,15 +1382,135 @@ TypedData _attachExternalTypedData(
       case JsTypedArrayKind.float16:
         break;
     }
-    return _wrapCopiedBytesAsTypedData(
-      dataPtr.asTypedList(byteLen, finalizer: finalizer, token: tokenPtr),
-      taType,
+    attachedBytes = dataPtr.asTypedList(
+      byteLen,
+      finalizer: finalizer,
+      token: tokenPtr,
     );
   } catch (_) {
     _releaseExternalToken(tokenPtr, finalizerKind);
     rethrow;
   }
+  // Ownership of [tokenPtr] has already been transferred to Dart GC via
+  // `asTypedList`; never release it again if wrapping throws.
+  return _wrapCopiedBytesAsTypedData(attachedBytes, taType);
 }
+
+/// Scans remaining unread wire tokens starting at [startPos] and releases any
+/// native external buffer tokens (`typedArrayExternal` / `arrayBufferExternal`)
+/// so a partial wire decode failure cannot leak native memory.
+void _releaseUnreadWireExternalTokens(
+  Uint8List buf,
+  ByteData data,
+  int startPos,
+  int wireLen,
+) {
+  var p = startPos;
+  while (p < wireLen) {
+    final tag = buf[p++];
+    switch (tag) {
+      case QjsWireTag.nullVal:
+      case QjsWireTag.boolFalse:
+      case QjsWireTag.boolTrue:
+        break;
+      case QjsWireTag.int32:
+      case QjsWireTag.backref:
+      case QjsWireTag.array:
+      case QjsWireTag.object:
+      case QjsWireTag.handle:
+      case QjsWireTag.keyRefU32:
+        if (wireLen - p < 4) return;
+        p += 4;
+        break;
+      case QjsWireTag.float64:
+      case QjsWireTag.bigInt64:
+      case QjsWireTag.dartObject:
+        if (wireLen - p < 8) return;
+        p += 8;
+        break;
+      case QjsWireTag.keyRefU8:
+        if (wireLen - p < 1) return;
+        p += 1;
+        break;
+      case QjsWireTag.str8Tiny:
+      case QjsWireTag.keyDef8Tiny:
+        if (wireLen - p < 1) return;
+        final len = buf[p++];
+        if (wireLen - p < len) return;
+        p += len;
+        break;
+      case QjsWireTag.str8:
+      case QjsWireTag.keyDef8:
+      case QjsWireTag.arrayBufferInline:
+        if (wireLen - p < 4) return;
+        final len = data.getUint32(p, Endian.host);
+        p += 4;
+        if (wireLen - p < len) return;
+        p += len;
+        break;
+      case QjsWireTag.str16:
+      case QjsWireTag.keyDef16:
+        if (wireLen - p < 4) return;
+        final len = data.getUint32(p, Endian.host);
+        p += 4;
+        if (len > ((wireLen - p) >> 1)) return;
+        p += len << 1;
+        break;
+      case QjsWireTag.int32Array:
+        if (wireLen - p < 4) return;
+        final len = data.getUint32(p, Endian.host);
+        p += 4;
+        if (len > ((wireLen - p) >> 2)) return;
+        p += len << 2;
+        break;
+      case QjsWireTag.float64Array:
+        if (wireLen - p < 4) return;
+        final len = data.getUint32(p, Endian.host);
+        p += 4;
+        if (len > ((wireLen - p) >> 3)) return;
+        p += len << 3;
+        break;
+      case QjsWireTag.typedArrayInline:
+        if (wireLen - p < 8) return;
+        final byteLen = data.getUint32(p + 4, Endian.host);
+        p += 8;
+        if (wireLen - p < byteLen) return;
+        p += byteLen;
+        break;
+      case QjsWireTag.typedArrayExternal:
+        if (wireLen - p < 29) return;
+        final tokenPtr = Pointer<Void>.fromAddress(
+          data.getUint64(p + 20, Endian.host),
+        );
+        final finalizerKind = buf[p + 28];
+        p += 29;
+        _releaseExternalToken(tokenPtr, finalizerKind);
+        break;
+      case QjsWireTag.arrayBufferExternal:
+        if (wireLen - p < 25) return;
+        final tokenPtr = Pointer<Void>.fromAddress(
+          data.getUint64(p + 16, Endian.host),
+        );
+        final finalizerKind = buf[p + 24];
+        p += 25;
+        _releaseExternalToken(tokenPtr, finalizerKind);
+        break;
+      default:
+        return;
+    }
+  }
+}
+
+/// Test-only entry point for exercising [_decodeWireStream] bounds checks and
+/// partial-failure external token cleanup directly.
+@visibleForTesting
+dynamic debugDecodeWireStreamForTest(Uint8List bytes) => _decodeWireStream(
+  bytes,
+  ByteData.sublistView(bytes),
+  bytes.length,
+  null,
+  null,
+);
 
 /// Decodes a binary wire payload produced by `qjs_encode_wire` iteratively
 /// (zero Dart recursion, zero per-call list/closure allocations, zero FFI).
@@ -1297,12 +1522,19 @@ dynamic _decodeWireStream(
   List<_DeferredWireHandle>? deferredHandles,
 ) {
   if (wireLen == 0) return null;
+  if (wireLen < 0 || wireLen > buf.length) {
+    throw JsError('InternalError: invalid wire stream length');
+  }
   var pos = 0;
 
   // Fast path for top-level homogeneous numeric arrays.
   final rootTag = buf[0];
   if (rootTag == QjsWireTag.int32Array) {
+    if (wireLen < 5) throw JsError('InternalError: truncated wire stream');
     final len = data.getUint32(1, Endian.host);
+    if (len > ((wireLen - 5) >> 2)) {
+      throw JsError('InternalError: truncated wire stream');
+    }
     final list = List<dynamic>.filled(len, null, growable: true);
     pos = 5;
     for (var i = 0; i < len; i++) {
@@ -1312,7 +1544,11 @@ dynamic _decodeWireStream(
     return list;
   }
   if (rootTag == QjsWireTag.float64Array) {
+    if (wireLen < 5) throw JsError('InternalError: truncated wire stream');
     final len = data.getUint32(1, Endian.host);
+    if (len > ((wireLen - 5) >> 3)) {
+      throw JsError('InternalError: truncated wire stream');
+    }
     final list = List<dynamic>.filled(len, null, growable: true);
     pos = 5;
     for (var i = 0; i < len; i++) {
@@ -1336,16 +1572,28 @@ dynamic _decodeWireStream(
     var listIdx = 0;
 
     while (true) {
+      if (pos >= wireLen) {
+        throw JsError('InternalError: truncated wire stream');
+      }
       final tag = buf[pos++];
       dynamic val;
       var opened = false;
       switch (tag) {
         case QjsWireTag.int32:
+          if (wireLen - pos < 4) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           val = data.getInt32(pos, Endian.host);
           pos += 4;
           break;
         case QjsWireTag.str8Tiny:
+          if (pos >= wireLen) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final len = buf[pos++];
+          if (wireLen - pos < len) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           if (len == 0) {
             val = '';
           } else if (len == 1) {
@@ -1356,8 +1604,14 @@ dynamic _decodeWireStream(
           }
           break;
         case QjsWireTag.object:
+          if (wireLen - pos < 4) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final count = data.getUint32(pos, Endian.host);
           pos += 4;
+          if (count > ((wireLen - pos) >> 1)) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final map = <dynamic, dynamic>{};
           objs.add(map);
           val = map;
@@ -1379,8 +1633,14 @@ dynamic _decodeWireStream(
           }
           break;
         case QjsWireTag.array:
+          if (wireLen - pos < 4) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final len = data.getUint32(pos, Endian.host);
           pos += 4;
+          if (len > wireLen - pos) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final list = List<dynamic>.filled(len, null, growable: true);
           objs.add(list);
           val = list;
@@ -1402,6 +1662,9 @@ dynamic _decodeWireStream(
           }
           break;
         case QjsWireTag.float64:
+          if (wireLen - pos < 8) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           val = data.getFloat64(pos, Endian.host);
           pos += 8;
           break;
@@ -1415,8 +1678,14 @@ dynamic _decodeWireStream(
           val = true;
           break;
         case QjsWireTag.str8:
+          if (wireLen - pos < 4) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final len = data.getUint32(pos, Endian.host);
           pos += 4;
+          if (wireLen - pos < len) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           if (len == 0) {
             val = '';
           } else {
@@ -1425,14 +1694,26 @@ dynamic _decodeWireStream(
           }
           break;
         case QjsWireTag.str16:
+          if (wireLen - pos < 4) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final len = data.getUint32(pos, Endian.host);
           pos += 4;
+          if (len > ((wireLen - pos) >> 1)) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           val = _readWireUtf16(data, pos, len);
           pos += len << 1;
           break;
         case QjsWireTag.int32Array:
+          if (wireLen - pos < 4) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final len = data.getUint32(pos, Endian.host);
           pos += 4;
+          if (len > ((wireLen - pos) >> 2)) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final list = List<dynamic>.filled(len, null, growable: true);
           objs.add(list);
           for (var i = 0; i < len; i++) {
@@ -1442,8 +1723,14 @@ dynamic _decodeWireStream(
           val = list;
           break;
         case QjsWireTag.float64Array:
+          if (wireLen - pos < 4) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final len = data.getUint32(pos, Endian.host);
           pos += 4;
+          if (len > ((wireLen - pos) >> 3)) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final list = List<dynamic>.filled(len, null, growable: true);
           objs.add(list);
           for (var i = 0; i < len; i++) {
@@ -1453,24 +1740,42 @@ dynamic _decodeWireStream(
           val = list;
           break;
         case QjsWireTag.backref:
+          if (wireLen - pos < 4) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final id = data.getUint32(pos, Endian.host);
           pos += 4;
+          if (id >= objs.length) {
+            throw JsError('InternalError: invalid wire backref $id');
+          }
           val = objs[id];
           break;
         case QjsWireTag.bigInt64:
+          if (wireLen - pos < 8) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           val = BigInt.from(data.getInt64(pos, Endian.host));
           pos += 8;
           break;
         case QjsWireTag.dartObject:
+          if (wireLen - pos < 8) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final opaqueId = data.getUint64(pos, Endian.host);
           pos += 8;
           final ref = opaque?.refById(opaqueId);
           val = ref is _DartObject ? ref._obj : null;
           break;
         case QjsWireTag.typedArrayInline:
+          if (wireLen - pos < 8) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final taType = data.getInt32(pos, Endian.host);
           final byteLen = data.getUint32(pos + 4, Endian.host);
           pos += 8;
+          if (wireLen - pos < byteLen) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final copy = Uint8List(byteLen);
           if (byteLen > 0) {
             copy.setRange(0, byteLen, buf, pos);
@@ -1479,8 +1784,14 @@ dynamic _decodeWireStream(
           val = _wrapCopiedBytesAsTypedData(copy, taType);
           break;
         case QjsWireTag.arrayBufferInline:
+          if (wireLen - pos < 4) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final byteLen = data.getUint32(pos, Endian.host);
           pos += 4;
+          if (wireLen - pos < byteLen) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final copy = Uint8List(byteLen);
           if (byteLen > 0) {
             copy.setRange(0, byteLen, buf, pos);
@@ -1489,6 +1800,9 @@ dynamic _decodeWireStream(
           val = copy;
           break;
         case QjsWireTag.typedArrayExternal:
+          if (wireLen - pos < 29) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final taType = data.getInt32(pos, Endian.host);
           final byteLen = data.getUint64(pos + 4, Endian.host);
           final dataPtr = Pointer<Uint8>.fromAddress(
@@ -1508,6 +1822,9 @@ dynamic _decodeWireStream(
           );
           break;
         case QjsWireTag.arrayBufferExternal:
+          if (wireLen - pos < 25) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final byteLen = data.getUint64(pos, Endian.host);
           final dataPtr = Pointer<Uint8>.fromAddress(
             data.getUint64(pos + 8, Endian.host),
@@ -1520,6 +1837,9 @@ dynamic _decodeWireStream(
           val = _attachExternalBytes(dataPtr, byteLen, tokenPtr, finalizerKind);
           break;
         case QjsWireTag.handle:
+          if (wireLen - pos < 4) {
+            throw JsError('InternalError: truncated wire stream');
+          }
           final hidx = data.getUint32(pos, Endian.host);
           pos += 4;
           deferredHandles?.add(
@@ -1569,13 +1889,29 @@ dynamic _decodeWireStream(
         listIdx = idx;
       } else {
         isListParent = false;
+        if (pos >= wireLen) {
+          throw JsError('InternalError: truncated wire stream');
+        }
         final ktag = buf[pos++];
         switch (ktag) {
           case QjsWireTag.keyRefU8:
-            keyOrIndex = keys[buf[pos++]];
+            if (pos >= wireLen) {
+              throw JsError('InternalError: truncated wire stream');
+            }
+            final id = buf[pos++];
+            if (id >= keys.length) {
+              throw JsError('InternalError: invalid wire key ref $id');
+            }
+            keyOrIndex = keys[id];
             break;
           case QjsWireTag.keyDef8Tiny:
+            if (pos >= wireLen) {
+              throw JsError('InternalError: truncated wire stream');
+            }
             final len = buf[pos++];
+            if (wireLen - pos < len) {
+              throw JsError('InternalError: truncated wire stream');
+            }
             final String s;
             if (len == 0) {
               s = '';
@@ -1589,24 +1925,42 @@ dynamic _decodeWireStream(
             keyOrIndex = s;
             break;
           case QjsWireTag.keyDef8:
+            if (wireLen - pos < 4) {
+              throw JsError('InternalError: truncated wire stream');
+            }
             final len = data.getUint32(pos, Endian.host);
             pos += 4;
+            if (wireLen - pos < len) {
+              throw JsError('InternalError: truncated wire stream');
+            }
             final s = len == 0 ? '' : String.fromCharCodes(buf, pos, pos + len);
             pos += len;
             keys.add(s);
             keyOrIndex = s;
             break;
           case QjsWireTag.keyDef16:
+            if (wireLen - pos < 4) {
+              throw JsError('InternalError: truncated wire stream');
+            }
             final len = data.getUint32(pos, Endian.host);
             pos += 4;
+            if (len > ((wireLen - pos) >> 1)) {
+              throw JsError('InternalError: truncated wire stream');
+            }
             final s = _readWireUtf16(data, pos, len);
             pos += len << 1;
             keys.add(s);
             keyOrIndex = s;
             break;
           case QjsWireTag.keyRefU32:
+            if (wireLen - pos < 4) {
+              throw JsError('InternalError: truncated wire stream');
+            }
             final id = data.getUint32(pos, Endian.host);
             pos += 4;
+            if (id >= keys.length) {
+              throw JsError('InternalError: invalid wire key ref $id');
+            }
             keyOrIndex = keys[id];
             break;
           default:
@@ -1614,6 +1968,9 @@ dynamic _decodeWireStream(
         }
       }
     }
+  } catch (_) {
+    _releaseUnreadWireExternalTokens(buf, data, pos, wireLen);
+    rethrow;
   } finally {
     objs.clear();
     keys.clear();
@@ -1638,6 +1995,8 @@ dynamic _resolveDeferredWireHandles(
   final resolved = <dynamic>[];
   try {
     final cache = <int, dynamic>{};
+    final op = runtimeOpaqueForContext(ctx);
+    if (op != null) op.activeCallDepth++;
     jsBeginCall(ctx);
     try {
       for (final slot in deferred) {
@@ -1657,6 +2016,7 @@ dynamic _resolveDeferredWireHandles(
       }
     } finally {
       jsEndCall(ctx);
+      if (op != null) op.activeCallDepth--;
     }
     return root;
   } catch (e) {
@@ -1673,7 +2033,7 @@ dynamic _resolveDeferredWireHandles(
       );
     }
     if (handlesBase != 0) {
-      malloc.free(Pointer<Void>.fromAddress(handlesBase));
+      jsLibcFree(Pointer<Void>.fromAddress(handlesBase));
     }
   }
 }
@@ -1828,9 +2188,11 @@ dynamic _unpackFastResult(
                 free: false,
               );
             }
-            malloc.free(Pointer<Void>.fromAddress(handlesAddr));
+            jsLibcFree(Pointer<Void>.fromAddress(handlesAddr));
           }
-          if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+          if ((flags & 2) != 0 || handleCount > 0) {
+            drainFreedDartObjects(rt, opaque);
+          }
           rethrow;
         }
         frameReleased = true;
@@ -1844,7 +2206,9 @@ dynamic _unpackFastResult(
             deferred!,
           );
         }
-        if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+        if ((flags & 2) != 0 || handleCount > 0) {
+          drainFreedDartObjects(rt, opaque);
+        }
         return root;
       case FastResKind.wireAlloc:
         final wireLen = hdr[1];
@@ -1873,12 +2237,14 @@ dynamic _unpackFastResult(
                 free: false,
               );
             }
-            malloc.free(Pointer<Void>.fromAddress(handlesAddr));
+            jsLibcFree(Pointer<Void>.fromAddress(handlesAddr));
           }
-          if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+          if ((flags & 2) != 0 || handleCount > 0) {
+            drainFreedDartObjects(rt, opaque);
+          }
           rethrow;
         } finally {
-          malloc.free(wirePtr);
+          jsLibcFree(wirePtr.cast<Void>());
         }
         if (handleCount > 0) {
           root = _resolveDeferredWireHandles(
@@ -1889,7 +2255,9 @@ dynamic _unpackFastResult(
             deferred!,
           );
         }
-        if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
+        if ((flags & 2) != 0 || handleCount > 0) {
+          drainFreedDartObjects(rt, opaque);
+        }
         return root;
       case FastResKind.exception:
         frameReleased = true;

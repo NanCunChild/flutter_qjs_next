@@ -111,8 +111,11 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   late String _engineInstanceId = _newEngineInstanceId();
 
   bool _disposed = false;
+  bool _closing = false;
   bool _needsInitialization = false;
   bool _initializing = false;
+
+  bool get _isCallActive => (_opaque?.activeCallDepth ?? 0) > 0;
 
   /// When true (default), [eval] / [evalJson] / [evalBytecode] drain Promise
   /// microtasks via [executePendingJobs] after the call.
@@ -160,7 +163,12 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   }) : stackSize = stackSize ?? kDefaultJsStackSize,
        _timeoutMs = resolveCallTimeoutMs(callTimeout),
        memoryLimit = normalizeJsMemoryLimitInternal(memoryLimit) {
-    _runInit();
+    try {
+      _runInit();
+    } catch (_) {
+      dispose();
+      rethrow;
+    }
   }
 
   void _runInit() {
@@ -209,105 +217,132 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     }
     if (_rt != null) return;
     final resolvedMemoryLimit = memoryLimit;
-    final rt = jsNewRuntime(
-      (ctx, type, ptr) {
-        try {
-          switch (type) {
-            case JSChannelType.METHON:
-              final pdata = ptr.cast<Pointer<JSValue>>();
-              final argc = (pdata + 1).value.cast<Int32>().value;
-              final pargs = argc == 0
-                  ? const <dynamic>[]
-                  : List<dynamic>.filled(argc, null, growable: true);
-              dynamic thisVal;
-              final JsInvokable func;
-              final funcOpaque = (pdata + 4).value.address;
-              final opaque = _opaque;
-              final directObj = funcOpaque != 0
-                  ? (opaque != null
-                        ? _dartObjectById(opaque, funcOpaque)
-                        : _DartObject.fromAddress(
-                            jsGetRuntime(ctx),
-                            funcOpaque,
-                          ))
-                  : null;
-              // Native pre-classified argument records (see HostArgRec in
-              // cxx/ffi.cpp): primitives / strings / DartObjects are read
-              // straight from native memory with zero FFI calls per argument.
-              final recs = (pdata + 5).value.cast<Int64>();
-              try {
-                if (directObj != null && directObj._obj is JsInvokable) {
-                  func = directObj._obj as JsInvokable;
+    final Pointer<JSRuntime> rt;
+    try {
+      rt = jsNewRuntime(
+        (ctx, type, ptr) {
+          try {
+            switch (type) {
+              case JSChannelType.METHON:
+                final pdata = ptr.cast<Pointer<JSValue>>();
+                final argc = (pdata + 1).value.cast<Int32>().value;
+                final pargs = argc == 0
+                    ? const <dynamic>[]
+                    : List<dynamic>.filled(argc, null, growable: true);
+                dynamic thisVal;
+                final JsInvokable func;
+                final funcOpaque = (pdata + 4).value.address;
+                final opaque = _opaque;
+                final directObj = funcOpaque != 0
+                    ? (opaque != null
+                          ? _dartObjectById(opaque, funcOpaque)
+                          : _DartObject.fromAddress(
+                              jsGetRuntime(ctx),
+                              funcOpaque,
+                            ))
+                    : null;
+                // Native pre-classified argument records (see HostArgRec in
+                // cxx/ffi.cpp): primitives / strings / DartObjects are read
+                // straight from native memory with zero FFI calls per argument.
+                final recs = (pdata + 5).value.cast<Int64>();
+                try {
+                  if (directObj != null && directObj._obj is JsInvokable) {
+                    func = directObj._obj as JsInvokable;
+                  } else {
+                    func = _jsToDart(ctx, (pdata + 3).value) as JsInvokable;
+                  }
+                  final argvBase = (pdata + 2).value.address;
+                  for (var i = 0; i < argc; ++i) {
+                    pargs[i] = _readHostArg(ctx, opaque, recs, i, argvBase);
+                  }
+                  if (func is! _DartFunction || func._passThis) {
+                    thisVal = _jsToDart(ctx, (pdata + 0).value);
+                  }
+                } catch (_) {
+                  JsRef.freeRecursive(pargs);
+                  JsRef.freeRecursive(thisVal);
+                  rethrow;
+                }
+                final retSlot = (pdata + 6).value;
+                if (func is _DartFunction) {
+                  try {
+                    final result = func._invokeRaw(pargs, thisVal);
+                    if (retSlot.address != 0 && _isFastHostReturn(result)) {
+                      return _writeFastHostReturn(ctx, retSlot, result);
+                    }
+                    return _dartToJs(ctx, result);
+                  } finally {
+                    JsRef.freeRecursive(pargs);
+                    JsRef.freeRecursive(thisVal);
+                  }
+                }
+                final result = func.invoke(pargs, thisVal);
+                if (retSlot.address != 0 && _isFastHostReturn(result)) {
+                  return _writeFastHostReturn(ctx, retSlot, result);
+                }
+                return _dartToJs(ctx, result);
+              case JSChannelType.MODULE:
+                if (moduleHandler == null) throw JsError('No ModuleHandler');
+                // Ownership transferred to native js_module_loader (free(str)).
+                // Allocate with plugin CRT malloc so Windows cross-CRT free() is safe.
+                final source = moduleHandler!(ptr.cast<Utf8>().toDartString());
+                final bytes = utf8.encode(source);
+                final buf = jsLibcAlloc(bytes.length + 1).cast<Uint8>();
+                if (buf.address == 0) throw JsError('Out of memory');
+                if (bytes.isNotEmpty) {
+                  buf.asTypedList(bytes.length).setAll(0, bytes);
+                }
+                buf[bytes.length] = 0;
+                return buf.cast();
+              case JSChannelType.PROMISE_TRACK:
+                final err = _parseJSException(ctx, ptr);
+                if (hostPromiseRejectionHandler != null) {
+                  hostPromiseRejectionHandler!(err);
                 } else {
-                  func = _jsToDart(ctx, (pdata + 3).value) as JsInvokable;
+                  JsLogger.warning('Unhandled promise rejection', err);
                 }
-                final argvBase = (pdata + 2).value.address;
-                for (var i = 0; i < argc; ++i) {
-                  pargs[i] = _readHostArg(ctx, opaque, recs, i, argvBase);
-                }
-                if (func is! _DartFunction || func._passThis) {
-                  thisVal = _jsToDart(ctx, (pdata + 0).value);
-                }
-              } catch (_) {
-                JsRef.freeRecursive(pargs);
-                JsRef.freeRecursive(thisVal);
-                rethrow;
-              }
-              final result = func.invoke(pargs, thisVal);
-              final retSlot = (pdata + 6).value;
-              if (retSlot.address != 0 && _isFastHostReturn(result)) {
-                return _writeFastHostReturn(ctx, retSlot, result);
-              }
-              return _dartToJs(ctx, result);
-            case JSChannelType.MODULE:
-              if (moduleHandler == null) throw JsError('No ModuleHandler');
-              // Ownership transferred to native js_module_loader (free(str)).
-              final ret = moduleHandler!(
-                ptr.cast<Utf8>().toDartString(),
-              ).toNativeUtf8();
-              return ret.cast();
-            case JSChannelType.PROMISE_TRACK:
-              final err = _parseJSException(ctx, ptr);
-              if (hostPromiseRejectionHandler != null) {
-                hostPromiseRejectionHandler!(err);
-              } else {
-                JsLogger.warning('Unhandled promise rejection', err);
-              }
+                return nullptr;
+              case JSChannelType.FREE_OBJECT:
+                final rt = ctx.cast<JSRuntime>();
+                _DartObject.fromAddress(rt, ptr.address)?.free();
+                return nullptr;
+            }
+            throw JsError('call channel with wrong type');
+          } catch (e) {
+            if (type == JSChannelType.FREE_OBJECT) {
+              JsLogger.error('DartObject release error', e);
               return nullptr;
-            case JSChannelType.FREE_OBJECT:
-              final rt = ctx.cast<JSRuntime>();
-              _DartObject.fromAddress(rt, ptr.address)?.free();
+            }
+            if (type == JSChannelType.PROMISE_TRACK) {
+              JsLogger.error('Host promise rejection handler error', e);
               return nullptr;
+            }
+            if (type == JSChannelType.MODULE) {
+              JsLogger.error('Module handler error', e);
+              // Throw `e` onto ctx so js_module_loader preserves structured
+              // errors (code / category / interruptReason) instead of replacing
+              // them with a generic ReferenceError.
+              try {
+                final throwObj = _dartToJs(ctx, e);
+                final err = jsThrow(ctx, throwObj);
+                jsFreeValue(ctx, throwObj);
+                jsFreeValue(ctx, err);
+              } catch (_) {}
+              return nullptr;
+            }
+            final throwObj = _dartToJs(ctx, e);
+            final err = jsThrow(ctx, throwObj);
+            jsFreeValue(ctx, throwObj);
+            return err;
           }
-          throw JsError('call channel with wrong type');
-        } catch (e) {
-          if (type == JSChannelType.FREE_OBJECT) {
-            JsLogger.error('DartObject release error', e);
-            return nullptr;
-          }
-          if (type == JSChannelType.MODULE) {
-            JsLogger.error('Module handler error', e);
-            // Throw `e` onto ctx so js_module_loader preserves structured
-            // errors (code / category / interruptReason) instead of replacing
-            // them with a generic ReferenceError.
-            try {
-              final throwObj = _dartToJs(ctx, e);
-              final err = jsThrow(ctx, throwObj);
-              jsFreeValue(ctx, throwObj);
-              jsFreeValue(ctx, err);
-            } catch (_) {}
-            return nullptr;
-          }
-          final throwObj = _dartToJs(ctx, e);
-          final err = jsThrow(ctx, throwObj);
-          jsFreeValue(ctx, throwObj);
-          return err;
-        }
-      },
-      _timeoutMs ?? 0,
-      _port,
-      memoryLimit: resolvedMemoryLimit,
-    );
+        },
+        _timeoutMs ?? 0,
+        _port,
+        memoryLimit: resolvedMemoryLimit,
+      );
+    } catch (e) {
+      throw e is JsError ? e : JsError(e);
+    }
     final stackSize = this.stackSize;
     if (stackSize > 0) jsSetMaxStackSize(rt, stackSize);
     if (resolvedMemoryLimit > 0) {
@@ -344,25 +379,35 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   /// After [dispose], the engine cannot be reopened. After [close] without
   /// [dispose], the next [eval] recreates the engine cleanly.
   void close() {
-    stopDispatch();
-    try {
-      _releaseHostCaches();
-    } catch (_) {}
-    final rt = _rt;
-    if (rt == null) return;
-    try {
-      _executePendingJob();
-    } catch (_) {}
-    final referenceLeak = _freeContext(rt);
-    _rt = null;
-    _opaque = null;
-    _needsInitialization = true;
-    try {
-      jsFreeRuntime(rt);
-    } on String catch (e) {
-      throw JsError(e);
+    if (_isCallActive) {
+      throw StateError('Cannot close QuickJsRuntime while a JS call is active');
     }
-    if (referenceLeak != null) throw JsError(referenceLeak);
+    if (_closing) return;
+    _closing = true;
+    try {
+      stopDispatch();
+      try {
+        _releaseHostCaches();
+      } catch (_) {}
+      final rt = _rt;
+      if (rt == null) return;
+      try {
+        _executePendingJob();
+      } catch (_) {}
+      final referenceLeak = _freeContext(rt);
+      jsInterruptHandleDetach(rt);
+      _rt = null;
+      _opaque = null;
+      _needsInitialization = true;
+      try {
+        jsFreeRuntime(rt);
+      } on String catch (e) {
+        throw JsError(e);
+      }
+      if (referenceLeak != null) throw JsError(referenceLeak);
+    } finally {
+      _closing = false;
+    }
   }
 
   /// Release Dart-side refs and free the current JSContext, keeping [rt].
@@ -387,6 +432,11 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     if (_disposed) {
       throw StateError('QuickJsRuntime is disposed');
     }
+    if (_isCallActive) {
+      throw StateError(
+        'Cannot hardReset QuickJsRuntime while a JS call is active',
+      );
+    }
     try {
       close();
     } catch (_) {}
@@ -409,6 +459,11 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     if (_disposed) {
       throw StateError('QuickJsRuntime is disposed');
     }
+    if (_isCallActive) {
+      throw StateError(
+        'Cannot softReset QuickJsRuntime while a JS call is active',
+      );
+    }
     _releaseHostCaches();
     try {
       disposeRuntimeChannelRegistry(this);
@@ -425,14 +480,32 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     } catch (_) {}
     final referenceLeak = _freeContext(rt);
     jsInterruptHandleDetach(rt);
-    final ctx = jsNewContext(rt);
+    final Pointer<JSContext> ctx;
+    try {
+      ctx = jsNewContext(rt);
+    } catch (_) {
+      _rt = null;
+      _opaque = null;
+      _needsInitialization = true;
+      try {
+        jsFreeRuntime(rt);
+      } catch (_) {}
+      rethrow;
+    }
     _ctx = ctx;
     try {
       runGC();
     } catch (_) {}
     // [_runInit] reinstalls sendMessage and the Web APIs, then re-attaches
     // [interruptHandle] so a triggered handle cannot break internal bootstrap.
-    _runInit();
+    try {
+      _runInit();
+    } catch (_) {
+      try {
+        close();
+      } catch (_) {}
+      rethrow;
+    }
     if (referenceLeak != null) throw JsError(referenceLeak);
   }
 
@@ -455,15 +528,20 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     final opaque = _opaque;
     opaque?.drainScheduled = false;
     if (rt == null || ctx == null) return;
-    final (_, failed) = jsExecutePendingJobsBatch(rt, _kDispatchJobBatch);
-    if (failed) {
-      JsLogger.error('Pending JavaScript job failed', _parseJSException(ctx));
+    if (opaque != null) opaque.activeCallDepth++;
+    try {
+      final (_, failed) = jsExecutePendingJobsBatch(rt, _kDispatchJobBatch);
+      if (failed) {
+        JsLogger.error('Pending JavaScript job failed', _parseJSException(ctx));
+      }
+      drainFreedDartObjects(rt, opaque);
+      // A failing job used to end the drain, stranding every job queued behind
+      // it until some unrelated eval/call woke the loop again. Re-arm instead
+      // (asynchronously, so a permanently failing queue cannot spin).
+      wakeEventLoop(opaque, hasNativeWork(rt, opaque));
+    } finally {
+      if (opaque != null) opaque.activeCallDepth--;
     }
-    drainFreedDartObjects(rt, opaque);
-    // A failing job used to end the drain, stranding every job queued behind
-    // it until some unrelated eval/call woke the loop again. Re-arm instead
-    // (asynchronously, so a permanently failing queue cannot spin).
-    wakeEventLoop(opaque, hasNativeWork(rt, opaque));
   }
 
   /// Stops an active [dispatch] event loop cleanly without disposing the
@@ -525,6 +603,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     } finally {
       if (identical(_port, port)) {
         _dispatching = false;
+        _port = null;
         final currentRt = _rt;
         final currentOpaque = currentRt == null
             ? null
@@ -532,7 +611,11 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
         if (currentOpaque != null && identical(currentOpaque.port, port)) {
           currentOpaque.eventLoopActive = false;
           currentOpaque.drainScheduled = false;
+          currentOpaque.port = null;
         }
+        try {
+          port.close();
+        } catch (_) {}
       }
     }
   }
@@ -597,50 +680,55 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     final ctx = _ctx!;
     final rt = _rt!;
     final opaque = _opaque;
-    final frame = acquireFastBridgeFrame();
+    if (opaque != null) opaque.activeCallDepth++;
     try {
-      final (inputLen, filenamePtr) = _writeEvalInputToFrame(
-        frame,
-        code,
-        sourceUrl,
-      );
-      jsEvalFast(
-        ctx,
-        frame.argPtr.cast<Utf8>(),
-        inputLen,
-        filenamePtr,
-        rawEvalFlags,
-        opaque?.dartObjectClassId ?? 0,
-        frame.resPtr,
-        kFastResBufBytes,
-      );
-    } catch (_) {
-      releaseFastBridgeFrame();
-      rethrow;
-    }
-    final kind = frame.resHeader[0];
-    final hasWireHandles =
-        (kind == FastResKind.wireInline || kind == FastResKind.wireAlloc) &&
-        frame.resHeader[2] != 0;
-    final flags = frame.resHeader[7];
-    try {
-      final result = _unpackFastResult(ctx, rt, opaque, frame, flags);
-      if (autoExecutePendingJobs && !_disposed) {
-        if ((flags & 1) != 0 ||
-            ((kind == FastResKind.handle || hasWireHandles) &&
-                jsIsJobPending(rt) != 0)) {
-          try {
-            executePendingJobs();
-          } catch (_) {}
+      final frame = acquireFastBridgeFrame();
+      try {
+        final (inputLen, filenamePtr) = _writeEvalInputToFrame(
+          frame,
+          code,
+          sourceUrl,
+        );
+        jsEvalFast(
+          ctx,
+          frame.argPtr.cast<Utf8>(),
+          inputLen,
+          filenamePtr,
+          rawEvalFlags,
+          opaque?.dartObjectClassId ?? 0,
+          frame.resPtr,
+          kFastResBufBytes,
+        );
+      } catch (_) {
+        releaseFastBridgeFrame();
+        rethrow;
+      }
+      final kind = frame.resHeader[0];
+      final hasWireHandles =
+          (kind == FastResKind.wireInline || kind == FastResKind.wireAlloc) &&
+          frame.resHeader[2] != 0;
+      final flags = frame.resHeader[7];
+      try {
+        final result = _unpackFastResult(ctx, rt, opaque, frame, flags);
+        if (autoExecutePendingJobs && !_disposed) {
+          if ((flags & 1) != 0 ||
+              ((kind == FastResKind.handle || hasWireHandles) &&
+                  jsIsJobPending(rt) != 0)) {
+            try {
+              executePendingJobs();
+            } catch (_) {}
+          }
+        }
+        return result;
+      } finally {
+        // Wake a running dispatch() loop only if work is actually left over
+        // (coalesced to one in-flight message), instead of once per eval.
+        if (opaque != null && opaque.eventLoopActive && !_disposed) {
+          wakeEventLoop(opaque, hasNativeWork(rt, opaque));
         }
       }
-      return result;
     } finally {
-      // Wake a running dispatch() loop only if work is actually left over
-      // (coalesced to one in-flight message), instead of once per eval.
-      if (opaque != null && opaque.eventLoopActive && !_disposed) {
-        wakeEventLoop(opaque, hasNativeWork(rt, opaque));
-      }
+      if (opaque != null) opaque.activeCallDepth--;
     }
   }
 
@@ -664,38 +752,49 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     final ctx = _ctx!;
     final rt = _rt!;
     final opaque = _opaque;
-    final frame = acquireFastBridgeFrame();
+    if (opaque != null) opaque.activeCallDepth++;
     try {
-      final (inputLen, filenamePtr) = _writeEvalInputToFrame(
-        frame,
-        code,
-        sourceUrl,
-      );
-      jsEvalJsonFast(
-        ctx,
-        frame.argPtr.cast<Utf8>(),
-        inputLen,
-        filenamePtr,
-        frame.resPtr,
-        kFastResBufBytes,
-      );
-    } catch (_) {
-      releaseFastBridgeFrame();
-      rethrow;
-    }
-    final flags = frame.resHeader[7];
-    try {
-      final dynamic unpacked = _unpackFastResult(ctx, rt, opaque, frame, flags);
-      if (autoExecutePendingJobs && !_disposed && (flags & 1) != 0) {
-        try {
-          executePendingJobs();
-        } catch (_) {}
+      final frame = acquireFastBridgeFrame();
+      try {
+        final (inputLen, filenamePtr) = _writeEvalInputToFrame(
+          frame,
+          code,
+          sourceUrl,
+        );
+        jsEvalJsonFast(
+          ctx,
+          frame.argPtr.cast<Utf8>(),
+          inputLen,
+          filenamePtr,
+          frame.resPtr,
+          kFastResBufBytes,
+        );
+      } catch (_) {
+        releaseFastBridgeFrame();
+        rethrow;
       }
-      return unpacked is String ? unpacked : null;
+      final flags = frame.resHeader[7];
+      try {
+        final dynamic unpacked = _unpackFastResult(
+          ctx,
+          rt,
+          opaque,
+          frame,
+          flags,
+        );
+        if (autoExecutePendingJobs && !_disposed && (flags & 1) != 0) {
+          try {
+            executePendingJobs();
+          } catch (_) {}
+        }
+        return unpacked is String ? unpacked : null;
+      } finally {
+        if (opaque != null && opaque.eventLoopActive && !_disposed) {
+          wakeEventLoop(opaque, hasNativeWork(rt, opaque));
+        }
+      }
     } finally {
-      if (opaque != null && opaque.eventLoopActive && !_disposed) {
-        wakeEventLoop(opaque, hasNativeWork(rt, opaque));
-      }
+      if (opaque != null) opaque.activeCallDepth--;
     }
   }
 
@@ -735,12 +834,18 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   dynamic evalBytecode(Uint8List bytecode) {
     _ensureEngine();
     final ctx = _ctx!;
-    final value = _evalBytecodeNative(ctx, bytecode);
-    if (value.address == 0 || jsIsException(value) != 0) {
-      if (value.address != 0) jsFreeValue(ctx, value);
-      throw _parseJSException(ctx);
+    final opaque = _opaque;
+    if (opaque != null) opaque.activeCallDepth++;
+    try {
+      final value = _evalBytecodeNative(ctx, bytecode);
+      if (value.address == 0 || jsIsException(value) != 0) {
+        if (value.address != 0) jsFreeValue(ctx, value);
+        throw _parseJSException(ctx);
+      }
+      return _unwrapEvalValue(ctx, value);
+    } finally {
+      if (opaque != null) opaque.activeCallDepth--;
     }
-    return _unwrapEvalValue(ctx, value);
   }
 
   /// Register module [bytecode] in the current context without running it.
@@ -749,19 +854,25 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   void registerModuleBytecode(Uint8List bytecode, {bool resolve = false}) {
     _ensureEngine();
     final ctx = _ctx!;
-    final (pointer, mustFree) = copyBytesToNativeScratch(bytecode);
-    final int status;
+    final opaque = _opaque;
+    if (opaque != null) opaque.activeCallDepth++;
     try {
-      status = readModuleBytecodeFn(
-        ctx,
-        bytecode.length,
-        pointer,
-        resolve ? 1 : 0,
-      );
+      final (pointer, mustFree) = copyBytesToNativeScratch(bytecode);
+      final int status;
+      try {
+        status = readModuleBytecodeFn(
+          ctx,
+          bytecode.length,
+          pointer,
+          resolve ? 1 : 0,
+        );
+      } finally {
+        releaseNativeScratch(pointer, mustFree);
+      }
+      if (status != 0) throw _parseJSException(ctx);
     } finally {
-      releaseNativeScratch(pointer, mustFree);
+      if (opaque != null) opaque.activeCallDepth--;
     }
-    if (status != 0) throw _parseJSException(ctx);
   }
 
   @override
@@ -774,19 +885,24 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     _ensureEngine();
     final ctx = _ctx!;
     final rt = _rt!;
-    final scriptBytes = utf8.encode(code);
-    final scriptPtr = malloc<Uint8>(
-      scriptBytes.isEmpty ? 1 : scriptBytes.length + 1,
-    );
-    if (scriptBytes.isNotEmpty) {
-      scriptPtr.asTypedList(scriptBytes.length).setAll(0, scriptBytes);
-    }
-    scriptPtr[scriptBytes.length] = 0;
-    final fileNamePtr = fileName.toNativeUtf8().cast<Char>();
-    final lengthPtr = calloc<IntPtr>();
-    final stripInfo = jsGetStripInfo(rt);
+    final opaque = _opaque;
+    if (opaque != null) opaque.activeCallDepth++;
+    Pointer<Uint8>? scriptPtr;
+    Pointer<Char>? fileNamePtr;
+    Pointer<IntPtr>? lengthPtr;
     Pointer<Uint8> value = nullptr;
     try {
+      final scriptBytes = utf8.encode(code);
+      scriptPtr = malloc<Uint8>(
+        scriptBytes.isEmpty ? 1 : scriptBytes.length + 1,
+      );
+      if (scriptBytes.isNotEmpty) {
+        scriptPtr.asTypedList(scriptBytes.length).setAll(0, scriptBytes);
+      }
+      scriptPtr[scriptBytes.length] = 0;
+      fileNamePtr = fileName.toNativeUtf8().cast<Char>();
+      lengthPtr = calloc<IntPtr>();
+      final stripInfo = jsGetStripInfo(rt);
       if (stripSource) jsSetStripInfo(rt, stripInfo | jsStripSource);
       try {
         value = compileWithFlagsLenFn(
@@ -810,15 +926,21 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
         // Allocated by QuickJS (JS_WriteObject), not libc malloc.
         jsFree(ctx, value.cast());
       }
-      malloc.free(scriptPtr);
-      calloc.free(fileNamePtr);
-      calloc.free(lengthPtr);
+      if (scriptPtr != null) malloc.free(scriptPtr);
+      if (fileNamePtr != null) calloc.free(fileNamePtr);
+      if (lengthPtr != null) calloc.free(lengthPtr);
+      if (opaque != null) opaque.activeCallDepth--;
     }
   }
 
   @override
   void dispose() {
     if (_disposed) return;
+    if (_isCallActive) {
+      throw StateError(
+        'Cannot dispose QuickJsRuntime while a JS call is active',
+      );
+    }
     _disposed = true;
     try {
       disposeRuntimeChannelRegistry(this);
@@ -841,12 +963,21 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   int executePendingJob() {
     final rt = _rt;
     if (rt == null) return 0;
-    final err = jsExecutePendingJob(rt);
-    if (err < 0 && _ctx != null) {
-      JsLogger.error('Pending JavaScript job failed', _parseJSException(_ctx!));
+    final opaque = _opaque;
+    if (opaque != null) opaque.activeCallDepth++;
+    try {
+      final err = jsExecutePendingJob(rt);
+      if (err < 0 && _ctx != null) {
+        JsLogger.error(
+          'Pending JavaScript job failed',
+          _parseJSException(_ctx!),
+        );
+      }
+      drainFreedDartObjects(rt, opaque);
+      return err;
+    } finally {
+      if (opaque != null) opaque.activeCallDepth--;
     }
-    drainFreedDartObjects(rt, _opaque);
-    return err;
   }
 
   /// Batched override: runs the jobs in native chunks (one FFI transition and
@@ -858,12 +989,21 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   int executePendingJobs({int maxJobs = 10000}) {
     final rt = _rt;
     if (rt == null || maxJobs <= 0) return 0;
-    final (n, failed) = jsExecutePendingJobsBatch(rt, maxJobs);
-    if (failed && _ctx != null) {
-      JsLogger.error('Pending JavaScript job failed', _parseJSException(_ctx!));
+    final opaque = _opaque;
+    if (opaque != null) opaque.activeCallDepth++;
+    try {
+      final (n, failed) = jsExecutePendingJobsBatch(rt, maxJobs);
+      if (failed && _ctx != null) {
+        JsLogger.error(
+          'Pending JavaScript job failed',
+          _parseJSException(_ctx!),
+        );
+      }
+      drainFreedDartObjects(rt, opaque);
+      return n;
+    } finally {
+      if (opaque != null) opaque.activeCallDepth--;
     }
-    drainFreedDartObjects(rt, _opaque);
-    return n;
   }
 
   /// True if QuickJS has at least one pending job (Promise reactions, etc.).
