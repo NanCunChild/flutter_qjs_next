@@ -117,6 +117,9 @@ void main() {
       'JsIsolateRuntime.getResourceUsage is live and non-blocking during a tight JS loop',
       () async {
         final qjs = JsIsolateRuntime(memoryLimit: 16 * 1024 * 1024);
+        addTearDown(
+          () => qjs.terminate(grace: const Duration(milliseconds: 200)),
+        );
         expect(qjs.getResourceUsage(), isNull);
 
         final evalFuture = qjs.eval('''
@@ -126,14 +129,17 @@ void main() {
         ''');
         final evalDone = expectLater(evalFuture, throwsA(isA<JsError>()));
 
-        // Wait until the worker enters the synchronous loop.
+        // Wait until the worker finishes parsing, allocates `arr`, and enters
+        // the synchronous `while (true)` loop.
         JsResourceUsage? sample1;
-        for (var i = 0; i < 40; i++) {
+        for (var i = 0; i < 100; i++) {
           await Future<void>.delayed(const Duration(milliseconds: 10));
           final usage = qjs.getResourceUsage();
           if (usage != null &&
               usage.isExecuting &&
-              usage.cpuTime.inMicroseconds > 0) {
+              usage.cpuTime.inMicroseconds > 0 &&
+              usage.mallocBytes > 1024 * 1024 &&
+              usage.interruptPollCount > 0) {
             sample1 = usage;
             break;
           }
