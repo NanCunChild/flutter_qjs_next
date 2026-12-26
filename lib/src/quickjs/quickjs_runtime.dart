@@ -450,9 +450,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     try {
       close();
     } catch (_) {}
-    try {
-      disposeRuntimeChannelRegistry(this);
-    } catch (_) {}
+    clearRuntimeChannelMap(this);
     _engineInstanceId = _newEngineInstanceId();
     _needsInitialization = false;
     _runInit();
@@ -476,9 +474,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     }
     bumpRuntimeLifecycleEpoch(this);
     _releaseHostCaches();
-    try {
-      disposeRuntimeChannelRegistry(this);
-    } catch (_) {}
+    clearRuntimeChannelMap(this);
     final rt = _rt;
     if (rt == null) {
       _needsInitialization = false;
@@ -953,11 +949,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     }
     _disposed = true;
     bumpRuntimeLifecycleEpoch(this);
-    try {
-      disposeRuntimeChannelRegistry(this);
-    } catch (e) {
-      JsLogger.error('disposeRuntimeChannelRegistry failed', e);
-    }
+    clearRuntimeChannelMap(this);
     stopDispatch();
     try {
       close();
@@ -1048,14 +1040,13 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   }
 
   void _initChannelFunctions() {
-    resetRuntimeChannelRegistry(this);
+    clearRuntimeChannelMap(this);
     _ensureEngine();
     final ctx = _ctx!;
     final jsSendMessage = _dartToJs(ctx, (String channelName, dynamic message) {
-      final channelFunctions = runtimeChannelRegistry(this);
+      final channelFunctions = runtimeChannelMap(this);
 
-      if (channelFunctions == null ||
-          !channelFunctions.containsKey(channelName)) {
+      if (!channelFunctions.containsKey(channelName)) {
         JsLogger.warning('No channel $channelName registered');
         return null;
       }
@@ -1077,8 +1068,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
 
   @override
   bool onMessage(String channelName, dynamic Function(dynamic args) fn) {
-    final channelFunctionCallbacks =
-        runtimeChannelRegistry(this) ?? resetRuntimeChannelRegistry(this);
+    final channelFunctionCallbacks = runtimeChannelMap(this);
 
     if (channelFunctionCallbacks.containsKey(channelName)) return false;
 

@@ -59,9 +59,6 @@ abstract interface class JsRuntime {
   /// Whether this runtime has been permanently disposed.
   bool get isDisposed;
 
-  static final Map<String, Map<String, Function(dynamic arg)>>
-  _channelFunctionsRegistered = {};
-
   /// Evaluates [code] and returns the converted Dart value directly.
   ///
   /// Throws `JsError` on JavaScript syntax/runtime exceptions, interruptions,
@@ -183,6 +180,8 @@ abstract interface class JsRuntime {
 /// implementations such as `QuickJsRuntime`.
 mixin JsRuntimeDefaults implements JsRuntime {
   int _lifecycleEpoch = 0;
+  final Map<String, Function(dynamic arg)> _channels =
+      <String, Function(dynamic arg)>{};
 
   @override
   bool get isDisposed => false;
@@ -313,40 +312,24 @@ mixin JsRuntimeDefaults implements JsRuntime {
   void softReset() {}
 
   @override
-  bool hasChannel(String channelName) =>
-      JsRuntime._channelFunctionsRegistered[engineInstanceId]?.containsKey(
-        channelName,
-      ) ??
-      false;
+  bool hasChannel(String channelName) => _channels.containsKey(channelName);
 
   @override
-  Set<String> get registeredChannels => Set<String>.unmodifiable(
-    JsRuntime._channelFunctionsRegistered[engineInstanceId]?.keys ??
-        const Iterable<String>.empty(),
-  );
+  Set<String> get registeredChannels =>
+      Set<String>.unmodifiable(_channels.keys);
 
   @override
   bool removeChannel(String channelName) =>
-      JsRuntime._channelFunctionsRegistered[engineInstanceId]?.remove(
-        channelName,
-      ) !=
-      null;
+      _channels.remove(channelName) != null;
 }
 
-/// Package-internal channel registry helpers.
-Map<String, Function(dynamic arg)> resetRuntimeChannelRegistry(
-  JsRuntime runtime,
-) {
-  final map = <String, Function(dynamic arg)>{};
-  JsRuntime._channelFunctionsRegistered[runtime.engineInstanceId] = map;
-  return map;
-}
+/// Package-internal per-instance channel registry helpers.
+Map<String, Function(dynamic arg)> runtimeChannelMap(
+  JsRuntimeDefaults runtime,
+) => runtime._channels;
 
-Map<String, Function(dynamic arg)>? runtimeChannelRegistry(JsRuntime runtime) =>
-    JsRuntime._channelFunctionsRegistered[runtime.engineInstanceId];
-
-void disposeRuntimeChannelRegistry(JsRuntime runtime) {
-  JsRuntime._channelFunctionsRegistered.remove(runtime.engineInstanceId);
+void clearRuntimeChannelMap(JsRuntimeDefaults runtime) {
+  runtime._channels.clear();
 }
 
 /// Package-internal helper called when a runtime closes, resets, or disposes

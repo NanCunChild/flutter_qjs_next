@@ -38,15 +38,22 @@ abstract final class JsLogger {
     if (!enabled || logLevel.index < level.index) return;
     final activeHandler = handler;
     if (activeHandler != null) {
-      activeHandler(logLevel, message, error);
+      try {
+        activeHandler(logLevel, message, error);
+      } catch (_) {
+        // Isolate user-supplied log handler errors so logging can never
+        // interrupt runtime teardown or JS `console.*` execution.
+      }
       return;
     }
-    developer.log(
-      message,
-      name: 'flutter_qjs_next',
-      level: _developerLevel(logLevel),
-      error: error,
-    );
+    try {
+      developer.log(
+        message,
+        name: 'flutter_qjs_next',
+        level: _developerLevel(logLevel),
+        error: error,
+      );
+    } catch (_) {}
   }
 
   static int _developerLevel(JsLogLevel level) {

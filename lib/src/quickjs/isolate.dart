@@ -3,6 +3,39 @@ part of 'quickjs_runtime.dart';
 void _runJsIsolate(Map spawnMessage) async {
   SendPort sendPort = spawnMessage[#port];
   ReceivePort port = ReceivePort();
+
+  void applyWorkerLogConfig(bool enabled, int? rawLevel) {
+    JsLogger.enabled = enabled;
+    if (rawLevel != null &&
+        rawLevel >= 0 &&
+        rawLevel < JsLogLevel.values.length) {
+      JsLogger.level = JsLogLevel.values[rawLevel];
+    }
+    if (enabled) {
+      JsLogger.handler = (JsLogLevel lvl, String message, Object? error) {
+        try {
+          sendPort.send({
+            #type: #log,
+            #level: lvl.index,
+            #message: message,
+            if (error != null)
+              #error: _encodeData(
+                error is JsError || error is Error || error is Exception
+                    ? error
+                    : error.toString(),
+              ),
+          });
+        } catch (_) {}
+      };
+    } else {
+      JsLogger.handler = null;
+    }
+  }
+
+  applyWorkerLogConfig(
+    spawnMessage[#logEnabled] == true,
+    spawnMessage[#logLevel] as int?,
+  );
   final interruptAddress = spawnMessage[#interruptHandle] as int? ?? 0;
   final interruptHandle = interruptAddress == 0
       ? null
@@ -129,6 +162,7 @@ void _runJsIsolate(Map spawnMessage) async {
     }
   } catch (e) {
     workerSession.close();
+    JsLogger.handler = null;
     try {
       initQjs?.dispose();
     } catch (_) {}
@@ -245,6 +279,9 @@ void _runJsIsolate(Map spawnMessage) async {
     final reqId = msg[#id];
     SendPort? msgPort = msg[#port];
     try {
+      if (msg.containsKey(#logEnabled)) {
+        applyWorkerLogConfig(msg[#logEnabled] == true, msg[#logLevel] as int?);
+      }
       final type = msg[#type];
       if (type == #evaluate ||
           type == #evaluateBundleEntry ||
@@ -408,6 +445,7 @@ void _runJsIsolate(Map spawnMessage) async {
     await qjs.dispatch();
   } finally {
     workerSession.close();
+    JsLogger.handler = null;
     releaseIsolateNativeScratch();
   }
 }
@@ -441,6 +479,8 @@ class JsIsolateRuntime {
   bool _handleFreePending = false;
   bool _deadlineExpired = false;
   bool _terminalErrorReported = false;
+  bool _syncedLogEnabled = false;
+  int _syncedLogLevel = JsLogLevel.info.index;
   int _engineGeneration = 0;
   String? _cancelReason;
   JsInterruptReason _lastInterruptReason = JsInterruptReason.none;
@@ -883,6 +923,8 @@ class JsIsolateRuntime {
       );
       encodedAllowUrl = _fetchAllowUrlFn!._encode();
     }
+    _syncedLogEnabled = JsLogger.enabled;
+    _syncedLogLevel = JsLogger.level.index;
     final isolateFuture = Isolate.spawn(
       _runJsIsolate,
       {
@@ -898,6 +940,8 @@ class JsIsolateRuntime {
         #executionBudgetMs: resolveCallTimeoutMs(executionBudget),
         #webApiModules: resolvedWebModules,
         #webApiUserAgent: webApis.userAgent,
+        #logEnabled: _syncedLogEnabled,
+        #logLevel: _syncedLogLevel,
         if (fetchOptions != null) ...{
           #webApiFetch: true,
           #webApiFetchMaxResponseBytes: fetchOptions.maxResponseBytes,
@@ -1017,6 +1061,21 @@ class JsIsolateRuntime {
           _failPending(err);
           final exited = _exitCompleter?.isCompleted ?? false;
           _teardown(freeHandle: exited, closeExitPort: exited);
+          break;
+        case #log:
+          if (generation != _engineGeneration) return;
+          final rawLevel = msg[#level] as int?;
+          final logLevel =
+              (rawLevel != null &&
+                  rawLevel >= 0 &&
+                  rawLevel < JsLogLevel.values.length)
+              ? JsLogLevel.values[rawLevel]
+              : JsLogLevel.info;
+          final message = (msg[#message] as String?) ?? '';
+          final error = msg.containsKey(#error)
+              ? _decodeData(msg[#error], session: _hostSession)
+              : null;
+          JsLogger.log(logLevel, message, error);
           break;
         case #hostPromiseRejection:
           try {
@@ -1301,6 +1360,15 @@ class JsIsolateRuntime {
   }
 
   void _attachHostFunctions(Map<dynamic, dynamic> msg) {
+    // Sync host JsLogger enable/level changes lazily when a command is sent.
+    final enabled = JsLogger.enabled;
+    final levelIdx = JsLogger.level.index;
+    if (enabled != _syncedLogEnabled || levelIdx != _syncedLogLevel) {
+      _syncedLogEnabled = enabled;
+      _syncedLogLevel = levelIdx;
+      msg[#logEnabled] = enabled;
+      msg[#logLevel] = levelIdx;
+    }
     // Inject host functions once, on the first evaluation of a worker session.
     // Encoded as cross-isolate function refs bound to the active [_hostSession].
     if (_pendingHostFunctions.isNotEmpty && !_hostFunctionsBound) {

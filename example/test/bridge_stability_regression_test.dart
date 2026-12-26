@@ -821,6 +821,251 @@ void main() {
       await iso.close();
     });
   });
+
+  group(
+      'Phase B2/B3/B4: T1-T7, S3-2, channels, JsLogger hardening & isolate log bridge',
+      () {
+    test(
+        'T1 & T2: Symbol/null decode cleanly and _DartFunction._passThis matches exact outer thisVal only',
+        () {
+      final js = QuickJsRuntime(webApis: const JsWebApis.none());
+      addTearDown(js.dispose);
+
+      // T1: Symbol, null, undefined decode cleanly without triggering assert.
+      expect(js.eval('Symbol("tok")'), isNull);
+      expect(js.eval('null'), isNull);
+      expect(js.eval('undefined'), isNull);
+
+      // T2: Exact outer `thisVal` named param matching.
+      final setter = js.eval('(k, v) => { globalThis[k] = v; }') as JsInvokable;
+      addTearDown(setter.dispose);
+
+      setter.invoke([
+        'withThisVal',
+        (int a, {dynamic thisVal}) => '$a:${(thisVal as Map)['tag']}',
+      ]);
+      // Must NOT false-match `thisValue`!
+      setter.invoke([
+        'withThisValue',
+        (int a, {dynamic thisValue}) => 'v:$a:${thisValue ?? "none"}',
+      ]);
+      // Must NOT false-match a nested callback parameter mentioning `thisVal`!
+      setter.invoke([
+        'withNestedCb',
+        (int a, {void Function({dynamic thisVal})? cb}) =>
+            'cb:$a:${cb == null}',
+      ]);
+
+      expect(js.eval('withThisVal.call({ tag: "ok" }, 7)'), '7:ok');
+      expect(js.eval('withThisValue.call({ tag: "x" }, 7)'), 'v:7:none');
+      expect(js.eval('withNestedCb.call({ tag: "x" }, 7)'), 'cb:7:true');
+    });
+
+    test(
+        'T3: >63-bit Dart BigInt uses captured intrinsic even if globalThis.BigInt is tampered or deleted',
+        () {
+      final js = QuickJsRuntime(webApis: const JsWebApis.none());
+      addTearDown(js.dispose);
+
+      final huge = BigInt.parse('1234567890123456789012345678901234567890');
+      final negHuge = -huge;
+
+      // Tamper with globalThis.BigInt before returning/passing >63-bit BigInt.
+      js.eval('globalThis.BigInt = () => "hacked";');
+      js.onMessage('getHuge', (_) => huge);
+      js.onMessage('getNegHuge', (_) => negHuge);
+
+      expect(js.eval('typeof sendMessage("getHuge", null)'), 'bigint');
+      expect(
+        js.eval('sendMessage("getHuge", null).toString()'),
+        huge.toString(),
+      );
+      expect(
+        js.eval('sendMessage("getNegHuge", null).toString()'),
+        negHuge.toString(),
+      );
+
+      // Also works after delete globalThis.BigInt.
+      js.eval('delete globalThis.BigInt;');
+      expect(
+        js.eval('sendMessage("getHuge", null) === ${huge.toString()}n'),
+        isTrue,
+      );
+
+      // Works cleanly after softReset() and hardReset() as well.
+      js.softReset();
+      js.eval('globalThis.BigInt = () => { throw new Error("tampered"); };');
+      js.onMessage('getHuge', (_) => huge);
+      expect(
+        js.eval('sendMessage("getHuge", null).toString()'),
+        huge.toString(),
+      );
+
+      js.hardReset();
+      js.eval('globalThis.BigInt = null;');
+      js.onMessage('getHuge', (_) => huge);
+      expect(
+        js.eval('sendMessage("getHuge", null).toString()'),
+        huge.toString(),
+      );
+    });
+
+    test(
+        'T5 & T7 & S3-2: deep _dartToJs depth limit, iterative JsRef.freeRecursive, and clean dispose',
+        () {
+      final js = QuickJsRuntime(webApis: const JsWebApis.none());
+      addTearDown(js.dispose);
+
+      // S3-2 (1): Deeply nested Dart graph (> 512 levels) through _dartToJs
+      // fails cleanly with JsError instead of StackOverflowError.
+      dynamic deepThis = 'leaf';
+      for (var i = 0; i < 600; i++) {
+        deepThis = [deepThis];
+      }
+      final fn = js.eval('(function() { return typeof this; })') as JsInvokable;
+      addTearDown(fn.dispose);
+      expect(
+        () => fn.invoke(const [], deepThis),
+        throwsA(
+          isA<JsError>().having(
+            (e) => e.message,
+            'message',
+            contains('Maximum object conversion depth exceeded'),
+          ),
+        ),
+      );
+
+      // S3-2 (2): JsRef.dupRecursive / freeRecursive on a 3000-deep nested
+      // List/Map does not stack-overflow Dart and properly manages ref counts.
+      final beforeRefs = js.debugReferenceCount;
+      final leafFn = js.eval('() => 99') as JsInvokable;
+      expect(js.debugReferenceCount, beforeRefs + 1);
+      dynamic veryDeep = {'fn': leafFn};
+      for (var i = 0; i < 3000; i++) {
+        veryDeep = [veryDeep];
+      }
+      JsRef.dupRecursive(veryDeep);
+      JsRef.freeRecursive(veryDeep);
+      // After dup+free, leafFn is still alive (1 ref remaining).
+      expect(leafFn.invoke(const []), 99);
+      JsRef.freeRecursive(veryDeep);
+      // Second freeRecursive releases leafFn cleanly.
+      expect(js.debugReferenceCount, beforeRefs);
+
+      // T5: Disposing a runtime with un-freed JS function refs cleans up without
+      // throwing a bare String.
+      final disposable = QuickJsRuntime(webApis: const JsWebApis.none());
+      final unfreed = disposable.eval('() => 1') as JsInvokable;
+      expect(unfreed, isA<JsInvokable>());
+      expect(disposable.dispose, returnsNormally);
+    });
+
+    test(
+        'B4: per-instance channels are isolated and throwing JsLogger.handler never breaks runtime',
+        () {
+      final a = QuickJsRuntime(webApis: const JsWebApis.standard());
+      final b = QuickJsRuntime(webApis: const JsWebApis.standard());
+      addTearDown(a.dispose);
+      addTearDown(b.dispose);
+
+      // Per-instance channel isolation.
+      expect(a.onMessage('shared', (_) => 'fromA'), isTrue);
+      expect(b.onMessage('shared', (_) => 'fromB'), isTrue);
+      expect(a.eval('sendMessage("shared", null)'), 'fromA');
+      expect(b.eval('sendMessage("shared", null)'), 'fromB');
+      a.softReset();
+      expect(a.hasChannel('shared'), isFalse);
+      expect(b.hasChannel('shared'), isTrue);
+      expect(b.eval('sendMessage("shared", null)'), 'fromB');
+
+      // Throwing JsLogger.handler is isolated during console.log and dispose().
+      final prevEnabled = JsLogger.enabled;
+      final prevLevel = JsLogger.level;
+      final prevHandler = JsLogger.handler;
+      JsLogger.enabled = true;
+      JsLogger.level = JsLogLevel.debug;
+      JsLogger.handler = (_, __, ___) => throw StateError('log sink exploded');
+      try {
+        expect(a.eval('console.log("hello"); console.error("oops"); 42'), 42);
+        final temp = QuickJsRuntime(webApis: const JsWebApis.standard());
+        temp.eval('console.warn("before dispose");');
+        expect(temp.dispose, returnsNormally);
+      } finally {
+        JsLogger.enabled = prevEnabled;
+        JsLogger.level = prevLevel;
+        JsLogger.handler = prevHandler;
+      }
+    });
+
+    test(
+        'B4: JsIsolateRuntime bridges worker console/JsLogger to host and enforces state transitions',
+        () async {
+      final captured = <(JsLogLevel, String)>[];
+      final prevEnabled = JsLogger.enabled;
+      final prevLevel = JsLogger.level;
+      final prevHandler = JsLogger.handler;
+      JsLogger.enabled = true;
+      JsLogger.level = JsLogLevel.debug;
+      JsLogger.handler = (lvl, msg, _) => captured.add((lvl, msg));
+
+      final iso = JsIsolateRuntime(webApis: const JsWebApis.standard());
+      try {
+        // 1. console.* in worker arrives on host JsLogger.handler.
+        await iso.eval('''
+          console.debug('dbg-msg');
+          console.log('info-msg');
+          console.warn('warn-msg');
+          console.error('err-msg');
+          1
+        ''');
+        // Yield briefly for async #log messages on host ReceivePort.
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(
+          captured,
+          containsAllInOrder([
+            (JsLogLevel.debug, 'dbg-msg'),
+            (JsLogLevel.info, 'info-msg'),
+            (JsLogLevel.warning, 'warn-msg'),
+            (JsLogLevel.error, 'err-msg'),
+          ]),
+        );
+
+        // 2. Disabling JsLogger dynamically suppresses worker forwarding.
+        captured.clear();
+        JsLogger.enabled = false;
+        await iso.eval('console.error("silenced"); 2');
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(captured, isEmpty);
+
+        // 3. Re-enabling at warning level forwards warning/error but skips info.
+        JsLogger.enabled = true;
+        JsLogger.level = JsLogLevel.warning;
+        await iso
+            .eval('console.log("skip-info"); console.warn("keep-warn"); 3');
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(captured.where((e) => e.$2 == 'skip-info'), isEmpty);
+        expect(captured, contains((JsLogLevel.warning, 'keep-warn')));
+
+        // 4. Explicit state machine transitions: running -> closing -> idle -> running -> terminated.
+        await iso.close();
+        await iso.close(); // idempotent in idle
+        expect(await iso.eval('21 * 2'), 42); // reopened cleanly
+        await iso.terminate();
+        await iso.terminate(); // idempotent in terminated
+        await iso.close(); // no-op in terminated
+        expect(await iso.getMemoryUsage(), isNull);
+        await iso.runGC(); // no-op in terminated
+        expect(() => iso.setHostFunctions({'x': () => 1}), throwsStateError);
+        await expectLater(iso.eval('1'), throwsStateError);
+        await expectLater(iso.evalJson('1'), throwsStateError);
+      } finally {
+        JsLogger.enabled = prevEnabled;
+        JsLogger.level = prevLevel;
+        JsLogger.handler = prevHandler;
+        await iso.dispose();
+      }
+    });
+  });
 }
 
 class _CountingQuickJsRuntime extends QuickJsRuntime {
