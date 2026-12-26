@@ -1,0 +1,5 @@
+tags:
+  soak:
+    description: Long-running stability and RSS soak stress tests.
+  benchmark:
+    description: Performance micro-benchmarks and bridge counter benchmarks.

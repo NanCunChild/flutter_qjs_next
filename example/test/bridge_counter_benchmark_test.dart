@@ -1,3 +1,6 @@
+@Tags(<String>['benchmark'])
+library;
+
 import 'dart:convert';
 import 'dart:typed_data';
 

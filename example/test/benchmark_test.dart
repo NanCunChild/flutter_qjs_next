@@ -1,3 +1,6 @@
+@Tags(<String>['benchmark'])
+library;
+
 import 'package:flutter_qjs_example/benchmark_runner.dart';
 import 'package:flutter_test/flutter_test.dart';
 

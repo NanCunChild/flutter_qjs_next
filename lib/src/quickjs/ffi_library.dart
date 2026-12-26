@@ -72,18 +72,70 @@ DynamicLibrary _checkNativeAbi(DynamicLibrary library, String origin) {
   return library;
 }
 
+DynamicLibrary? _tryOpenLibraryCandidates(List<String> candidates) {
+  StateError? staleError;
+  for (final path in candidates) {
+    final isBareName = !path.contains('/') && !path.contains(r'\');
+    if (!isBareName && !File(path).existsSync()) continue;
+    final DynamicLibrary library;
+    try {
+      library = DynamicLibrary.open(path);
+    } catch (_) {
+      continue;
+    }
+    try {
+      return _checkNativeAbi(library, path);
+    } on StateError catch (error) {
+      staleError ??= error;
+    }
+  }
+  if (staleError != null) throw staleError;
+  return null;
+}
+
 DynamicLibrary _openQuickJsLibrary() {
-  // Prefer FLUTTER_QJS_NEXT_LIBRARY; legacy FLUTTER_QJS_ES2023_LIBRARY still accepted.
+  // Prefer FLUTTER_QJS_NEXT_TEST_LIB / FLUTTER_QJS_NEXT_LIBRARY; legacy
+  // FLUTTER_QJS_ES2023_LIBRARY is still accepted.
   final explicitPath =
+      Platform.environment['FLUTTER_QJS_NEXT_TEST_LIB'] ??
       Platform.environment['FLUTTER_QJS_NEXT_LIBRARY'] ??
       Platform.environment['FLUTTER_QJS_ES2023_LIBRARY'];
   if (explicitPath != null && explicitPath.isNotEmpty) {
     return _checkNativeAbi(DynamicLibrary.open(explicitPath), explicitPath);
   }
+  const isFlutterTestEnv = bool.fromEnvironment('FLUTTER_TEST');
+  final isTestMode =
+      isFlutterTestEnv || Platform.environment['FLUTTER_TEST'] == 'true';
   if (Platform.isWindows) {
-    return _checkNativeAbi(
-      DynamicLibrary.open('flutter_qjs_next_plugin.dll'),
+    if (!isTestMode) {
+      try {
+        return _checkNativeAbi(
+          DynamicLibrary.open('flutter_qjs_next_plugin.dll'),
+          'flutter_qjs_next_plugin.dll',
+        );
+      } on ArgumentError {
+        // Fall through to test / build-tree candidate paths when running
+        // standalone `dart test`.
+      }
+    }
+    final found = _tryOpenLibraryCandidates(const <String>[
       'flutter_qjs_next_plugin.dll',
+      '../build/test-lib/flutter_qjs_next_plugin.dll',
+      'build/test-lib/flutter_qjs_next_plugin.dll',
+      'build/windows/x64/runner/Debug/flutter_qjs_next_plugin.dll',
+      'build/windows/x64/runner/Release/flutter_qjs_next_plugin.dll',
+      '../example/build/windows/x64/runner/Debug/flutter_qjs_next_plugin.dll',
+      '../example/build/windows/x64/runner/Release/flutter_qjs_next_plugin.dll',
+      'example/build/windows/x64/runner/Debug/flutter_qjs_next_plugin.dll',
+      'example/build/windows/x64/runner/Release/flutter_qjs_next_plugin.dll',
+      'build/windows/arm64/runner/Debug/flutter_qjs_next_plugin.dll',
+      'build/windows/arm64/runner/Release/flutter_qjs_next_plugin.dll',
+    ]);
+    if (found != null) return found;
+    throw StateError(
+      'Unable to load flutter_qjs_next_plugin.dll for Windows tests. '
+      'Run `python3 scripts/build-test-lib.py` or set '
+      'FLUTTER_QJS_NEXT_TEST_LIB to the built DLL path.',
     );
   }
   if (Platform.isAndroid) {
@@ -92,42 +144,49 @@ DynamicLibrary _openQuickJsLibrary() {
       'libflutter_qjs_next.so',
     );
   }
-  const isFlutterTest = bool.fromEnvironment('FLUTTER_TEST');
-  if (Platform.isLinux &&
-      (isFlutterTest || Platform.environment['FLUTTER_TEST'] == 'true')) {
-    final candidates = [
+  if (Platform.isLinux && isTestMode) {
+    final archs = Abi.current() == Abi.linuxArm64
+        ? const <String>['arm64', 'x64']
+        : const <String>['x64', 'arm64'];
+    final candidates = <String>[
+      '../build/test-lib/libflutter_qjs_next_plugin.so',
+      'build/test-lib/libflutter_qjs_next_plugin.so',
       'libflutter_qjs_next_plugin.so',
-      'build/linux/x64/debug/bundle/lib/libflutter_qjs_next_plugin.so',
-      'build/linux/x64/release/bundle/lib/libflutter_qjs_next_plugin.so',
-      '../example/build/linux/x64/debug/bundle/lib/libflutter_qjs_next_plugin.so',
-      '../example/build/linux/x64/release/bundle/lib/libflutter_qjs_next_plugin.so',
-      'example/build/linux/x64/debug/bundle/lib/libflutter_qjs_next_plugin.so',
-      'example/build/linux/x64/release/bundle/lib/libflutter_qjs_next_plugin.so',
-      'example/build/linux/x64/debug/plugins/flutter_qjs_next/libflutter_qjs_next_plugin.so',
-      'example/build/linux/x64/release/plugins/flutter_qjs_next/libflutter_qjs_next_plugin.so',
-      '../example/build/linux/x64/debug/plugins/flutter_qjs_next/libflutter_qjs_next_plugin.so',
-      '../example/build/linux/x64/release/plugins/flutter_qjs_next/libflutter_qjs_next_plugin.so',
+      for (final arch in archs) ...<String>[
+        'build/linux/$arch/debug/bundle/lib/libflutter_qjs_next_plugin.so',
+        'build/linux/$arch/release/bundle/lib/libflutter_qjs_next_plugin.so',
+        '../example/build/linux/$arch/debug/bundle/lib/libflutter_qjs_next_plugin.so',
+        '../example/build/linux/$arch/release/bundle/lib/libflutter_qjs_next_plugin.so',
+        'example/build/linux/$arch/debug/bundle/lib/libflutter_qjs_next_plugin.so',
+        'example/build/linux/$arch/release/bundle/lib/libflutter_qjs_next_plugin.so',
+        'example/build/linux/$arch/debug/plugins/flutter_qjs_next/libflutter_qjs_next_plugin.so',
+        'example/build/linux/$arch/release/plugins/flutter_qjs_next/libflutter_qjs_next_plugin.so',
+        '../example/build/linux/$arch/debug/plugins/flutter_qjs_next/libflutter_qjs_next_plugin.so',
+        '../example/build/linux/$arch/release/plugins/flutter_qjs_next/libflutter_qjs_next_plugin.so',
+      ],
     ];
-    StateError? staleError;
-    for (final path in candidates) {
-      if (!path.startsWith('lib') && !File(path).existsSync()) continue;
-      final DynamicLibrary library;
-      try {
-        library = DynamicLibrary.open(path);
-      } catch (_) {
-        continue;
-      }
-      try {
-        return _checkNativeAbi(library, path);
-      } on StateError catch (error) {
-        staleError ??= error;
-      }
-    }
-    if (staleError != null) throw staleError;
+    final found = _tryOpenLibraryCandidates(candidates);
+    if (found != null) return found;
     throw StateError(
       'Unable to load flutter_qjs_next native library for Flutter tests. '
-      'Build the Linux example first or set FLUTTER_QJS_NEXT_LIBRARY to the '
-      'absolute path of libflutter_qjs_next_plugin.so.',
+      'Run `python3 scripts/build-test-lib.py`, build the Linux example, or '
+      'set FLUTTER_QJS_NEXT_TEST_LIB to libflutter_qjs_next_plugin.so.',
+    );
+  }
+  if (Platform.isMacOS && isTestMode) {
+    final found = _tryOpenLibraryCandidates(const <String>[
+      '../build/test-lib/libflutter_qjs_next_plugin.dylib',
+      'build/test-lib/libflutter_qjs_next_plugin.dylib',
+      'libflutter_qjs_next_plugin.dylib',
+      'build/macos/Build/Products/Debug/flutter_qjs_next/flutter_qjs_next.framework/flutter_qjs_next',
+      '../example/build/macos/Build/Products/Debug/flutter_qjs_next/flutter_qjs_next.framework/flutter_qjs_next',
+      'example/build/macos/Build/Products/Debug/flutter_qjs_next/flutter_qjs_next.framework/flutter_qjs_next',
+    ]);
+    if (found != null) return found;
+    throw StateError(
+      'Unable to load flutter_qjs_next native library for macOS tests. '
+      'Run `python3 scripts/build-test-lib.py` or set '
+      'FLUTTER_QJS_NEXT_TEST_LIB to libflutter_qjs_next_plugin.dylib.',
     );
   }
   return DynamicLibrary.process();
