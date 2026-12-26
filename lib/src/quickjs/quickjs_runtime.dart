@@ -270,7 +270,12 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
                   for (var i = 0; i < argc; ++i) {
                     pargs[i] = _readHostArg(ctx, opaque, recs, i, argvBase);
                   }
-                  if (func is! _DartFunction || func._passThis) {
+                  final needsThis = switch (func) {
+                    _DartFunction(:final _passThis) => _passThis,
+                    _IsolateFunction(:final _passThis) => _passThis,
+                    _ => true,
+                  };
+                  if (needsThis) {
                     thisVal = _jsToDart(ctx, (pdata + 0).value);
                   }
                 } catch (_) {

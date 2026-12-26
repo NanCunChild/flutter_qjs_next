@@ -48,7 +48,10 @@ void _runJsIsolate(Map spawnMessage) async {
   final Map<String, String> localSources = Map<String, String>.from(
     (spawnMessage[#moduleSources] as Map?)?.cast<String, String>() ?? const {},
   );
-  final bundleBytes = spawnMessage[#bundle] as Uint8List?;
+  final rawBundle = spawnMessage[#bundle];
+  final Uint8List? bundleBytes = rawBundle is TransferableTypedData
+      ? rawBundle.materialize().asUint8List()
+      : rawBundle as Uint8List?;
   final hasRemoteHandler = spawnMessage[#hasModuleHandler] == true;
   JsWebApis workerWebApis = const JsWebApis();
   final workerSession = _IsolateHostSession();
@@ -484,6 +487,14 @@ class JsIsolateRuntime {
   int _engineGeneration = 0;
   String? _cancelReason;
   JsInterruptReason _lastInterruptReason = JsInterruptReason.none;
+  Uint8List? _cachedBundleBytes;
+
+  TransferableTypedData? _prepareBundleTransfer() {
+    final b = bundle;
+    if (b == null) return null;
+    final bytes = _cachedBundleBytes ??= b.toBytes();
+    return TransferableTypedData.fromList(<TypedData>[bytes]);
+  }
 
   bool get _isClosing => _state == _IsolateState.closing;
   bool get _isTerminated => _state == _IsolateState.terminated;
@@ -754,7 +765,12 @@ class JsIsolateRuntime {
     final completer = Completer<dynamic>();
     _pendingRequests[id] = completer;
     msg[#id] = id;
-    sendPort.send(msg);
+    try {
+      sendPort.send(msg);
+    } catch (_) {
+      _pendingRequests.remove(id);
+      rethrow;
+    }
     try {
       return await completer.future;
     } finally {
@@ -806,6 +822,9 @@ class JsIsolateRuntime {
       _state = nextState;
     } else if (!_isTerminalOrTerminating) {
       _state = _IsolateState.idle;
+    }
+    if (_state == _IsolateState.terminated) {
+      _cachedBundleBytes = null;
     }
     if (resetInterruptState) {
       _interrupted = false;
@@ -889,6 +908,7 @@ class JsIsolateRuntime {
     if (_state == _IsolateState.starting || _state == _IsolateState.running) {
       return;
     }
+    final bundleTransfer = _prepareBundleTransfer();
     _state = _IsolateState.starting;
     final port = ReceivePort();
     final errorPort = ReceivePort();
@@ -932,7 +952,7 @@ class JsIsolateRuntime {
         #stackSize: stackSize,
         #timeout: _timeoutMs,
         #memoryLimit: memoryLimit,
-        #bundle: bundle?.toBytes(),
+        #bundle: bundleTransfer,
         #moduleSources: moduleSources,
         #hasModuleHandler: moduleHandler != null,
         #interruptHandle: jsInterruptHandleAddress(handle),
