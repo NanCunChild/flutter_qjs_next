@@ -17,7 +17,91 @@ class WebApiHost {
   /// Module bytecode, compiled once per isolate and shared by all engines in
   /// that isolate.
   static final Map<String, Uint8List> _bytecode = {};
+  static int _debugScratchRuntimeCount = 0;
   static final Random _random = Random.secure();
+
+  /// Number of scratch [QuickJsRuntime] instances created on this isolate to
+  /// compile Web API module sources.
+  @visibleForTesting
+  static int get debugScratchRuntimeCount => _debugScratchRuntimeCount;
+
+  /// Clears this isolate's cached Web API module bytecode and resets
+  /// [debugScratchRuntimeCount].
+  @visibleForTesting
+  static void debugResetBytecodeCache() {
+    _bytecode.clear();
+    _debugScratchRuntimeCount = 0;
+  }
+
+  /// Precompiles all resolved modules enabled by [config] in at most one
+  /// shared scratch runtime and returns an unmodifiable `{moduleName: bytecode}`
+  /// snapshot for seeding worker isolates via [seedBytecodeCache].
+  static Map<String, Uint8List> precompileModules(JsWebApis config) {
+    final order = config.resolvedModules;
+    if (order.isEmpty) return const <String, Uint8List>{};
+    _validateModules(config, order);
+    _ensureCompiled(order);
+    return Map<String, Uint8List>.unmodifiable({
+      for (final module in order) module.name: _bytecode[module.name]!,
+    });
+  }
+
+  /// Seeds this isolate's Web API bytecode cache with precompiled bytecodes
+  /// produced by [precompileModules] so subsequent runtime installations skip
+  /// JS parsing and scratch runtime creation.
+  ///
+  /// Existing cache entries are preserved; unknown keys and empty buffers are
+  /// ignored.
+  static void seedBytecodeCache(Map<String, Uint8List> modules) {
+    if (modules.isEmpty) return;
+    modules.forEach((key, bytes) {
+      if (bytes.isEmpty || !_webModulesByName.containsKey(key)) return;
+      _bytecode.putIfAbsent(key, () => Uint8List.fromList(bytes));
+    });
+  }
+
+  static void _validateModules(JsWebApis config, List<JsWebModule> order) {
+    for (final module in order) {
+      if (identical(module, JsWebModule.fetch) && config.fetch == null) {
+        throw ArgumentError.value(
+          module,
+          'modules',
+          'JsWebModule.fetch needs ${module.hostConfig}; '
+              'pass JsWebApis(fetch: ...)',
+        );
+      }
+    }
+  }
+
+  /// Compiles any modules in [modules] not yet present in [_bytecode] using a
+  /// single temporary scratch engine so parsing peak memory is not charged to
+  /// target runtimes and cold start pays engine setup at most once.
+  static void _ensureCompiled(Iterable<JsWebModule> modules) {
+    List<JsWebModule>? missing;
+    for (final module in modules) {
+      if (!_bytecode.containsKey(module.name)) {
+        (missing ??= <JsWebModule>[]).add(module);
+      }
+    }
+    if (missing == null) return;
+
+    _debugScratchRuntimeCount++;
+    final scratch = QuickJsRuntime(
+      memoryLimit: 0,
+      webApis: const JsWebApis.none(),
+    );
+    try {
+      for (final module in missing) {
+        _bytecode[module.name] ??= scratch.compile(
+          module._source,
+          'web:${module.name}',
+          stripSource: true,
+        );
+      }
+    } finally {
+      scratch.dispose();
+    }
+  }
 
   /// Install the configured modules into [runtime]'s current context.
   /// Takes ownership of [natives].
@@ -41,6 +125,8 @@ class WebApiHost {
   void _install(Object? natives) {
     final order = config.resolvedModules;
     if (order.isEmpty) return;
+    _validateModules(config, order);
+    _ensureCompiled(order);
 
     // Every module requires `core`, so the closure puts it first.
     final core = _load(JsWebModule.core);
@@ -73,15 +159,7 @@ class WebApiHost {
       });
     }
     if (identical(module, JsWebModule.fetch)) {
-      final options = config.fetch;
-      if (options == null) {
-        throw ArgumentError.value(
-          module,
-          'modules',
-          'JsWebModule.fetch needs ${module.hostConfig}; '
-              'pass JsWebApis(fetch: ...)',
-        );
-      }
+      final options = config.fetch!;
       final fetchHost = _FetchHost(this, options, config.userAgent);
       _fetch = fetchHost;
       final exports = _invokeModule(install, module, fetchHost.hostFunctions());
@@ -105,26 +183,12 @@ class WebApiHost {
   }
 
   JsInvokable _load(JsWebModule module) {
-    final bytecode = _bytecode[module.name] ??= _compile(
-      module.name,
-      module._source,
-    );
-    return _runtime.evalBytecode(bytecode) as JsInvokable;
-  }
-
-  /// Compile a module in a scratch engine so that the peak cost of parsing is
-  /// not charged to the target runtime's memory limit. Line info is kept for
-  /// stack traces; source text is not.
-  static Uint8List _compile(String name, String source) {
-    final scratch = QuickJsRuntime(
-      memoryLimit: 0,
-      webApis: const JsWebApis.none(),
-    );
-    try {
-      return scratch.compile(source, 'web:$name', stripSource: true);
-    } finally {
-      scratch.dispose();
+    var bytecode = _bytecode[module.name];
+    if (bytecode == null) {
+      _ensureCompiled([module]);
+      bytecode = _bytecode[module.name]!;
     }
+    return _runtime.evalBytecode(bytecode) as JsInvokable;
   }
 
   /// Take ownership of the JS functions in a module's exports object.
