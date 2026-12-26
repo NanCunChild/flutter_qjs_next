@@ -255,9 +255,9 @@ void main() {
         gotB = b;
         return null;
       });
-      // Getter on arg 1 detaches arg 0 during pass 2; pass 3 inspects arg 0
-      // AFTER pass 2, so arg 0 is safely seen as detached (plain `{}` per
-      // qjs_inspect_object) rather than reading freed memory.
+      // Order 1: pair(buf, detacher). With early getter bailout on pass 2,
+      // pass 3 safely snapshots arg 0 (buf) before Dart evaluates arg 1's
+      // getter in left-to-right order (no UAF on detached buffer).
       js.eval(r'''
         var buf = new Uint8Array(64);
         buf[0] = 7;
@@ -268,8 +268,25 @@ void main() {
         0
       ''');
       expect(gotB, {'x': 1});
-      expect(gotA, isA<Map>());
-      expect(gotA, isEmpty);
+      expect(gotA, isA<Uint8List>());
+      expect((gotA as Uint8List).length, 64);
+      expect((gotA as Uint8List)[0], 7);
+
+      // Order 2: pair(detacher2, buf2). Because arg 0 is HOST_ARG_SLOW, pass 3
+      // skips arg 1 (has_slow_before); arg 0's getter detaches buf2 first and
+      // arg 1 is then safely read as detached (plain `{}`).
+      js.eval(r'''
+        var buf2 = new Uint8Array(64);
+        buf2[0] = 9;
+        var detacher2 = {
+          get x() { buf2.buffer.transfer(); return 2; }
+        };
+        pair(detacher2, buf2);
+        0
+      ''');
+      expect(gotA, {'x': 2});
+      expect(gotB, isA<Map>());
+      expect(gotB, isEmpty);
     });
   });
 

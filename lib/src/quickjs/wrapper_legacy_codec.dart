@@ -127,8 +127,18 @@ Pointer<JSValue> _dartToJs(
   // would otherwise recurse infinitely.
   if (val is JsError) {
     final ret = jsNewError(ctx);
-    _definePropertyValue(ctx, ret, "name", val.category ?? "Error");
-    _definePropertyValue(ctx, ret, "message", val.message);
+    final errorName = (val.category != null && val.category!.isNotEmpty)
+        ? val.category!
+        : "Error";
+    var jsMessage = val.message;
+    final prefix = '$errorName: ';
+    if (jsMessage.startsWith(prefix)) {
+      jsMessage = jsMessage.substring(prefix.length);
+    } else if (jsMessage == errorName) {
+      jsMessage = '';
+    }
+    _definePropertyValue(ctx, ret, "name", errorName);
+    _definePropertyValue(ctx, ret, "message", jsMessage);
     _definePropertyValue(ctx, ret, "stack", val.stack);
     if (val.code != null) {
       _definePropertyValue(ctx, ret, "code", val.code!);
