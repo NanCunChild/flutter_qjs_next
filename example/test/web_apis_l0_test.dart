@@ -140,6 +140,27 @@ void main() {
       manual.executePendingJobs();
       expect(manual.eval('done'), 1);
     });
+
+    test('interrupted runtime stops repeating setInterval ticks', () async {
+      final handle = JsInterruptHandle.create();
+      addTearDown(handle.dispose);
+      final interrupted = QuickJsRuntime(interruptHandle: handle);
+      addTearDown(interrupted.dispose);
+      interrupted.eval(r'''
+        globalThis.ticks = 0;
+        setInterval(() => { for (let i = 0; i < 10000; i++) {} ticks++; }, 2);
+      ''');
+      await wait(20);
+      handle.cancel();
+      await wait(15);
+      final errorLogsAfterCancel =
+          logs.where((l) => l.$2.contains('Web API host task failed')).length;
+      await wait(40);
+      final errorLogsLater =
+          logs.where((l) => l.$2.contains('Web API host task failed')).length;
+      expect(errorLogsAfterCancel, 1);
+      expect(errorLogsLater, 1);
+    });
   });
 
   test('queueMicrotask runs in FIFO order with promise jobs', () {
@@ -209,6 +230,16 @@ void main() {
       ]);
       expect(m[13], matches(RegExp(r'^t: \d+(\.\d+)?ms$')));
     });
+
+    test('customInspect handles self-referential cycles safely', () {
+      eval(r'''
+        const sym = Symbol.for('nodejs.util.inspect.custom');
+        const selfRet = { [sym]() { return this; } };
+        const selfCall = { [sym](depth, opts, inspectFn) { return 'wrap(' + inspectFn(this) + ')'; } };
+        console.log(selfRet, selfCall);
+      ''');
+      expect(messages().single, '[Circular] wrap([Circular])');
+    });
   });
 
   group('structuredClone', () {
@@ -245,6 +276,32 @@ void main() {
           [name, buf.byteLength, buf.detached, new Uint8Array(out.buf)[0]]
         '''),
         ['DataCloneError:true', 0, true, 7],
+      );
+    });
+
+    test('preserves DOMException.cause and AggregateError.errors with cycles',
+        () {
+      expect(
+        eval(r'''
+          const dom = new DOMException('aborted', { name: 'AbortError', cause: { code: 99 } });
+          const domClone = structuredClone(dom);
+          const agg = new AggregateError([new TypeError('inner'), 'plain'], 'multi', { cause: 'why' });
+          agg.errors.push(agg);
+          const aggClone = structuredClone(agg);
+          [
+            domClone instanceof DOMException,
+            domClone.name === 'AbortError',
+            domClone.cause.code === 99 && domClone.cause !== dom.cause,
+            aggClone instanceof AggregateError,
+            aggClone.message === 'multi',
+            aggClone.cause === 'why',
+            aggClone.errors.length === 3,
+            aggClone.errors[0] instanceof TypeError && aggClone.errors[0].message === 'inner',
+            aggClone.errors[1] === 'plain',
+            aggClone.errors[2] === aggClone,
+          ]
+        '''),
+        everyElement(true),
       );
     });
   });

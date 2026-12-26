@@ -1319,6 +1319,17 @@ void main() {
     );
     expect(result, 'DataCloneError');
   });
+
+  test('URL.prototype does not expose internal record getter', () {
+    expect(
+      js.eval(r"""
+        const u = new URL('https://example.com/path?a=1');
+        u.searchParams.set('a', '2');
+        ['record' in URL.prototype, 'record' in u, u.record === undefined, u.href]
+      """),
+      [false, false, true, 'https://example.com/path?a=2'],
+    );
+  });
 }
 
 bool _listEquals(List<String> a, List<String>? b) {

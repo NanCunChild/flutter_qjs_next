@@ -165,6 +165,66 @@ void main() {
       expect(eval('out'), ['timeout:TimeoutError', 'any:TimeoutError']);
     });
 
+    test('AbortSignal.timeout validates delay and captures intrinsic setTimeout',
+        () async {
+      expect(
+        eval(r'''
+          const invalid = [
+            () => AbortSignal.timeout(),
+            () => AbortSignal.timeout(-1),
+            () => AbortSignal.timeout(NaN),
+            () => AbortSignal.timeout(Infinity),
+          ].map((fn) => {
+            try { fn(); return 'ok'; } catch (e) { return e.constructor.name; }
+          });
+          const saved = globalThis.setTimeout;
+          globalThis.setTimeout = () => { throw new Error('hijacked'); };
+          let sig;
+          try {
+            sig = AbortSignal.timeout(10);
+          } finally {
+            globalThis.setTimeout = saved;
+          }
+          globalThis.timeoutSig = sig;
+          invalid
+        '''),
+        List.filled(4, 'TypeError'),
+      );
+      await wait(40);
+      expect(eval('timeoutSig.aborted && timeoutSig.reason.name'),
+          'TimeoutError');
+    });
+
+    test('AbortSignal.any unsubscribes remaining signals and EventTarget cleans signal listeners',
+        () {
+      expect(
+        eval(r'''
+          let abortDispatches = 0;
+          const longLived = new AbortController();
+          for (let i = 0; i < 20; i++) {
+            const short = new AbortController();
+            const combined = AbortSignal.any([longLived.signal, short.signal]);
+            combined.addEventListener('abort', () => { abortDispatches++; });
+            short.abort('short');
+          }
+          longLived.abort('long');
+
+          // Removing or once-firing a { signal } listener detaches its abort cleanup.
+          const target = new EventTarget();
+          const sigCtrl = new AbortController();
+          let count = 0;
+          const fn = () => { count++; };
+          target.addEventListener('ping', fn, { signal: sigCtrl.signal });
+          target.removeEventListener('ping', fn);
+          target.addEventListener('ping', fn);
+          sigCtrl.abort();
+          target.dispatchEvent(new Event('ping'));
+          [abortDispatches, count]
+        '''),
+        [20, 1],
+      );
+    });
+
     test('events are not structured-cloneable', () {
       expect(
         eval(r'''
@@ -260,6 +320,40 @@ void main() {
         [
           ['a', '€', ''],
           ['', 'z'],
+        ],
+      );
+    });
+
+    test('TextDecoder streaming preserves BOM across empty chunk and rejects invalid lead bytes promptly',
+        () {
+      expect(
+        eval(r'''
+          const bomDec = new TextDecoder();
+          const bomAfterEmpty = [
+            bomDec.decode(new Uint8Array(0), { stream: true }),
+            bomDec.decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x61]), { stream: true }),
+            bomDec.decode(),
+          ];
+          const badLeads = [
+            [0xc0], [0xc1], [0xf5], [0xf8], [0xff],
+            [0xe0, 0x80], [0xed, 0xa0], [0xf0, 0x80], [0xf4, 0x90],
+          ].map((seq) => {
+            const d = new TextDecoder();
+            const first = d.decode(new Uint8Array(seq), { stream: true });
+            const rest = d.decode();
+            let fatalErr = 'no-throw';
+            try {
+              new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(seq), { stream: true });
+            } catch (e) {
+              fatalErr = e.constructor.name;
+            }
+            return [first.length > 0, rest === '', fatalErr];
+          });
+          [bomAfterEmpty, badLeads.every((r) => r[0] && r[1] && r[2] === 'TypeError')]
+        '''),
+        [
+          ['', 'a', ''],
+          true,
         ],
       );
     });

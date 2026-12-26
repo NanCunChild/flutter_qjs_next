@@ -127,4 +127,141 @@ void main() {
       ['DataCloneError', 'DataCloneError'],
     );
   });
+
+  test('WritableStreamDefaultController.signal aborts and duplicate close rejects',
+      () async {
+    expect(
+      await run(r"""
+        let controllerSignal;
+        let sawAbortEvent = false;
+        const ws = new WritableStream({
+          start(c) {
+            controllerSignal = c.signal;
+            c.signal.addEventListener('abort', () => { sawAbortEvent = true; });
+          },
+        });
+        await ws.abort('abort-reason');
+
+        const ws2 = new WritableStream({
+          close() { return new Promise((r) => setTimeout(r, 15)); },
+        });
+        const writer2 = ws2.getWriter();
+        const firstClose = writer2.close();
+        const secondClose = await writer2.close().then(() => 'ok', (e) => e.constructor.name);
+        await firstClose;
+        return [controllerSignal.aborted, controllerSignal.reason, sawAbortEvent, secondClose];
+      """),
+      '[true,"abort-reason",true,"TypeError"]',
+    );
+  });
+
+  test('TransformStream enforces readable backpressure and unblocks on pull/cancel/abort',
+      () async {
+    expect(
+      await run(r"""
+        const ts = new TransformStream();
+        const writer = ts.writable.getWriter();
+        let w1 = false;
+        let w2 = false;
+        const p1 = writer.write('a').then(() => { w1 = true; });
+        const p2 = writer.write('b').then(() => { w2 = true; });
+        await new Promise((r) => setTimeout(r, 15));
+        const before = [w1, w2, writer.desiredSize];
+
+        const reader = ts.readable.getReader();
+        const r1 = await reader.read();
+        await p1;
+        await new Promise((r) => setTimeout(r, 10));
+        const mid = [r1.value, w1, w2, writer.desiredSize];
+
+        const r2 = await reader.read();
+        await p2;
+        const after = [r2.value, w1, w2, writer.desiredSize];
+
+        // Cancelling readable while write is blocked on backpressure rejects write cleanly.
+        const tsCancel = new TransformStream();
+        const wc = tsCancel.writable.getWriter();
+        const blockedCancel = wc.write('x').then(() => 'ok', (e) => 'err:' + e);
+        await tsCancel.readable.cancel('stop-read');
+
+        // Aborting writable while write is blocked on backpressure resolves abort & rejects write.
+        const tsAbort = new TransformStream();
+        const wa = tsAbort.writable.getWriter();
+        const blockedAbort = wa.write('y').then(() => 'ok', (e) => 'err:' + e);
+        await wa.abort('stop-write');
+
+        return [before, mid, after, await blockedCancel, await blockedAbort];
+      """),
+      '[[false,false,-1],["a",true,false,0],["b",true,true,1],"err:stop-read","err:stop-write"]',
+    );
+  });
+
+  test('pipeTo awaits final write on preventClose and races stalled reads/ready against signal',
+      () async {
+    expect(
+      await run(r"""
+        let finishedSlowWrite = false;
+        const src1 = new ReadableStream({ start(c) { c.enqueue('item'); c.close(); } });
+        const dst1 = new WritableStream({
+          async write() {
+            await new Promise((r) => setTimeout(r, 20));
+            finishedSlowWrite = true;
+          },
+        });
+        await src1.pipeTo(dst1, { preventClose: true });
+
+        const stalledSrc = new ReadableStream({ start() {} });
+        const dst2 = new WritableStream();
+        const ac1 = new AbortController();
+        setTimeout(() => ac1.abort('abort-read'), 10);
+        const abortedRead = await stalledSrc.pipeTo(dst2, { signal: ac1.signal })
+          .then(() => 'ok', (e) => 'err:' + e);
+
+        const readySrc = new ReadableStream({ start(c) { c.enqueue('a'); } });
+        const stalledDst = new WritableStream({}, { highWaterMark: 0 });
+        const ac2 = new AbortController();
+        setTimeout(() => ac2.abort('abort-ready'), 10);
+        const abortedReady = await readySrc.pipeTo(stalledDst, { signal: ac2.signal })
+          .then(() => 'ok', (e) => 'err:' + e);
+
+        return [finishedSlowWrite, dst1.locked, abortedRead, abortedReady];
+      """),
+      '[true,false,"err:abort-read","err:abort-ready"]',
+    );
+  });
+
+  test('tee cancel after other branch closes and async iterator return awaits cancel',
+      () async {
+    expect(
+      await run(r"""
+        const rs1 = new ReadableStream({ start(c) { c.enqueue('x'); c.close(); } });
+        const [b1, b2] = rs1.tee();
+        const earlyCancel = b1.cancel('early');
+        const drained = [];
+        for await (const v of b2) drained.push(v);
+        await earlyCancel;
+
+        const rs2 = new ReadableStream({ start(c) { c.enqueue('y'); c.close(); } });
+        const [c1, c2] = rs2.tee();
+        for await (const _ of c2) {}
+        await c1.cancel('late');
+
+        let asyncCancelDone = false;
+        let cancelReasonSeen;
+        const rs3 = new ReadableStream({
+          start(c) { c.enqueue(1); c.enqueue(2); },
+          async cancel(reason) {
+            cancelReasonSeen = reason;
+            await new Promise((r) => setTimeout(r, 15));
+            asyncCancelDone = true;
+          },
+        });
+        const it = rs3.values();
+        const first = await it.next();
+        const ret = await it.return('stop-iter');
+        return [drained, first.value, ret.value, ret.done, cancelReasonSeen, asyncCancelDone, rs3.locked];
+      """),
+      '[["x"],1,"stop-iter",true,"stop-iter",true,false]',
+    );
+  });
 }

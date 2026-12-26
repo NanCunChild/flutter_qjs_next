@@ -39,9 +39,20 @@ void main() {
               'contentType': request.headers.value('content-type'),
               'custom': request.headers.value('x-custom'),
               'auth': request.headers.value('authorization'),
+              'cookie': request.headers.value('cookie'),
+              'proxyAuth': request.headers.value('proxy-authorization'),
+              'userAgents': request.headers['user-agent'] ?? const <String>[],
               'body': utf8.decode(body, allowMalformed: true),
             }),
           );
+        case '/gzip':
+          final payload = gzip.encode(utf8.encode('compressed hello world ' * 8));
+          response.headers.set('content-type', 'text/plain; charset=utf-8');
+          response.headers.set('content-encoding', 'gzip');
+          response.contentLength = payload.length;
+          response.add(payload);
+        case '/head303':
+          response.headers.set('x-method', request.method);
         case '/404':
           response.statusCode = 404;
           response.write('nope');
@@ -51,6 +62,15 @@ void main() {
         case '/redirect303':
           response.statusCode = 303;
           response.headers.set('location', '$base/echo');
+        case '/redirect303-head':
+          response.statusCode = 303;
+          response.headers.set('location', '$base/head303');
+        case '/redirect-hex-ip':
+          response.statusCode = 302;
+          response.headers.set('location', 'http://0x7f.1:${server.port}/text');
+        case '/redirect-bad-scheme':
+          response.statusCode = 302;
+          response.headers.set('location', 'mailto:test@example.com');
         case '/redirect-loop':
           response.statusCode = 302;
           response.headers.set('location', '$base/redirect-loop');
@@ -330,5 +350,192 @@ void main() {
     runtime.dispose();
     js = null;
     await Future<void>.delayed(const Duration(milliseconds: 120));
+  });
+
+  test('User-Agent override does not duplicate and gzip strips stale encoding headers',
+      () async {
+    final runtime = engine();
+    expect(
+      await run(runtime, r'''
+        const defRes = await fetch(BASE + '/echo');
+        const defEcho = await defRes.json();
+        const customRes = await fetch(BASE + '/echo', {
+          headers: { 'User-Agent': 'custom-agent/3.0' },
+        });
+        const customEcho = await customRes.json();
+        const gz = await fetch(BASE + '/gzip');
+        const gzText = await gz.text();
+        return [
+          defEcho.userAgents,
+          customEcho.userAgents,
+          gz.headers.get('content-encoding'),
+          gz.headers.get('content-length'),
+          gzText === 'compressed hello world '.repeat(8),
+        ];
+      '''),
+      '[["flutter_qjs_next"],["custom-agent/3.0"],null,null,true]',
+    );
+  });
+
+  test('303 preserves HEAD, bad redirect scheme fails cleanly, and non-canonical IPv4 is canonicalized before allowUrl',
+      () async {
+    final seenUrls = <Uri>[];
+    final runtime = engine(
+      options: JsFetchOptions(
+        allowUrl: (url) {
+          seenUrls.add(url);
+          // Block 127.0.0.1 on /text only when redirected via hex IP test?
+          // Here we allow /redirect-hex-ip and reject if path == '/blocked-target'.
+          return url.path != '/blocked-target';
+        },
+      ),
+    );
+    expect(
+      await run(runtime, r'''
+        const headRes = await fetch(BASE + '/redirect303-head', { method: 'HEAD' });
+        let badScheme;
+        try {
+          await fetch(BASE + '/redirect-bad-scheme');
+          badScheme = 'resolved';
+        } catch (e) {
+          badScheme = [e.constructor.name, e.message.includes('unsupported scheme')];
+        }
+        const hexRes = await fetch(BASE + '/redirect-hex-ip');
+        return [headRes.headers.get('x-method'), badScheme, await hexRes.text(), hexRes.url.startsWith('http://127.0.0.1:')];
+      '''),
+      '["HEAD",["TypeError",true],"hello world",true]',
+    );
+    expect(seenUrls.last.host, '127.0.0.1');
+  });
+
+  test('cross-origin redirect strips authorization, cookie, and proxy-authorization',
+      () async {
+    final seenRequests = <JsFetchRequest>[];
+    final runtime = engine(
+      options: JsFetchOptions(
+        handler: (request) async {
+          seenRequests.add(request);
+          if (request.url.host == 'origin-a.example') {
+            return const JsFetchResponse(
+              status: 302,
+              headers: [MapEntry('location', 'https://origin-b.example/final')],
+              body: Stream<List<int>>.empty(),
+            );
+          }
+          return JsFetchResponse(
+            status: 200,
+            body: Stream.value(utf8.encode('done')),
+          );
+        },
+      ),
+    );
+    expect(
+      await run(runtime, r'''
+        const r = await fetch('https://origin-a.example/start', {
+          headers: {
+            'Authorization': 'Bearer secret',
+            'Cookie': 'sid=123',
+            'Proxy-Authorization': 'Basic abc',
+            'X-Safe': 'keep',
+          },
+        });
+        return await r.text();
+      '''),
+      '"done"',
+    );
+    expect(seenRequests, hasLength(2));
+    final secondHeaders = {
+      for (final h in seenRequests[1].headers) h.key.toLowerCase(): h.value,
+    };
+    expect(secondHeaders.containsKey('authorization'), isFalse);
+    expect(secondHeaders.containsKey('cookie'), isFalse);
+    expect(secondHeaders.containsKey('proxy-authorization'), isFalse);
+    expect(secondHeaders['x-safe'], 'keep');
+  });
+
+  test('aborting fetch during stalled ReadableStream request body rejects promptly',
+      () async {
+    final runtime = engine();
+    expect(
+      await run(runtime, r'''
+        const stalledBody = new ReadableStream({ start() {} });
+        const ac = new AbortController();
+        const pending = fetch(BASE + '/echo', {
+          method: 'POST',
+          body: stalledBody,
+          signal: ac.signal,
+        });
+        setTimeout(() => ac.abort(new DOMException('stalled-body', 'AbortError')), 10);
+        try {
+          await pending;
+          return 'resolved';
+        } catch (e) {
+          return e.name + ':' + e.message;
+        }
+      '''),
+      '"AbortError:stalled-body"',
+    );
+  });
+
+  test('synchronous multi-chunk custom handler stream does not stack-overflow and redirect cancels unbounded body',
+      () async {
+    var redirectBodyCancelled = false;
+    var redirectChunksEmitted = 0;
+    final runtime = engine(
+      options: JsFetchOptions(
+        handler: (request) async {
+          if (request.url.path == '/redir-unbounded') {
+            late StreamController<List<int>> controller;
+            controller = StreamController<List<int>>(
+              onListen: () {
+                // Only emit if not immediately cancelled; _discardBody cancels immediately.
+                Timer.run(() {
+                  if (!controller.isClosed) {
+                    redirectChunksEmitted++;
+                    controller.add(const [1, 2, 3]);
+                  }
+                });
+              },
+              onCancel: () {
+                redirectBodyCancelled = true;
+              },
+            );
+            return JsFetchResponse(
+              status: 302,
+              headers: const [MapEntry('location', 'https://sync.example/many')],
+              body: controller.stream,
+            );
+          }
+          // Synchronous StreamController emitting 2000 chunks on resume.
+          late StreamController<List<int>> syncCtrl;
+          var emitted = 0;
+          void pump() {
+            while (!syncCtrl.isPaused && !syncCtrl.isClosed && emitted < 2000) {
+              emitted++;
+              syncCtrl.add(const [65]);
+            }
+            if (emitted >= 2000 && !syncCtrl.isClosed) {
+              unawaited(syncCtrl.close());
+            }
+          }
+          syncCtrl = StreamController<List<int>>(
+            sync: true,
+            onListen: pump,
+            onResume: pump,
+          );
+          return JsFetchResponse(status: 200, body: syncCtrl.stream);
+        },
+      ),
+    );
+    expect(
+      await run(runtime, r'''
+        const r = await fetch('https://sync.example/redir-unbounded');
+        const text = await r.text();
+        return text.length;
+      '''),
+      '2000',
+    );
+    expect(redirectBodyCancelled, isTrue);
+    expect(redirectChunksEmitted, 0);
   });
 }

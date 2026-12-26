@@ -106,4 +106,23 @@ void main() {
       '["f.txt","f","v",true]',
     );
   });
+
+  test('Blob and File validate sequence parts and endings enum', () {
+    expect(
+      js.eval(r"""
+        [
+          () => new Blob(null),
+          () => new Blob('abc'),
+          () => new Blob(42),
+          () => new Blob([], { endings: 'invalid' }),
+          () => new Blob([], 'bad-options'),
+          () => new File(null, 'a.txt'),
+          () => new File(undefined, 'a.txt'),
+        ].map((fn) => {
+          try { fn(); return 'ok'; } catch (e) { return e.constructor.name; }
+        })
+      """),
+      List.filled(7, 'TypeError'),
+    );
+  });
 }

@@ -94,4 +94,63 @@ void main() {
     addTearDown(custom.dispose);
     expect(custom.eval('navigator.userAgent'), 'my-app/2.0');
   });
+
+  test('CryptoKey defensive algorithm copy, usages/JWK validation, and intrinsic capture',
+      () async {
+    expect(
+      await run(r"""
+        const key = await crypto.subtle.importKey(
+          'raw', new Uint8Array([1, 2, 3, 4]), { name: 'HMAC', hash: 'SHA-256' }, true, ['sign', 'verify'],
+        );
+        const alg = key.algorithm;
+        alg.name = 'MUTATED';
+        alg.hash.name = 'SHA-1';
+        const algUnchanged = key.algorithm.name === 'HMAC' && key.algorithm.hash.name === 'SHA-256';
+        const sig = await crypto.subtle.sign('HMAC', key, new Uint8Array([9]));
+        const sigOk = new Uint8Array(sig).length === 32;
+
+        const expectError = async (fn) => {
+          try { await fn(); return 'ok'; } catch (e) { return e.name; }
+        };
+        const validation = [
+          await expectError(() => crypto.subtle.importKey('raw', new Uint8Array([1]), { name: 'HMAC', hash: 'SHA-256' }, true, [])),
+          await expectError(() => crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, true, [])),
+          await expectError(() => crypto.subtle.importKey('raw', new Uint8Array(0), { name: 'HMAC', hash: 'SHA-256' }, true, ['sign'])),
+          await expectError(() => crypto.subtle.importKey('jwk', { kty: 'oct' }, { name: 'HMAC', hash: 'SHA-256' }, true, ['sign'])),
+          await expectError(() => crypto.subtle.importKey('jwk', { kty: 'oct', k: '' }, { name: 'HMAC', hash: 'SHA-256' }, true, ['sign'])),
+          await expectError(() => crypto.subtle.importKey('jwk', { kty: 'oct', k: '!!!' }, { name: 'HMAC', hash: 'SHA-256' }, true, ['sign'])),
+          await expectError(() => crypto.subtle.importKey('jwk', { kty: 'oct', k: 'AQID', alg: 'HS512' }, { name: 'HMAC', hash: 'SHA-256' }, true, ['sign'])),
+          await expectError(() => crypto.subtle.importKey('jwk', { kty: 'oct', k: 'AQID', ext: false }, { name: 'HMAC', hash: 'SHA-256' }, true, ['sign'])),
+          await expectError(() => crypto.subtle.importKey('jwk', { kty: 'oct', k: 'AQID', key_ops: ['verify'] }, { name: 'HMAC', hash: 'SHA-256' }, true, ['sign'])),
+          await expectError(() => crypto.subtle.importKey('jwk', { kty: 'oct', k: 'AQID', use: 'enc' }, { name: 'HMAC', hash: 'SHA-256' }, true, ['sign'])),
+        ];
+
+        // Global btoa / atob / crypto.getRandomValues tampering does not affect SubtleCrypto.
+        const savedBtoa = globalThis.btoa;
+        const savedAtob = globalThis.atob;
+        const savedGetRandom = Crypto.prototype.getRandomValues;
+        globalThis.btoa = () => { throw new Error('hijacked btoa'); };
+        globalThis.atob = () => { throw new Error('hijacked atob'); };
+        Crypto.prototype.getRandomValues = () => { throw new Error('hijacked rng'); };
+        let jwkRoundTripOk = false;
+        try {
+          const gen = await subtleGenAndExport(crypto.subtle);
+          jwkRoundTripOk = gen;
+        } finally {
+          globalThis.btoa = savedBtoa;
+          globalThis.atob = savedAtob;
+          Crypto.prototype.getRandomValues = savedGetRandom;
+        }
+        async function subtleGenAndExport(subtle) {
+          const generated = await subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, true, ['sign']);
+          const exported = await subtle.exportKey('jwk', generated);
+          const reimported = await subtle.importKey('jwk', exported, { name: 'HMAC', hash: 'SHA-256' }, true, ['sign']);
+          return reimported.algorithm.length === 512;
+        }
+
+        return [algUnchanged, sigOk, validation, jwkRoundTripOk];
+      """),
+      '[true,true,["SyntaxError","SyntaxError","DataError","DataError","DataError","DataError","DataError","DataError","DataError","DataError"],true]',
+    );
+  });
 }

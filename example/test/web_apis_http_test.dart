@@ -119,4 +119,59 @@ void main() {
       ['DataCloneError', 'DataCloneError', 'DataCloneError'],
     );
   });
+
+  test('multipart parsing, Response.json content-type, Request GET/HEAD body, and locked consumeBody',
+      () async {
+    expect(
+      await run(r"""
+        // 1. Multipart escaping round-trip + filename-before-name + case-insensitive BOUNDARY with trailing spaces
+        const fd = new FormData();
+        fd.append('k"1\n2\r3', 'val');
+        fd.append('up', new File(['abc'], 'f"n\n.txt', { type: 'text/plain' }));
+        const parsedRoundTrip = await new Response(fd).formData();
+        const manualMulti = await new Response(
+          '--BND\r\nContent-Disposition: form-data; filename="before.txt"; name="actual"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--BND--\r\n',
+          { headers: { 'Content-Type': 'multipart/form-data; BOUNDARY=BND   ' } },
+        ).formData();
+
+        // 2. Response.json preserves caller Content-Type
+        const defaultJson = Response.json({ ok: true });
+        const customJson = Response.json({ ok: true }, {
+          headers: { 'Content-Type': 'application/problem+json; charset=utf-8' },
+        });
+
+        // 3. Request(postWithBody, { method: 'GET' / 'HEAD' }) throws TypeError without consuming source
+        const postReq = new Request('http://example.com/p', { method: 'POST', body: 'payload' });
+        let getErr = 'ok';
+        try { new Request(postReq, { method: 'GET' }); } catch (e) { getErr = e.constructor.name; }
+        let headErr = 'ok';
+        try { new Request(postReq, { method: 'HEAD' }); } catch (e) { headErr = e.constructor.name; }
+        const postStillReadable = [!postReq.bodyUsed, await postReq.text()];
+
+        // 4. consumeBody checks stream lock before setting bodyUsed = true
+        const res = new Response('locked-check');
+        const reader = res.body.getReader();
+        const lockedErr = await res.text().then(() => 'ok', (e) => e.constructor.name);
+        const usedWhileLocked = res.bodyUsed;
+        reader.releaseLock();
+        const textAfterRelease = await res.text();
+
+        return [
+          parsedRoundTrip.get('k"1\n2\r3'),
+          parsedRoundTrip.get('up').name,
+          [...manualMulti.keys()],
+          manualMulti.get('actual').name,
+          defaultJson.headers.get('content-type'),
+          customJson.headers.get('content-type'),
+          getErr,
+          headErr,
+          postStillReadable,
+          lockedErr,
+          usedWhileLocked,
+          textAfterRelease,
+        ];
+      """),
+      '["val","f\\"n\\n.txt",["actual"],"before.txt","application/json","application/problem+json; charset=utf-8","TypeError","TypeError",[true,"payload"],"TypeError",false,"locked-check"]',
+    );
+  });
 }
