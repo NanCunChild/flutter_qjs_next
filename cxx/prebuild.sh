@@ -17,7 +17,10 @@ rm ./cxx/quickjs.c
 
 quickjs_version=$(cat ../cxx/quickjs/VERSION.txt)
 
-sed '1i\
-\#define CONFIG_VERSION \"'$quickjs_version'\"\
-\#define DUMP_LEAKS  1\
-' ../cxx/quickjs/quickjs.c > ./cxx/quickjs.c
+{
+  printf '#define CONFIG_VERSION "%s"\n' "$quickjs_version"
+  printf '#if defined(DEBUG) && DEBUG\n'
+  printf '#define DUMP_LEAKS 1\n'
+  printf '#endif\n'
+  cat ../cxx/quickjs/quickjs.c
+} > ./cxx/quickjs.c

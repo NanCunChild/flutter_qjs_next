@@ -204,6 +204,12 @@ extern "C" {
 
   DLLEXPORT void jsFreeBuffer(uint8_t *buf);
 
+  /* CRT-matched malloc/free for callers (e.g. Dart FFI on Windows) that pass
+     buffers to or receive buffers from native code without mixing allocators. */
+  DLLEXPORT void *jsLibcAlloc(size_t size);
+
+  DLLEXPORT void jsLibcFree(void *ptr);
+
   /* Internal pooled native buffer alloc/free for Dart->JS TypedArray copies. */
   DLLEXPORT uint8_t *jsAllocPooledBuffer(size_t len);
 

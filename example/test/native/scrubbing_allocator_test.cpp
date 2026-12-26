@@ -201,5 +201,257 @@ int main()
         jsFreeRuntime(rt);
         require(!watched, "runtime teardown lost the owned-buffer scrubbing policy");
     }
+
+    /* ---- CRT-matched allocator exports ---- */
+    {
+        void *z = jsLibcAlloc(0);
+        require(z != nullptr, "jsLibcAlloc(0) returned nullptr");
+        jsLibcFree(z);
+        jsLibcFree(nullptr);
+        void *b = jsLibcAlloc(128);
+        require(b != nullptr, "jsLibcAlloc(128) failed");
+        memset(b, 0x5a, 128);
+        jsLibcFree(b);
+    }
+
+    /* ---- HostRet ABI layout & jsCallFast boundary / scrub hardening ---- */
+    {
+        require(sizeof(HostRet) == 16 && offsetof(HostRet, len) == 8,
+                "HostRet ABI layout mismatch");
+
+        JSRuntime *rt = jsNewRuntimeEx(channel, 1000, 1);
+        require(rt != nullptr, "scrub runtime creation failed");
+        JSContext *ctx = jsNewContext(rt);
+        require(ctx != nullptr, "scrub context creation failed");
+        JSValue *fn = jsEval(ctx, "(function(a, b) { return [a, b]; })", 35, "fn.js", 0);
+        require(fn && !jsIsException(fn), "failed to compile test fn");
+
+        uint8_t res_buf[256];
+        int64_t *hdr = reinterpret_cast<int64_t *>(res_buf);
+
+        /* Negative argc -> RangeError exception, no crash. */
+        jsCallFast(ctx, fn, nullptr, nullptr, 0, -1, 0, res_buf, sizeof(res_buf));
+        require(hdr[0] == FAST_RES_EXCEPTION, "negative argc did not throw");
+        JS_FreeValue(ctx, JS_GetException(ctx));
+
+        /* Truncated arg whose payload mimics FAST_ARG_TYPED_ARRAY_OWNED + bogus ptr:
+           pos_aligned must be false so unconsumed-arg scanner never frees bogus ptr. */
+        uint8_t bad_buf[32];
+        memset(bad_buf, 0, sizeof(bad_buf));
+        bad_buf[0] = FAST_ARG_STR8;
+        uint32_t bogus_len = 1000; /* exceeds arg_bytes */
+        memcpy(bad_buf + 1, &bogus_len, 4);
+        bad_buf[5] = FAST_ARG_TYPED_ARRAY_OWNED;
+        uint64_t bogus_ptr = 0xdeadbeefULL;
+        memcpy(bad_buf + 18, &bogus_ptr, 8);
+        jsCallFast(ctx, fn, nullptr, bad_buf, sizeof(bad_buf), 2, 0, res_buf, sizeof(res_buf));
+        require(hdr[0] == FAST_RES_EXCEPTION, "truncated str8 did not throw");
+        JS_FreeValue(ctx, JS_GetException(ctx));
+
+        /* STR16 length that would overflow len * 2 on 32-bit. */
+        uint8_t str16_ovf[16];
+        memset(str16_ovf, 0, sizeof(str16_ovf));
+        str16_ovf[0] = FAST_ARG_STR16;
+        uint32_t huge_u16 = 0x80000001u;
+        memcpy(str16_ovf + 1, &huge_u16, 4);
+        jsCallFast(ctx, fn, nullptr, str16_ovf, sizeof(str16_ovf), 1, 0, res_buf, sizeof(res_buf));
+        require(hdr[0] == FAST_RES_EXCEPTION, "overflowing str16 did not throw");
+        JS_FreeValue(ctx, JS_GetException(ctx));
+
+        /* Aligned JS OOM on arg 0 with unconsumed pooled arg 1 in scrub mode:
+           arg 1 must be zeroed and freed directly (never returned to g_ext_pool). */
+        js_ext_buf_pool_drain();
+        uint8_t *pooled = jsAllocPooledBuffer(64);
+        require(pooled != nullptr, "jsAllocPooledBuffer failed");
+        memset(pooled, 0xa5, 64);
+        const uint32_t big_str_len = 65536; /* exceeds QuickJS slab, hits js_scrub_malloc */
+        std::vector<uint8_t> arg_buf(1 + 4 + big_str_len + 1 + 20, 'x');
+        size_t p = 0;
+        arg_buf[p++] = FAST_ARG_STR8;
+        memcpy(arg_buf.data() + p, &big_str_len, 4);
+        p += 4;
+        p += big_str_len;
+        arg_buf[p++] = FAST_ARG_TYPED_ARRAY_POOLED;
+        int32_t ta_u8 = JS_TYPED_ARRAY_UINT8;
+        uint64_t blen = 64;
+        uint64_t bptr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pooled));
+        memcpy(arg_buf.data() + p, &ta_u8, 4);
+        memcpy(arg_buf.data() + p + 4, &blen, 8);
+        memcpy(arg_buf.data() + p + 12, &bptr, 8);
+        p += 20;
+
+        /* Force OOM on arg 0 allocation so arg 1 is released by js_fast_release_unconsumed_args. */
+        jsSetMemoryLimit(rt, 1);
+        jsCallFast(ctx, fn, nullptr, arg_buf.data(), p, 2, 0, res_buf, sizeof(res_buf));
+        jsSetMemoryLimit(rt, SIZE_MAX);
+        require(hdr[0] == FAST_RES_EXCEPTION, "OOM arg 0 did not throw");
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        require(g_ext_pool_count_approx.load(std::memory_order_relaxed) == 0 &&
+                !g_ext_large_present.load(std::memory_order_relaxed),
+                "scrub mode returned unconsumed pooled arg to global ext pool");
+
+        /* Same test with FAST_ARG_TYPED_ARRAY_OWNED to verify payload is wiped before free(). */
+        uint8_t *owned_buf = jsAllocBuffer(64);
+        require(owned_buf != nullptr, "jsAllocBuffer failed");
+        memset(owned_buf, 0xa5, 64);
+        watch(owned_buf, 64, 0);
+        p = 0;
+        arg_buf[p++] = FAST_ARG_STR8;
+        memcpy(arg_buf.data() + p, &big_str_len, 4);
+        p += 4;
+        p += big_str_len;
+        arg_buf[p++] = FAST_ARG_TYPED_ARRAY_OWNED;
+        bptr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(owned_buf));
+        memcpy(arg_buf.data() + p, &ta_u8, 4);
+        memcpy(arg_buf.data() + p + 4, &blen, 8);
+        memcpy(arg_buf.data() + p + 12, &bptr, 8);
+        p += 20;
+        jsSetMemoryLimit(rt, 1);
+        jsCallFast(ctx, fn, nullptr, arg_buf.data(), p, 2, 0, res_buf, sizeof(res_buf));
+        jsSetMemoryLimit(rt, SIZE_MAX);
+        require(hdr[0] == FAST_RES_EXCEPTION, "OOM arg 0 (owned) did not throw");
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        require(!watched, "unconsumed owned arg was not wiped and freed in scrub mode");
+
+        /* Scrub mode jsEvalFast returning >= 16 KiB TypedArray must use fk=0 (not g_ext_pool). */
+        uint8_t large_res[512];
+        int64_t *lhdr = reinterpret_cast<int64_t *>(large_res);
+        const char *ta_src = "(() => { const a = new Uint8Array(32768); a.fill(7); return a; })()";
+        jsEvalFast(ctx, ta_src, strlen(ta_src), "scrub-ta.js", 0, 0, large_res, sizeof(large_res));
+        require(lhdr[0] == FAST_RES_TYPED_ARRAY_EXTERNAL, "expected external TA result");
+        require(lhdr[5] == 0, "scrub mode jsEvalFast must use finalizer_kind 0 (non-pooled)");
+        void *tok = reinterpret_cast<void *>(static_cast<uintptr_t>(lhdr[4]));
+        jsLibcFree(tok);
+        require(g_ext_pool_count_approx.load(std::memory_order_relaxed) == 0 &&
+                !g_ext_large_present.load(std::memory_order_relaxed),
+                "scrub mode jsEvalFast polluted global ext pool");
+
+        /* Scrub mode wire path returning { b: new Uint8Array(32768) } must use fk=0. */
+        const char *wire_ta_src = "({ b: new Uint8Array(32768) })";
+        jsEvalFast(ctx, wire_ta_src, strlen(wire_ta_src), "scrub-wire.js", 0, 0,
+                   large_res, sizeof(large_res));
+        require(lhdr[0] == FAST_RES_WIRE_INLINE || lhdr[0] == FAST_RES_WIRE_ALLOC,
+                "expected wire result");
+        const uint8_t *wdata = lhdr[0] == FAST_RES_WIRE_ALLOC
+                                   ? reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(lhdr[4]))
+                                   : (large_res + kFastResHeaderBytes);
+        size_t wlen = static_cast<size_t>(lhdr[1]);
+        /* Wire ends with [QJS_WIRE_TYPED_ARRAY_EXTERNAL, ta_type(4), byte_len(8), dst(8), tok(8), fk(1)]. */
+        require(wlen >= 30 && wdata[wlen - 1] == 0, "scrub mode wire external TA must use fk=0");
+        uint64_t wtok_u64 = 0;
+        memcpy(&wtok_u64, wdata + wlen - 9, 8);
+        jsLibcFree(reinterpret_cast<void *>(static_cast<uintptr_t>(wtok_u64)));
+        if (lhdr[3] != 0)
+            jsLibcFree(reinterpret_cast<void *>(static_cast<uintptr_t>(lhdr[3])));
+        if (lhdr[0] == FAST_RES_WIRE_ALLOC && lhdr[4] != 0)
+            jsLibcFree(reinterpret_cast<void *>(static_cast<uintptr_t>(lhdr[4])));
+
+        /* Scrub mode js_channel Pass 3 receiving >= 16 KiB TypedArray must use fk=0
+           and wipe unconsumed token on return (never polluting g_ext_pool). */
+        static int64_t observed_channel_fk = -1;
+        static int64_t observed_channel_kind = -1;
+        JSChannel *scrub_chan = [](JSContext *, size_t type, void *argv) -> void * {
+            if (type == JSChannelType_METHON) {
+                void **data = static_cast<void **>(argv);
+                auto *recs = static_cast<HostArgRec *>(data[5]);
+                observed_channel_kind = recs[0].kind;
+                if (recs[0].kind == HOST_ARG_TYPED_ARRAY_EXT) {
+                    auto *er = reinterpret_cast<HostExtRec *>(
+                        static_cast<uintptr_t>(recs[0].a));
+                    observed_channel_fk = er->finalizer_kind;
+                    /* Leave er->token non-zero so ~HostExtRecList scrubs and frees it. */
+                }
+                return jsUNDEFINED();
+            }
+            return nullptr;
+        };
+        JSRuntime *crt = jsNewRuntimeEx(scrub_chan, 1000, 1);
+        require(crt != nullptr, "scrub channel runtime creation failed");
+        JSContext *cctx = jsNewContext(crt);
+        require(cctx != nullptr, "scrub channel context creation failed");
+        JSValue *fd = jsUNDEFINED();
+        JSValue *cfn = jsNewCFunction(cctx, fd);
+        jsFreeValue(cctx, fd, 1);
+        require(jsSetGlobalProperty(cctx, "sink", cfn) >= 0, "setGlobal sink failed");
+        eval(cctx, "(() => { const a = new Uint8Array(32768); a.fill(0x55); sink(a); })()");
+        require(observed_channel_kind == HOST_ARG_TYPED_ARRAY_EXT,
+                "expected HOST_ARG_TYPED_ARRAY_EXT in js_channel Pass 3");
+        require(observed_channel_fk == 0,
+                "scrub mode js_channel Pass 3 must use finalizer_kind 0 (non-pooled)");
+        require(g_ext_pool_count_approx.load(std::memory_order_relaxed) == 0 &&
+                !g_ext_large_present.load(std::memory_order_relaxed),
+                "scrub mode js_channel Pass 3 polluted global ext pool");
+        jsFreeContext(cctx);
+        jsFreeRuntime(crt);
+
+        jsFreeValue(ctx, fn, 1);
+        jsFreeContext(ctx);
+        jsFreeRuntime(rt);
+    }
+
+    /* ---- eval_cache: JS_EVAL_FLAG_BACKTRACE_BARRIER and long filename bypass ---- */
+    {
+        JSRuntime *rt = jsNewRuntimeEx(channel, 1000, 0);
+        require(rt != nullptr, "runtime creation failed");
+        JSContext *ctx = jsNewContext(rt);
+        require(ctx != nullptr, "context creation failed");
+        auto *op = static_cast<RuntimeOpaque *>(JS_GetRuntimeOpaque(rt));
+        uint8_t res_buf[256];
+        int64_t *hdr = reinterpret_cast<int64_t *>(res_buf);
+
+        const char *src = "1 + 2";
+        jsEvalFast(ctx, src, strlen(src), "barrier.js",
+                   JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_BACKTRACE_BARRIER,
+                   0, res_buf, sizeof(res_buf));
+        require(hdr[0] == FAST_RES_INT64 && hdr[1] == 3, "backtrace barrier eval failed");
+        for (size_t i = 0; i < kEvalCacheEntries; ++i)
+            require(op->eval_cache[i].ctx == nullptr, "BACKTRACE_BARRIER eval was cached");
+
+        std::string long_name(1025, 'a');
+        jsEvalFast(ctx, src, strlen(src), long_name.c_str(),
+                   JS_EVAL_TYPE_GLOBAL, 0, res_buf, sizeof(res_buf));
+        require(hdr[0] == FAST_RES_INT64 && hdr[1] == 3, "long filename eval failed");
+        for (size_t i = 0; i < kEvalCacheEntries; ++i)
+            require(op->eval_cache[i].ctx == nullptr, "long filename (>1024) eval was cached");
+
+        /* Normal short eval DOES cache, and jsRunGC clears + shrinks it. */
+        jsEvalFast(ctx, src, strlen(src), "ok.js",
+                   JS_EVAL_TYPE_GLOBAL, 0, res_buf, sizeof(res_buf));
+        require(hdr[0] == FAST_RES_INT64 && hdr[1] == 3, "normal eval failed");
+        bool found_cached = false;
+        for (size_t i = 0; i < kEvalCacheEntries; ++i)
+            if (op->eval_cache[i].ctx == ctx)
+                found_cached = true;
+        require(found_cached, "normal eval was not cached");
+        jsRunGC(rt);
+        for (size_t i = 0; i < kEvalCacheEntries; ++i)
+            require(op->eval_cache[i].ctx == nullptr && op->eval_cache[i].source.empty(),
+                    "jsRunGC did not clear eval cache");
+
+        jsFreeContext(ctx);
+        jsFreeRuntime(rt);
+    }
+
+    /* ---- js_tracked_malloc raw-pool headroom accounts for QJS_MALLOC_OVERHEAD ---- */
+    {
+        js_ext_buf_pool_drain();
+        size_t raw_size = kRawPoolMinBlockBytes;
+        void *seed = malloc(raw_size);
+        require(seed != nullptr, "seed malloc failed");
+        size_t seed_usable = js_tracked_malloc_usable_size(seed);
+        jsReleaseRawBuffer(seed);
+
+        /* With QJS_MALLOC_OVERHEAD > 0, headroom - overhead < seed_usable so pool
+           must NOT hand back seed (whose usable + overhead would exceed malloc_limit). */
+        if (QJS_MALLOC_OVERHEAD > 0 && seed_usable >= raw_size) {
+            JSMallocState st = {0, 0, seed_usable, nullptr};
+            void *p = js_tracked_malloc(&st, raw_size);
+            require(p != seed, "js_tracked_malloc popped pooled block exceeding malloc_limit after overhead");
+            if (p)
+                js_tracked_free(&st, p);
+        }
+        js_ext_buf_pool_drain();
+    }
+
     std::puts("Scrubbing allocator checks passed");
 }

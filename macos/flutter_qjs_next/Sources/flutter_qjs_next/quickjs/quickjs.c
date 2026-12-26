@@ -19594,6 +19594,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 } else if (QJS_OPT_GET_ARRAY_EL_EXTRA(ctx, rt, obj, prop, &val)) { \
                     JS_FreeValue(ctx, prop);                            \
                     if (unlikely(JS_IsException(val))) {                \
+                        sf->cur_pc = pc;                                \
                         if (keep)                                       \
                             sp[-1] = JS_UNDEFINED;                      \
                         else                                            \
@@ -19680,8 +19681,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                         goto get_array_el3_slow_path;
                     }
                 } else if (QJS_OPT_GET_ARRAY_EL_EXTRA(ctx, rt, sp[-2], sp[-1], &val)) {
-                    if (unlikely(JS_IsException(val)))
+                    if (unlikely(JS_IsException(val))) {
+                        sf->cur_pc = pc;
                         goto exception;
+                    }
                 } else {
                 get_array_el3_slow_path:
                     switch (JS_VALUE_GET_TAG(sp[-1])) {
@@ -58129,7 +58132,7 @@ static inline uint32_t qjs_wire_hash_ptr(JSObject *p)
 static int qjs_wire_obj_map_grow(QjsWireObjMap *m)
 {
     uint32_t new_cap = m->cap * 2;
-    if (new_cap < m->cap)
+    if (new_cap < m->cap || (size_t)new_cap > SIZE_MAX / sizeof(QjsWireObjEntry))
         return -1;
     QjsWireObjEntry *next = (QjsWireObjEntry *)calloc(new_cap, sizeof(QjsWireObjEntry));
     if (!next)
@@ -58151,9 +58154,12 @@ static int qjs_wire_obj_map_grow(QjsWireObjMap *m)
     return 0;
 }
 
-/* Returns 1 if already present (setting *out_id), 0 if newly inserted, -1 on OOM. */
-static inline int qjs_wire_obj_map_get_or_add(QjsWireObjMap *m, JSObject *key,
-                                              uint32_t *out_id)
+/* Returns 1 if already present (setting *out_id), 0 if newly inserted, -1 on OOM.
+   Retains a strong JSValue reference to newly inserted objects for the duration
+   of qjs_encode_wire so getters/Proxies returning fresh objects cannot trigger
+   QuickJS LIFO freelist pointer reuse (ABA) mid-walk. */
+static inline int qjs_wire_obj_map_get_or_add(JSContext *ctx, QjsWireObjMap *m,
+                                              JSObject *key, uint32_t *out_id)
 {
     if (unlikely(m->count * 2 >= m->cap)) {
         if (qjs_wire_obj_map_grow(m) < 0)
@@ -58168,11 +58174,24 @@ static inline int qjs_wire_obj_map_get_or_add(QjsWireObjMap *m, JSObject *key,
         }
         h = (h + 1) & mask;
     }
+    JS_DupValue(ctx, JS_MKPTR(JS_TAG_OBJECT, key));
     uint32_t id = m->count++;
     m->tab[h].key = key;
     m->tab[h].id = id;
     *out_id = id;
     return 0;
+}
+
+static void qjs_wire_obj_map_free(JSContext *ctx, QjsWireObjMap *m)
+{
+    if (m->count > 0) {
+        for (uint32_t i = 0; i < m->cap; i++) {
+            if (m->tab[i].key)
+                JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, m->tab[i].key));
+        }
+    }
+    if (m->is_heap)
+        qjs_wire_libc_free(m->tab);
 }
 
 typedef struct QjsWireAtomEntry {
@@ -58200,7 +58219,7 @@ static inline uint32_t qjs_wire_hash_atom(JSAtom a)
 static int qjs_wire_atom_map_grow(QjsWireAtomMap *m)
 {
     uint32_t new_cap = m->cap * 2;
-    if (new_cap < m->cap)
+    if (new_cap < m->cap || (size_t)new_cap > SIZE_MAX / sizeof(QjsWireAtomEntry))
         return -1;
     QjsWireAtomEntry *next = (QjsWireAtomEntry *)calloc(new_cap, sizeof(QjsWireAtomEntry));
     if (!next)
@@ -58222,9 +58241,11 @@ static int qjs_wire_atom_map_grow(QjsWireAtomMap *m)
     return 0;
 }
 
-/* Returns 1 if already present (*out_id), 0 if newly inserted, -1 on OOM. */
-static inline int qjs_wire_atom_map_get_or_add(QjsWireAtomMap *m, JSAtom atom,
-                                               uint32_t *out_id)
+/* Returns 1 if already present (*out_id), 0 if newly inserted, -1 on OOM.
+   Pins newly inserted atoms via JS_DupAtom so dynamic Proxy/getter keys cannot
+   be freed and their atom indices recycled mid-walk. */
+static inline int qjs_wire_atom_map_get_or_add(JSContext *ctx, QjsWireAtomMap *m,
+                                               JSAtom atom, uint32_t *out_id)
 {
     if (unlikely(m->count * 2 >= m->cap)) {
         if (qjs_wire_atom_map_grow(m) < 0)
@@ -58240,10 +58261,22 @@ static inline int qjs_wire_atom_map_get_or_add(QjsWireAtomMap *m, JSAtom atom,
         h = (h + 1) & mask;
     }
     uint32_t id = m->count++;
-    m->tab[h].atom = atom;
+    m->tab[h].atom = JS_DupAtom(ctx, atom);
     m->tab[h].key_id = id;
     *out_id = id;
     return 0;
+}
+
+static void qjs_wire_atom_map_free(JSContext *ctx, QjsWireAtomMap *m)
+{
+    if (m->count > 0) {
+        for (uint32_t i = 0; i < m->cap; i++) {
+            if (m->tab[i].atom != JS_ATOM_NULL)
+                JS_FreeAtom(ctx, m->tab[i].atom);
+        }
+    }
+    if (m->is_heap)
+        qjs_wire_libc_free(m->tab);
 }
 
 enum {
@@ -58298,17 +58331,17 @@ static int qjs_wire_push_frame(QjsWireEncoder *enc, QjsWireFrame frame)
 {
     if (unlikely(enc->frame_len >= enc->frame_cap)) {
         uint32_t new_cap = enc->frame_cap * 2;
-        if (new_cap < enc->frame_cap)
+        if (new_cap < enc->frame_cap || (size_t)new_cap > SIZE_MAX / sizeof(QjsWireFrame))
             return -1;
         QjsWireFrame *next;
         if (!enc->frames_is_heap) {
-            next = (QjsWireFrame *)qjs_wire_libc_malloc(new_cap * sizeof(QjsWireFrame));
+            next = (QjsWireFrame *)qjs_wire_libc_malloc((size_t)new_cap * sizeof(QjsWireFrame));
             if (!next)
                 return -1;
-            memcpy(next, enc->frames, enc->frame_len * sizeof(QjsWireFrame));
+            memcpy(next, enc->frames, (size_t)enc->frame_len * sizeof(QjsWireFrame));
             enc->frames_is_heap = 1;
         } else {
-            next = (QjsWireFrame *)qjs_wire_libc_realloc(enc->frames, new_cap * sizeof(QjsWireFrame));
+            next = (QjsWireFrame *)qjs_wire_libc_realloc(enc->frames, (size_t)new_cap * sizeof(QjsWireFrame));
             if (!next)
                 return -1;
         }
@@ -58323,7 +58356,9 @@ static int qjs_wire_add_handle(QjsWireEncoder *enc, JSValueConst v, uint32_t *ou
 {
     if (enc->handle_count >= enc->handle_cap) {
         uint32_t new_cap = enc->handle_cap ? enc->handle_cap * 2 : 8;
-        JSValue *next = (JSValue *)qjs_wire_libc_realloc(enc->handles, new_cap * sizeof(JSValue));
+        if (new_cap < enc->handle_cap || (size_t)new_cap > SIZE_MAX / sizeof(JSValue))
+            return -1;
+        JSValue *next = (JSValue *)qjs_wire_libc_realloc(enc->handles, (size_t)new_cap * sizeof(JSValue));
         if (!next)
             return -1;
         enc->handles = next;
@@ -58340,8 +58375,10 @@ static int qjs_wire_track_ext(QjsWireEncoder *enc, void *token,
 {
     if (enc->ext_count >= enc->ext_cap) {
         uint32_t new_cap = enc->ext_cap ? enc->ext_cap * 2 : 8;
+        if (new_cap < enc->ext_cap || (size_t)new_cap > SIZE_MAX / sizeof(QjsWireExtEntry))
+            return -1;
         QjsWireExtEntry *next = (QjsWireExtEntry *)qjs_wire_libc_realloc(
-            enc->ext_entries, new_cap * sizeof(QjsWireExtEntry));
+            enc->ext_entries, (size_t)new_cap * sizeof(QjsWireExtEntry));
         if (!next)
             return -1;
         enc->ext_entries = next;
@@ -58356,7 +58393,7 @@ static int qjs_wire_track_ext(QjsWireEncoder *enc, void *token,
 static int qjs_wire_emit_key(QjsWireEncoder *enc, JSAtom atom)
 {
     uint32_t key_id = 0;
-    int found = qjs_wire_atom_map_get_or_add(&enc->atom_map, atom, &key_id);
+    int found = qjs_wire_atom_map_get_or_add(enc->ctx, &enc->atom_map, atom, &key_id);
     if (unlikely(found < 0)) {
         JS_ThrowOutOfMemory(enc->ctx);
         return -1;
@@ -58406,6 +58443,8 @@ static int qjs_wire_emit_key(QjsWireEncoder *enc, JSAtom atom)
         }
         return 0;
     } else {
+        if ((size_t)len > (SIZE_MAX - 5) / 2)
+            goto oom;
         size_t byte_len = (size_t)len * 2;
         if (unlikely(qjs_wire_buf_reserve(&enc->buf, 5 + byte_len) < 0))
             goto oom;
@@ -58468,6 +58507,10 @@ static inline int qjs_wire_emit_leaf(QjsWireEncoder *enc, JSValueConst val)
                 enc->buf.len += slen;
             }
         } else {
+            if ((size_t)slen > (SIZE_MAX - 5) / 2) {
+                JS_FreeValue(enc->ctx, owned);
+                goto oom;
+            }
             size_t byte_len = (size_t)slen * 2;
             if (unlikely(qjs_wire_buf_reserve(&enc->buf, 5 + byte_len) < 0)) {
                 JS_FreeValue(enc->ctx, owned);
@@ -58674,8 +58717,11 @@ static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val,
     }
 
     JSObject *p = JS_VALUE_GET_OBJ(val);
+    /* Snapshot sole-ownership BEFORE obj_map retains a strong ref to p so
+       ephemeral child stealing sees the true caller ref_count. */
+    int is_sole_owner = (js_rc(p)->ref_count == 1 && p->weakref_count == 0);
     uint32_t obj_id = 0;
-    int seen = qjs_wire_obj_map_get_or_add(&enc->obj_map, p, &obj_id);
+    int seen = qjs_wire_obj_map_get_or_add(ctx, &enc->obj_map, p, &obj_id);
     if (unlikely(seen < 0))
         goto oom;
     if (seen) {
@@ -58697,6 +58743,8 @@ static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val,
                     while (k < count && JS_VALUE_GET_TAG(vals[k]) == JS_TAG_INT)
                         k++;
                     if (k == count) {
+                        if ((size_t)count > (SIZE_MAX - 5) / 4)
+                            goto oom;
                         size_t need = 5 + (size_t)count * 4;
                         if (unlikely(qjs_wire_buf_reserve(&enc->buf, need) < 0))
                             goto oom;
@@ -58715,6 +58763,8 @@ static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val,
                     while (k < count && JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(vals[k])))
                         k++;
                     if (k == count) {
+                        if ((size_t)count > (SIZE_MAX - 5) / 8)
+                            goto oom;
                         size_t need = 5 + (size_t)count * 8;
                         if (unlikely(qjs_wire_buf_reserve(&enc->buf, need) < 0))
                             goto oom;
@@ -58739,9 +58789,7 @@ static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val,
             QjsWireFrame frame;
             memset(&frame, 0, sizeof(frame));
             frame.kind = QJS_WFRAME_FAST_ARRAY;
-            frame.ephemeral =
-                (uint8_t)(ephemeral && js_rc(p)->ref_count == 1 &&
-                          p->weakref_count == 0);
+            frame.ephemeral = (uint8_t)(ephemeral && is_sole_owner);
             frame.obj = JS_DupValue(ctx, val);
             frame.index = 0;
             frame.count = count;
@@ -58832,9 +58880,7 @@ static int qjs_wire_emit_value(QjsWireEncoder *enc, JSValueConst val,
             QjsWireFrame frame;
             memset(&frame, 0, sizeof(frame));
             frame.kind = QJS_WFRAME_FAST_OBJ;
-            frame.ephemeral =
-                (uint8_t)(ephemeral && js_rc(p)->ref_count == 1 &&
-                          p->weakref_count == 0);
+            frame.ephemeral = (uint8_t)(ephemeral && is_sole_owner);
             frame.obj = JS_DupValue(ctx, val);
             frame.index = 0;
             frame.count = (uint32_t)sh->prop_count;
@@ -59050,10 +59096,8 @@ int qjs_encode_wire(JSContext *ctx, JSValueConst root, JSClassID dart_class_id,
         }
     }
 
-    if (enc.obj_map.is_heap)
-        qjs_wire_libc_free(enc.obj_map.tab);
-    if (enc.atom_map.is_heap)
-        qjs_wire_libc_free(enc.atom_map.tab);
+    qjs_wire_obj_map_free(ctx, &enc.obj_map);
+    qjs_wire_atom_map_free(ctx, &enc.atom_map);
     if (enc.frames_is_heap)
         qjs_wire_libc_free(enc.frames);
     qjs_wire_libc_free(enc.ext_entries);
@@ -59092,10 +59136,8 @@ fail:
     qjs_wire_libc_free(enc.ext_entries);
     if (enc.buf.is_heap)
         qjs_wire_libc_free(enc.buf.data);
-    if (enc.obj_map.is_heap)
-        qjs_wire_libc_free(enc.obj_map.tab);
-    if (enc.atom_map.is_heap)
-        qjs_wire_libc_free(enc.atom_map.tab);
+    qjs_wire_obj_map_free(ctx, &enc.obj_map);
+    qjs_wire_atom_map_free(ctx, &enc.atom_map);
     if (enc.frames_is_heap)
         qjs_wire_libc_free(enc.frames);
     return -1;
