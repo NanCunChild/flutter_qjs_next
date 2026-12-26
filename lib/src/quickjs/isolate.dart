@@ -7,140 +7,219 @@
  */
 part of 'quickjs_runtime.dart';
 
-typedef _Decode = dynamic Function(Map obj);
-List<_Decode> _decoders = [JsError._decode, _IsolateFunction._decode];
-
 abstract class _IsolateEncodable {
   Map _encode();
 }
 
-bool _needsEncode(dynamic data, [Set<Object>? visited]) {
-  if (data == null ||
-      data is num ||
-      data is bool ||
-      data is String ||
-      data is TypedData) {
-    return false;
-  }
-  if (data is _IsolateEncodable ||
-      data is Error ||
-      data is Exception ||
-      data is Future) {
+const int _kIsolateCodecRecLimit = 64;
+
+bool _isIsolatePrimitive(dynamic v) =>
+    v == null || v is num || v is bool || v is String || v is TypedData;
+
+bool _needsEncode(dynamic root) {
+  if (_isIsolatePrimitive(root)) return false;
+  if (root is _IsolateEncodable ||
+      root is Error ||
+      root is Exception ||
+      root is Future) {
     return true;
   }
-  if (data is List) {
-    final len = data.length;
-    if (len == 0) return false;
-    final seen = visited ?? Set<Object>.identity();
-    if (!seen.add(data)) return false;
-    for (var i = 0; i < len; i++) {
-      final item = data[i];
-      if (item == null ||
-          item is num ||
-          item is bool ||
-          item is String ||
-          item is TypedData) {
-        continue;
-      }
-      if (_needsEncode(item, seen)) return true;
-    }
-    return false;
-  }
-  if (data is Map) {
-    if (data.isEmpty) return false;
-    final seen = visited ?? Set<Object>.identity();
-    if (!seen.add(data)) return false;
-    for (final entry in data.entries) {
-      final k = entry.key;
-      if (k != null &&
-          k is! num &&
-          k is! bool &&
-          k is! String &&
-          k is! TypedData &&
-          _needsEncode(k, seen)) {
-        return true;
-      }
-      final v = entry.value;
-      if (v != null &&
-          v is! num &&
-          v is! bool &&
-          v is! String &&
-          v is! TypedData &&
-          _needsEncode(v, seen)) {
-        return true;
-      }
-    }
-    return false;
-  }
-  return false;
-}
-
-bool _needsDecode(dynamic data, [Set<Object>? visited]) {
-  if (data == null ||
-      data is num ||
-      data is bool ||
-      data is String ||
-      data is TypedData) {
-    return false;
-  }
-  if (data is List) {
-    final len = data.length;
-    if (len == 0) return false;
-    final seen = visited ?? Set<Object>.identity();
-    if (!seen.add(data)) return false;
-    for (var i = 0; i < len; i++) {
-      final item = data[i];
-      if (item == null ||
-          item is num ||
-          item is bool ||
-          item is String ||
-          item is TypedData) {
-        continue;
-      }
-      if (_needsDecode(item, seen)) return true;
-    }
-    return false;
-  }
-  if (data is Map) {
-    if (data.isEmpty) return false;
-    if (data.containsKey(#jsError) ||
-        data.containsKey(#jsFunctionPort) ||
-        data.containsKey(#jsFuturePort)) {
+  if (root is! List && root is! Map) return false;
+  final seen = Set<Object>.identity();
+  final work = <dynamic>[root];
+  while (work.isNotEmpty) {
+    final data = work.removeLast();
+    if (_isIsolatePrimitive(data)) continue;
+    if (data is _IsolateEncodable ||
+        data is Error ||
+        data is Exception ||
+        data is Future) {
       return true;
     }
-    final seen = visited ?? Set<Object>.identity();
-    if (!seen.add(data)) return false;
-    for (final entry in data.entries) {
-      final k = entry.key;
-      if (k != null &&
-          k is! num &&
-          k is! bool &&
-          k is! String &&
-          k is! TypedData &&
-          _needsDecode(k, seen)) {
-        return true;
+    if (data is List) {
+      if (data.isEmpty || !seen.add(data)) continue;
+      for (var i = 0; i < data.length; i++) {
+        final item = data[i];
+        if (!_isIsolatePrimitive(item)) work.add(item);
       }
-      final v = entry.value;
-      if (v != null &&
-          v is! num &&
-          v is! bool &&
-          v is! String &&
-          v is! TypedData &&
-          _needsDecode(v, seen)) {
-        return true;
+    } else if (data is Map) {
+      if (data.isEmpty || !seen.add(data)) continue;
+      for (final entry in data.entries) {
+        final k = entry.key;
+        if (!_isIsolatePrimitive(k)) work.add(k);
+        final v = entry.value;
+        if (!_isIsolatePrimitive(v)) work.add(v);
       }
     }
-    return false;
   }
   return false;
 }
 
-dynamic _encodeData(dynamic data, {Map<dynamic, dynamic>? cache}) {
-  if (data == null ||
-      data is num ||
-      data is bool ||
-      data is String ||
-      data is TypedData) {
+bool _needsDecode(dynamic root) {
+  if (_isIsolatePrimitive(root)) return false;
+  if (root is! List && root is! Map) return false;
+  final seen = Set<Object>.identity();
+  final work = <dynamic>[root];
+  while (work.isNotEmpty) {
+    final data = work.removeLast();
+    if (_isIsolatePrimitive(data)) continue;
+    if (data is List) {
+      if (data.isEmpty || !seen.add(data)) continue;
+      for (var i = 0; i < data.length; i++) {
+        final item = data[i];
+        if (!_isIsolatePrimitive(item)) work.add(item);
+      }
+    } else if (data is Map) {
+      if (data.isEmpty) continue;
+      if (data.containsKey(#jsError) ||
+          data.containsKey(#jsFunctionPort) ||
+          data.containsKey(#jsFuturePort)) {
+        return true;
+      }
+      if (!seen.add(data)) continue;
+      for (final entry in data.entries) {
+        final k = entry.key;
+        if (!_isIsolatePrimitive(k)) work.add(k);
+        final v = entry.value;
+        if (!_isIsolatePrimitive(v)) work.add(v);
+      }
+    }
+  }
+  return false;
+}
+
+Map<dynamic, dynamic> _encodeFuture(
+  Future<dynamic> data,
+  _IsolateHostSession? session,
+) {
+  final futurePort = ReceivePort();
+  final replyPortCompleter = Completer<SendPort?>();
+  late final StreamSubscription<dynamic> sub;
+  var portClosed = false;
+  void closePort() {
+    if (portClosed) return;
+    portClosed = true;
+    session?.removeCleanup(closePort);
+    sub.cancel();
+    futurePort.close();
+    if (!replyPortCompleter.isCompleted) {
+      replyPortCompleter.complete(null);
+    }
+  }
+
+  sub = futurePort.listen((msg) {
+    if (msg is SendPort && !replyPortCompleter.isCompleted) {
+      replyPortCompleter.complete(msg);
+    }
+    closePort();
+  });
+  session?.addCleanup(closePort);
+
+  data.then(
+    (value) async {
+      final port = await replyPortCompleter.future;
+      closePort();
+      if (port != null) {
+        port.send(_encodeData(value, session: session));
+      }
+    },
+    onError: (e) async {
+      final port = await replyPortCompleter.future;
+      closePort();
+      if (port != null) {
+        port.send({#error: _encodeData(e, session: session)});
+      }
+    },
+  );
+  return {#jsFuturePort: futurePort.sendPort};
+}
+
+dynamic _encodeLeaf(
+  dynamic data,
+  Map<dynamic, dynamic> activeCache,
+  _IsolateHostSession? session,
+) {
+  if (_isIsolatePrimitive(data)) return data;
+  if (data is _JSFunction) {
+    if (activeCache.containsKey(data)) {
+      // Retain an extra ref when the same _JSFunction appears multiple times
+      // in one message so each remote handle owns its own ref count.
+      data.dup();
+    }
+    final encoded = _IsolateFunction._new(data, session: session)._encode();
+    activeCache[data] = encoded;
+    return encoded;
+  }
+  if (data is _IsolateEncodable) return data._encode();
+  if (data is Error) return JsError(data, data.stackTrace)._encode();
+  if (data is Exception) return JsError(data)._encode();
+  if (data is Future) return _encodeFuture(data, session);
+  return data;
+}
+
+dynamic _encodeDataIterative(
+  Object root,
+  Map<dynamic, dynamic> activeCache,
+  _IsolateHostSession? session,
+) {
+  final work = <Object?>[]; // triples: (dstContainer, keyOrIndex, srcVal)
+  dynamic allocate(Object container) {
+    final existing = activeCache[container];
+    if (existing != null) return existing;
+    if (container is List) {
+      final dst = List<dynamic>.filled(container.length, null, growable: true);
+      activeCache[container] = dst;
+      for (var i = container.length - 1; i >= 0; i--) {
+        work.add(dst);
+        work.add(i);
+        work.add(container[i]);
+      }
+      return dst;
+    }
+    if (container is Map) {
+      final dst = <dynamic, dynamic>{};
+      activeCache[container] = dst;
+      final entries = container.entries.toList(growable: false);
+      for (var i = entries.length - 1; i >= 0; i--) {
+        work.add(dst);
+        work.add(entries[i].key);
+        work.add(entries[i].value);
+      }
+      return dst;
+    }
+    return container;
+  }
+
+  final rootDst = allocate(root);
+  while (work.isNotEmpty) {
+    final rawVal = work.removeLast();
+    final rawKeyOrIdx = work.removeLast();
+    final dst = work.removeLast();
+    final dynamic encodedVal;
+    if (rawVal is List || rawVal is Map) {
+      encodedVal = allocate(rawVal as Object);
+    } else {
+      encodedVal = _encodeLeaf(rawVal, activeCache, session);
+    }
+    if (dst is List) {
+      dst[rawKeyOrIdx as int] = encodedVal;
+    } else if (dst is Map) {
+      final encodedKey = (rawKeyOrIdx is List || rawKeyOrIdx is Map)
+          ? allocate(rawKeyOrIdx as Object)
+          : _encodeLeaf(rawKeyOrIdx, activeCache, session);
+      dst[encodedKey] = encodedVal;
+    }
+  }
+  return rootDst;
+}
+
+dynamic _encodeData(
+  dynamic data, {
+  Map<dynamic, dynamic>? cache,
+  _IsolateHostSession? session,
+  int depth = 0,
+}) {
+  if (_isIsolatePrimitive(data)) {
     return data;
   }
   // Copy-on-write fast path: return plain Lists/Maps untouched without
@@ -148,49 +227,69 @@ dynamic _encodeData(dynamic data, {Map<dynamic, dynamic>? cache}) {
   if (cache == null && (data is List || data is Map) && !_needsEncode(data)) {
     return data;
   }
+  if (data is _JSFunction) {
+    final activeCache = cache ?? Map<dynamic, dynamic>.identity();
+    return _encodeLeaf(data, activeCache, session);
+  }
   // Check _IsolateEncodable before Exception/Error: JsError implements
   // Exception and would otherwise recurse infinitely.
   if (data is _IsolateEncodable) return data._encode();
-  if (data is Error || data is Exception) {
-    return _encodeData(JsError(data), cache: cache);
+  if (data is Error) {
+    return _encodeData(
+      JsError(data, data.stackTrace),
+      cache: cache,
+      session: session,
+      depth: depth + 1,
+    );
+  }
+  if (data is Exception) {
+    return _encodeData(
+      JsError(data),
+      cache: cache,
+      session: session,
+      depth: depth + 1,
+    );
   }
   if (data is Future) {
-    final futurePort = ReceivePort();
-    data.then(
-      (value) {
-        futurePort.first.then((port) {
-          futurePort.close();
-          (port as SendPort).send(_encodeData(value));
-        });
-      },
-      onError: (e) {
-        futurePort.first.then((port) {
-          futurePort.close();
-          (port as SendPort).send({#error: _encodeData(e)});
-        });
-      },
-    );
-    return {#jsFuturePort: futurePort.sendPort};
+    return _encodeFuture(data, session);
   }
   if (data is List) {
     final activeCache = cache ?? Map<dynamic, dynamic>.identity();
     if (activeCache.containsKey(data)) return activeCache[data];
-    final ret = [];
+    if (depth >= _kIsolateCodecRecLimit) {
+      return _encodeDataIterative(data, activeCache, session);
+    }
+    final ret = List<dynamic>.filled(data.length, null, growable: true);
     activeCache[data] = ret;
     for (int i = 0; i < data.length; ++i) {
-      ret.add(_encodeData(data[i], cache: activeCache));
+      ret[i] = _encodeData(
+        data[i],
+        cache: activeCache,
+        session: session,
+        depth: depth + 1,
+      );
     }
     return ret;
   }
   if (data is Map) {
     final activeCache = cache ?? Map<dynamic, dynamic>.identity();
     if (activeCache.containsKey(data)) return activeCache[data];
-    final ret = {};
+    if (depth >= _kIsolateCodecRecLimit) {
+      return _encodeDataIterative(data, activeCache, session);
+    }
+    final ret = <dynamic, dynamic>{};
     activeCache[data] = ret;
     for (final entry in data.entries) {
-      ret[_encodeData(entry.key, cache: activeCache)] = _encodeData(
+      ret[_encodeData(
+        entry.key,
+        cache: activeCache,
+        session: session,
+        depth: depth + 1,
+      )] = _encodeData(
         entry.value,
         cache: activeCache,
+        session: session,
+        depth: depth + 1,
       );
     }
     return ret;
@@ -198,12 +297,130 @@ dynamic _encodeData(dynamic data, {Map<dynamic, dynamic>? cache}) {
   return data;
 }
 
-dynamic _decodeData(dynamic data, {Map<dynamic, dynamic>? cache}) {
-  if (data == null ||
-      data is num ||
-      data is bool ||
-      data is String ||
-      data is TypedData) {
+Future<dynamic> _decodeFuturePort(SendPort port, _IsolateHostSession? session) {
+  final futureCompleter = Completer<dynamic>();
+  futureCompleter.future.catchError((e) {});
+  if (session != null && session.closed) {
+    futureCompleter.completeError(
+      session.cancelledError('JsIsolateRuntime closed'),
+    );
+    return futureCompleter.future;
+  }
+  final futurePort = ReceivePort();
+  late final StreamSubscription<dynamic> sub;
+  late final void Function() onSessionClosed;
+  var portClosed = false;
+  void closePort({bool cancelled = false}) {
+    if (portClosed) return;
+    portClosed = true;
+    session?.removeCleanup(onSessionClosed);
+    sub.cancel();
+    futurePort.close();
+    if (cancelled && !futureCompleter.isCompleted) {
+      futureCompleter.completeError(
+        session?.cancelledError('JsIsolateRuntime closed') ??
+            JsError(
+              'JsIsolateRuntime closed',
+              null,
+              JsErrorCode.cancelled,
+              'CancellationError',
+              JsInterruptReason.cancelled,
+            ),
+      );
+    }
+  }
+
+  onSessionClosed = () => closePort(cancelled: true);
+
+  sub = futurePort.listen((value) {
+    closePort();
+    if (futureCompleter.isCompleted) return;
+    if (value is Map && value.containsKey(#error)) {
+      futureCompleter.completeError(
+        _decodeData(value[#error], session: session),
+      );
+    } else {
+      futureCompleter.complete(_decodeData(value, session: session));
+    }
+  });
+  session?.addCleanup(onSessionClosed);
+  port.send(futurePort.sendPort);
+  return futureCompleter.future;
+}
+
+dynamic _decodeSpecialMap(Map obj, _IsolateHostSession? session) {
+  final err = JsError._decode(obj);
+  if (err != null) return err;
+  final fn = _IsolateFunction._decode(obj, session: session);
+  if (fn != null) return fn;
+  if (obj.containsKey(#jsFuturePort)) {
+    return _decodeFuturePort(obj[#jsFuturePort] as SendPort, session);
+  }
+  return null;
+}
+
+dynamic _decodeDataIterative(
+  Object root,
+  Map<dynamic, dynamic> activeCache,
+  _IsolateHostSession? session,
+) {
+  final work = <Object?>[]; // triples: (dstContainer, keyOrIndex, srcVal)
+  dynamic allocate(Object container) {
+    final existing = activeCache[container];
+    if (existing != null) return existing;
+    if (container is List) {
+      final dst = List<dynamic>.filled(container.length, null, growable: true);
+      activeCache[container] = dst;
+      for (var i = container.length - 1; i >= 0; i--) {
+        work.add(dst);
+        work.add(i);
+        work.add(container[i]);
+      }
+      return dst;
+    }
+    if (container is Map) {
+      final special = _decodeSpecialMap(container, session);
+      if (special != null) return special;
+      final dst = <dynamic, dynamic>{};
+      activeCache[container] = dst;
+      final entries = container.entries.toList(growable: false);
+      for (var i = entries.length - 1; i >= 0; i--) {
+        work.add(dst);
+        work.add(entries[i].key);
+        work.add(entries[i].value);
+      }
+      return dst;
+    }
+    return container;
+  }
+
+  final rootDst = allocate(root);
+  while (work.isNotEmpty) {
+    final rawVal = work.removeLast();
+    final rawKeyOrIdx = work.removeLast();
+    final dst = work.removeLast();
+    final dynamic decodedVal = (rawVal is List || rawVal is Map)
+        ? allocate(rawVal as Object)
+        : rawVal;
+    if (dst is List) {
+      dst[rawKeyOrIdx as int] = decodedVal;
+    } else if (dst is Map) {
+      final decodedKey = (rawKeyOrIdx is List || rawKeyOrIdx is Map)
+          ? allocate(rawKeyOrIdx as Object)
+          : rawKeyOrIdx;
+      dst[decodedKey] = decodedVal;
+    }
+  }
+  return rootDst;
+}
+
+dynamic _decodeData(
+  dynamic data, {
+  Map<dynamic, dynamic>? cache,
+  _IsolateHostSession? session,
+  int depth = 0,
+}) {
+  if (_isIsolatePrimitive(data)) {
     return data;
   }
   // Copy-on-write fast path: plain Lists/Maps without wire sentinels need no
@@ -214,42 +431,42 @@ dynamic _decodeData(dynamic data, {Map<dynamic, dynamic>? cache}) {
   if (data is List) {
     final activeCache = cache ?? Map<dynamic, dynamic>.identity();
     if (activeCache.containsKey(data)) return activeCache[data];
-    final ret = [];
+    if (depth >= _kIsolateCodecRecLimit) {
+      return _decodeDataIterative(data, activeCache, session);
+    }
+    final ret = List<dynamic>.filled(data.length, null, growable: true);
     activeCache[data] = ret;
     for (int i = 0; i < data.length; ++i) {
-      ret.add(_decodeData(data[i], cache: activeCache));
+      ret[i] = _decodeData(
+        data[i],
+        cache: activeCache,
+        session: session,
+        depth: depth + 1,
+      );
     }
     return ret;
   }
   if (data is Map) {
-    for (final decoder in _decoders) {
-      final decodeObj = decoder(data);
-      if (decodeObj != null) return decodeObj;
-    }
-    if (data.containsKey(#jsFuturePort)) {
-      SendPort port = data[#jsFuturePort];
-      final futurePort = ReceivePort();
-      port.send(futurePort.sendPort);
-      final futureCompleter = Completer();
-      futureCompleter.future.catchError((e) {});
-      futurePort.first.then((value) {
-        futurePort.close();
-        if (value is Map && value.containsKey(#error)) {
-          futureCompleter.completeError(_decodeData(value[#error]));
-        } else {
-          futureCompleter.complete(_decodeData(value));
-        }
-      });
-      return futureCompleter.future;
-    }
+    final special = _decodeSpecialMap(data, session);
+    if (special != null) return special;
     final activeCache = cache ?? Map<dynamic, dynamic>.identity();
     if (activeCache.containsKey(data)) return activeCache[data];
-    final ret = {};
+    if (depth >= _kIsolateCodecRecLimit) {
+      return _decodeDataIterative(data, activeCache, session);
+    }
+    final ret = <dynamic, dynamic>{};
     activeCache[data] = ret;
     for (final entry in data.entries) {
-      ret[_decodeData(entry.key, cache: activeCache)] = _decodeData(
+      ret[_decodeData(
+        entry.key,
+        cache: activeCache,
+        session: session,
+        depth: depth + 1,
+      )] = _decodeData(
         entry.value,
         cache: activeCache,
+        session: session,
+        depth: depth + 1,
       );
     }
     return ret;
@@ -259,35 +476,7 @@ dynamic _decodeData(dynamic data, {Map<dynamic, dynamic>? cache}) {
 
 dynamic _normalizeIsolateError(dynamic error, {JsInterruptReason? reason}) {
   if (error is JsError) {
-    var nextReason = error.interruptReason;
-    if (reason != null && reason != JsInterruptReason.none) {
-      nextReason ??= reason;
-    }
-    final message = error.message;
-    if (nextReason == null) {
-      if (message.contains('InternalError: out of memory')) {
-        nextReason = JsInterruptReason.memoryLimit;
-      } else if (message.contains('InternalError: stack overflow')) {
-        nextReason = JsInterruptReason.stack;
-      }
-    }
-    var nextCode = error.code;
-    var nextCategory = error.category;
-    if (nextCode == null &&
-        (message.contains('could not load module') ||
-            message.contains('Module Not found'))) {
-      nextCode = JsErrorCode.moduleNotFound;
-      nextCategory ??= 'ModuleError';
-    }
-    if (nextReason != error.interruptReason ||
-        nextCode != error.code ||
-        nextCategory != error.category) {
-      return error.copyWith(
-        code: nextCode,
-        category: nextCategory,
-        interruptReason: nextReason,
-      );
-    }
+    return _normalizeJsError(error, reason: reason);
   }
   return error;
 }
@@ -310,6 +499,7 @@ void _runJsIsolate(Map spawnMessage) async {
   final bundleBytes = spawnMessage[#bundle] as Uint8List?;
   final hasRemoteHandler = spawnMessage[#hasModuleHandler] == true;
   JsWebApis workerWebApis = const JsWebApis();
+  final workerSession = _IsolateHostSession();
   final rawWebModuleNames = (spawnMessage[#webApiModules] as List?)
       ?.cast<String>();
   if (rawWebModuleNames != null) {
@@ -324,7 +514,7 @@ void _runJsIsolate(Map spawnMessage) async {
       final rawAllow = spawnMessage[#webApiFetchAllowUrl];
       final allowFn = rawAllow == null
           ? null
-          : _decodeData(rawAllow) as JsInvokable;
+          : _decodeData(rawAllow, session: workerSession) as JsInvokable;
       final timeoutUs = spawnMessage[#webApiFetchConnectionTimeoutUs] as int?;
       fetchOptions = createIsolateFetchOptions(
         allowUrlAsync: allowFn == null
@@ -351,11 +541,11 @@ void _runJsIsolate(Map spawnMessage) async {
       userAgent: userAgent,
     );
   }
-  final QuickJsRuntime qjs;
+  QuickJsRuntime? initQjs;
   final JsModuleBundle? bundle;
   try {
     final timeoutMs = spawnMessage[#timeout] as int?;
-    qjs = QuickJsRuntime(
+    initQjs = QuickJsRuntime(
       stackSize: spawnMessage[#stackSize],
       callTimeout: timeoutMs != null && timeoutMs > 0
           ? Duration(milliseconds: timeoutMs)
@@ -366,7 +556,7 @@ void _runJsIsolate(Map spawnMessage) async {
       hostPromiseRejectionHandler: (reason) {
         sendPort.send({
           #type: #hostPromiseRejection,
-          #reason: _encodeData(reason),
+          #reason: _encodeData(reason, session: workerSession),
         });
       },
       moduleHandler: (name) {
@@ -411,11 +601,19 @@ void _runJsIsolate(Map spawnMessage) async {
         );
       },
     );
-    // Registering the bundle up front means every `import` in it resolves
-    // inside the worker's own context; the module loader above is never reached.
+    // Registering non-entry bundle dependencies up front means every `import`
+    // in the entry resolves inside the worker's context without duplicating
+    // entry registration when evalBundleEntry runs evalBytecode(entry).
     bundle = bundleBytes == null ? null : JsModuleBundle.fromBytes(bundleBytes);
-    bundle?.install(qjs);
+    if (bundle != null) {
+      installModuleBundleDependencies(bundle, initQjs);
+    }
   } catch (e) {
+    workerSession.close();
+    try {
+      initQjs?.dispose();
+    } catch (_) {}
+    releaseIsolateNativeScratch();
     sendPort.send({
       #type: #initError,
       #error: _encodeData(_normalizeIsolateError(e)),
@@ -423,6 +621,8 @@ void _runJsIsolate(Map spawnMessage) async {
     port.close();
     return;
   }
+  final qjs = initQjs;
+  var bundleEntryRegistered = false;
 
   // Publish command port only after runtime & bundle initialization succeeded.
   sendPort.send(port.sendPort);
@@ -474,6 +674,19 @@ void _runJsIsolate(Map spawnMessage) async {
     if (!cancelCompleter.isCompleted) cancelCompleter.complete();
   }
 
+  qjs._setNativeInterruptCallback((reason) {
+    if (reason == JsInterruptReason.executionBudget ||
+        reason == JsInterruptReason.wallDeadline ||
+        reason == JsInterruptReason.cancelled) {
+      final message = reason == JsInterruptReason.wallDeadline
+          ? 'wall deadline exceeded'
+          : (reason == JsInterruptReason.executionBudget
+                ? 'execution budget exceeded'
+                : 'cancelled');
+      triggerCancel(message, reason);
+    }
+  });
+
   Future<dynamic> awaitResult(dynamic rawResult) async {
     if (rawResult is! Future) return rawResult;
     // Prevent late failures on an abandoned Promise from becoming unhandled.
@@ -485,6 +698,27 @@ void _runJsIsolate(Map spawnMessage) async {
       rawResult,
       cancelCompleter.future.then<dynamic>((_) => throw currentCancelError()),
     ]);
+  }
+
+  void replyClosedIfNeeded(dynamic msg) {
+    if (msg is! Map) return;
+    final reqId = msg[#id];
+    final SendPort? msgPort = msg[#port];
+    if (reqId == null && msgPort == null) return;
+    final err = _encodeData(
+      JsError(
+        'JsIsolateRuntime closed',
+        null,
+        JsErrorCode.cancelled,
+        'CancellationError',
+        JsInterruptReason.cancelled,
+      ),
+    );
+    if (reqId != null) {
+      sendPort.send({#type: #reply, #id: reqId, #error: err});
+    } else if (msgPort != null) {
+      msgPort.send({#error: err});
+    }
   }
 
   Future<void> processMessage(dynamic msg) async {
@@ -510,7 +744,7 @@ void _runJsIsolate(Map spawnMessage) async {
       // engine.
       final encodedFns = msg[#functions];
       if (encodedFns != null) {
-        final fns = _decodeData(encodedFns) as Map;
+        final fns = _decodeData(encodedFns, session: workerSession) as Map;
         fns.forEach((k, v) => qjs._setGlobalProperty('$k', v));
       }
       switch (type) {
@@ -520,10 +754,17 @@ void _runJsIsolate(Map spawnMessage) async {
           if (perRunSources is Map) {
             localSources.addAll(perRunSources.cast<String, String>());
           }
+          final rawEvalFlags = (msg[#flag] as int?) ?? kJsEvalFlagGlobal;
+          if (bundle != null &&
+              !bundleEntryRegistered &&
+              rawEvalFlags == kJsEvalFlagModule) {
+            qjs.registerModuleBytecode(bundle.modules[bundle.entry]!);
+            bundleEntryRegistered = true;
+          }
           final raw = qjs._evalRaw(
             msg[#command] as String,
             sourceUrl: msg[#name] as String?,
-            rawEvalFlags: (msg[#flag] as int?) ?? kJsEvalFlagGlobal,
+            rawEvalFlags: rawEvalFlags,
           );
           data = await awaitResult(raw);
           break;
@@ -536,6 +777,7 @@ void _runJsIsolate(Map spawnMessage) async {
           if (bundle == null) {
             throw JsError('JsIsolateRuntime has no module bundle');
           }
+          bundleEntryRegistered = true;
           final raw = qjs.evalBytecode(bundle.modules[bundle.entry]!);
           data = await awaitResult(raw);
           break;
@@ -553,6 +795,7 @@ void _runJsIsolate(Map spawnMessage) async {
         case #close:
           closed = true;
           data = false;
+          workerSession.close();
           _IsolateFunction._disposeAllLocal();
           qjs.stopDispatch();
           try {
@@ -564,9 +807,13 @@ void _runJsIsolate(Map spawnMessage) async {
           break;
       }
       if (reqId != null) {
-        sendPort.send({#type: #reply, #id: reqId, #value: _encodeData(data)});
+        sendPort.send({
+          #type: #reply,
+          #id: reqId,
+          #value: _encodeData(data, session: workerSession),
+        });
       } else if (msgPort != null) {
-        msgPort.send(_encodeData(data));
+        msgPort.send(_encodeData(data, session: workerSession));
       }
     } catch (e) {
       final err = _normalizeIsolateError(
@@ -574,9 +821,13 @@ void _runJsIsolate(Map spawnMessage) async {
         reason: cancelError?.interruptReason ?? interruptHandle?.reason,
       );
       if (reqId != null) {
-        sendPort.send({#type: #reply, #id: reqId, #error: _encodeData(err)});
+        sendPort.send({
+          #type: #reply,
+          #id: reqId,
+          #error: _encodeData(err, session: workerSession),
+        });
       } else if (msgPort != null) {
-        msgPort.send({#error: _encodeData(err)});
+        msgPort.send({#error: _encodeData(err, session: workerSession)});
       }
     }
   }
@@ -624,14 +875,22 @@ void _runJsIsolate(Map spawnMessage) async {
     }
     commandQueue = commandQueue
         .then((_) async {
-          if (closed) return;
+          if (closed) {
+            replyClosedIfNeeded(msg);
+            return;
+          }
           await processMessage(msg);
         })
         .catchError((e) {
           JsLogger.error('JsIsolateRuntime worker command failed', e);
         });
   });
-  await qjs.dispatch();
+  try {
+    await qjs.dispatch();
+  } finally {
+    workerSession.close();
+    releaseIsolateNativeScratch();
+  }
 }
 
 typedef _JsAsyncModuleHandler = Future<String> Function(String name);
@@ -662,6 +921,7 @@ class JsIsolateRuntime {
   bool _pendingInterrupt = false;
   bool _handleFreePending = false;
   bool _deadlineExpired = false;
+  bool _terminalErrorReported = false;
   int _engineGeneration = 0;
   String? _cancelReason;
   JsInterruptReason _lastInterruptReason = JsInterruptReason.none;
@@ -953,6 +1213,19 @@ class JsIsolateRuntime {
     _wallTimer = null;
     _deadlineArmed = false;
     _deadlineExpired = false;
+    // Fail any lingering requests before closing `_port` so no caller can hang.
+    if (_pendingRequests.isNotEmpty ||
+        (_sendPortCompleter != null && !_sendPortCompleter!.isCompleted)) {
+      _failPending(
+        JsError(
+          'JsIsolateRuntime closed',
+          null,
+          JsErrorCode.cancelled,
+          'CancellationError',
+          JsInterruptReason.cancelled,
+        ),
+      );
+    }
     _sendPort = null;
     _sendPortCompleter = null;
     _resolvedSendPort = null;
@@ -1009,15 +1282,27 @@ class JsIsolateRuntime {
       _exitCompleter = null;
       return;
     }
-    if (!_closing && !_terminated && _sendPort != null) {
-      final error = JsError(
-        'JsIsolateRuntime worker exited unexpectedly',
-        null,
-        JsErrorCode.isolateExited,
-        'IsolateError',
-      );
-      _failPending(error);
-      _teardown(freeHandle: true);
+    if (!_closing && !_terminated && !_terminating && _sendPort != null) {
+      final exitGen = _engineGeneration;
+      // Yield one event-loop turn before closing `_port`/`_errorPort` so any
+      // already-enqueued `#initError` or uncaught error message is delivered
+      // instead of being overwritten with a generic `isolateExited` error.
+      Timer.run(() {
+        if (exitGen != _engineGeneration) return;
+        if (_closing || _terminated || _terminating || _sendPort == null) {
+          return;
+        }
+        if (!_terminalErrorReported) {
+          final error = JsError(
+            'JsIsolateRuntime worker exited unexpectedly',
+            null,
+            JsErrorCode.isolateExited,
+            'IsolateError',
+          );
+          _failPending(error);
+        }
+        _teardown(freeHandle: true);
+      });
     }
   }
 
@@ -1035,6 +1320,8 @@ class JsIsolateRuntime {
     _exitPort = exitPort;
     _exitCompleter = exitCompleter;
     _interruptHandle = handle;
+    _handleFreePending = false;
+    _terminalErrorReported = false;
     _engineGeneration++;
     final generation = _engineGeneration;
     if (_pendingInterrupt) {
@@ -1110,6 +1397,7 @@ class JsIsolateRuntime {
       if (generation != _engineGeneration || _terminating || _terminated) {
         return;
       }
+      _terminalErrorReported = true;
       dynamic detail = msg;
       String? stack;
       if (msg is List && msg.isNotEmpty) {
@@ -1168,13 +1456,16 @@ class JsIsolateRuntime {
           final req = reqId == null ? null : _pendingRequests.remove(reqId);
           if (req == null || req.isCompleted) return;
           if (msg.containsKey(#error)) {
-            req.completeError(_decorateError(_decodeData(msg[#error])));
+            req.completeError(
+              _decorateError(_decodeData(msg[#error], session: _hostSession)),
+            );
           } else {
-            req.complete(_decodeData(msg[#value]));
+            req.complete(_decodeData(msg[#value], session: _hostSession));
           }
           break;
         case #initError:
           if (generation != _engineGeneration) return;
+          _terminalErrorReported = true;
           final rawErr = _decodeData(msg[#error]);
           final err = rawErr is JsError
               ? rawErr
@@ -1185,10 +1476,12 @@ class JsIsolateRuntime {
                   'IsolateError',
                 );
           _failPending(err);
+          final exited = _exitCompleter?.isCompleted ?? false;
+          _teardown(freeHandle: exited, closeExitPort: exited);
           break;
         case #hostPromiseRejection:
           try {
-            final err = _decodeData(msg[#reason]);
+            final err = _decodeData(msg[#reason], session: _hostSession);
             if (hostPromiseRejectionHandler != null) {
               hostPromiseRejectionHandler!(err);
             } else {
@@ -1286,10 +1579,14 @@ class JsIsolateRuntime {
   /// Returns `null` when no engine is running (or after disposal/termination).
   Future<JsMemoryUsage?> getMemoryUsage() async {
     final sendPortFuture = _sendPort;
-    if (sendPortFuture == null || _terminated) return null;
+    if (sendPortFuture == null || _terminated || _terminating || _closing) {
+      return null;
+    }
     try {
       final sendPort = await sendPortFuture;
-      if (_terminated || _sendPort == null) return null;
+      if (_terminated || _terminating || _closing || _sendPort == null) {
+        return null;
+      }
       final data = await _sendRequest(sendPort, {#type: #memory});
       if (data is Map) return JsMemoryUsage.fromMap(data);
       return null;
@@ -1332,8 +1629,15 @@ class JsIsolateRuntime {
           );
         }
       } catch (e) {
+        if (_terminated || _terminating) {
+          // terminate() took over while close() was awaiting #close: wait for
+          // termination to finish and complete cleanly.
+          final term = _terminatedFuture;
+          if (term != null) await term;
+          return;
+        }
+        final exited = await _waitForExit(const Duration(seconds: 2));
         if (!_terminated && !_terminating) {
-          final exited = await _waitForExit(const Duration(seconds: 2));
           _teardown(
             freeHandle: exited,
             closeExitPort: exited,

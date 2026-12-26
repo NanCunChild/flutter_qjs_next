@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 
+import 'logger.dart';
 import 'quickjs/quickjs_runtime.dart';
 import 'runtime_base.dart';
 import 'web/web_apis.dart' show JsWebApis;
@@ -67,8 +68,11 @@ class JsRuntimePool {
     this.maxSize = 4,
     this.config = const JsRuntimePoolConfig(),
     JsRuntime Function()? factory,
-  }) : assert(maxSize > 0),
-       _factory = factory;
+  }) : _factory = factory {
+    if (maxSize <= 0) {
+      throw RangeError.value(maxSize, 'maxSize', 'must be > 0');
+    }
+  }
 
   int get size => _all.length;
   int get idleCount => _idle.length;
@@ -96,13 +100,26 @@ class JsRuntimePool {
   Future<JsRuntime> acquire({Duration? timeout}) async {
     if (_disposed) throw StateError('JsRuntimePool is disposed');
 
-    if (_idle.isNotEmpty) {
+    while (_idle.isNotEmpty) {
       final engine = _idle.removeFirst();
+      if (engine.isDisposed) {
+        JsLogger.warning(
+          'JsRuntimePool: discarding disposed idle runtime during acquire',
+        );
+        _destroy(engine);
+        continue;
+      }
       _leased.add(engine);
       return engine;
     }
     if (_all.length < maxSize) {
       final eng = _create();
+      if (_disposed) {
+        try {
+          eng.dispose();
+        } catch (_) {}
+        throw StateError('JsRuntimePool is disposed');
+      }
       _all.add(eng);
       _leased.add(eng);
       return eng;
@@ -123,6 +140,13 @@ class JsRuntimePool {
   }
 
   void _prepareForReuse(JsRuntime engine) {
+    if (engine.isDisposed) {
+      JsLogger.warning(
+        'JsRuntimePool: released runtime is already disposed; discarding',
+      );
+      _destroy(engine);
+      return;
+    }
     switch (config.resetMode) {
       case JsResetMode.none:
         return;
@@ -130,7 +154,11 @@ class JsRuntimePool {
         _resetCount++;
         try {
           engine.softReset();
-        } catch (_) {
+        } catch (e) {
+          JsLogger.warning(
+            'JsRuntimePool: softReset failed; destroying runtime',
+            e,
+          );
           _destroy(engine);
         }
         return;
@@ -138,7 +166,11 @@ class JsRuntimePool {
         _resetCount++;
         try {
           engine.hardReset();
-        } catch (_) {
+        } catch (e) {
+          JsLogger.warning(
+            'JsRuntimePool: hardReset failed; destroying runtime',
+            e,
+          );
           _destroy(engine);
         }
         return;
@@ -162,27 +194,47 @@ class JsRuntimePool {
       throw StateError('Runtime is not currently leased');
     }
     _prepareForReuse(engine);
+    if (_disposed) {
+      try {
+        engine.dispose();
+      } catch (_) {}
+      return;
+    }
     if (!_all.contains(engine)) {
-      // Reset failed and engine was destroyed; try to fill an active waiter.
+      // Reset failed or engine was disposed; try to fill one active waiter.
       while (_waiters.isNotEmpty) {
-        final w = _waiters.first;
-        if (w.isCompleted) {
-          _waiters.removeFirst();
-          continue;
+        if (_disposed) return;
+        final w = _waiters.removeFirst();
+        if (w.isCompleted) continue;
+        if (_all.length >= maxSize) {
+          _waiters.addFirst(w);
+          return;
         }
-        if (_all.length >= maxSize) return;
         final JsRuntime eng;
         try {
           eng = _create();
         } catch (e, st) {
-          // Fail this waiter instead of dropping it: it was already dequeued
-          // in the old code and its acquire() hung forever.
-          _waiters.removeFirst();
-          w.completeError(e, st);
+          if (!w.isCompleted) {
+            w.completeError(e, st);
+          }
+          // Stop creating replacements after a factory failure so one
+          // transient error does not drain unrelated queued waiters.
+          return;
+        }
+        if (_disposed) {
+          try {
+            eng.dispose();
+          } catch (_) {}
+          if (!w.isCompleted) {
+            w.completeError(StateError('JsRuntimePool is disposed'));
+          }
+          return;
+        }
+        _all.add(eng);
+        if (w.isCompleted) {
+          _idle.addLast(eng);
           continue;
         }
-        _waiters.removeFirst();
-        _all.add(eng);
         _leased.add(eng);
         w.complete(eng);
         return;
@@ -190,12 +242,20 @@ class JsRuntimePool {
       return;
     }
     while (_waiters.isNotEmpty) {
+      if (_disposed) {
+        _destroy(engine);
+        return;
+      }
       final w = _waiters.removeFirst();
       if (!w.isCompleted) {
         _leased.add(engine);
         w.complete(engine);
         return;
       }
+    }
+    if (_disposed) {
+      _destroy(engine);
+      return;
     }
     _idle.addLast(engine);
   }

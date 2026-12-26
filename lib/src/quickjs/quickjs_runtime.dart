@@ -114,8 +114,19 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   bool _closing = false;
   bool _needsInitialization = false;
   bool _initializing = false;
+  void Function(JsInterruptReason reason)? _onNativeInterrupt;
+
+  @override
+  bool get isDisposed => _disposed;
 
   bool get _isCallActive => (_opaque?.activeCallDepth ?? 0) > 0;
+
+  void _setNativeInterruptCallback(
+    void Function(JsInterruptReason reason)? cb,
+  ) {
+    _onNativeInterrupt = cb;
+    _opaque?.onNativeInterrupt = cb;
+  }
 
   /// When true (default), [eval] / [evalJson] / [evalBytecode] drain Promise
   /// microtasks via [executePendingJobs] after the call.
@@ -352,6 +363,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     if (_dispatching) {
       opaque?.eventLoopActive = true;
     }
+    opaque?.onNativeInterrupt = _onNativeInterrupt;
     _rt = rt;
     _opaque = opaque;
     final Pointer<JSContext> ctx;
@@ -384,6 +396,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     }
     if (_closing) return;
     _closing = true;
+    bumpRuntimeLifecycleEpoch(this);
     try {
       stopDispatch();
       try {
@@ -437,6 +450,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
         'Cannot hardReset QuickJsRuntime while a JS call is active',
       );
     }
+    bumpRuntimeLifecycleEpoch(this);
     try {
       close();
     } catch (_) {}
@@ -464,6 +478,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
         'Cannot softReset QuickJsRuntime while a JS call is active',
       );
     }
+    bumpRuntimeLifecycleEpoch(this);
     _releaseHostCaches();
     try {
       disposeRuntimeChannelRegistry(this);
@@ -942,6 +957,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
       );
     }
     _disposed = true;
+    bumpRuntimeLifecycleEpoch(this);
     try {
       disposeRuntimeChannelRegistry(this);
     } catch (e) {

@@ -56,6 +56,9 @@ abstract interface class JsRuntime {
   /// Stable unique identifier for this runtime instance.
   String get engineInstanceId;
 
+  /// Whether this runtime has been permanently disposed.
+  bool get isDisposed;
+
   static final Map<String, Map<String, Function(dynamic arg)>>
   _channelFunctionsRegistered = {};
 
@@ -179,6 +182,11 @@ abstract interface class JsRuntime {
 /// Package-internal default implementations shared by concrete [JsRuntime]
 /// implementations such as `QuickJsRuntime`.
 mixin JsRuntimeDefaults implements JsRuntime {
+  int _lifecycleEpoch = 0;
+
+  @override
+  bool get isDisposed => false;
+
   @override
   JsWebApis get webApis => const JsWebApis();
 
@@ -200,6 +208,15 @@ mixin JsRuntimeDefaults implements JsRuntime {
   Future<dynamic> awaitPromise(Object? value, {Duration? timeout}) async {
     if (value is! Future) return value;
 
+    final startEpoch = _lifecycleEpoch;
+    if (isDisposed) {
+      throw StateError('JsRuntime is disposed');
+    }
+
+    final abortCompleter = Completer<dynamic>();
+    // Prevent unhandled zone errors if `value` settles first.
+    abortCompleter.future.catchError((_) {});
+
     var completed = false;
     Timer? pumpTimer;
     void stopPumping() {
@@ -208,13 +225,36 @@ mixin JsRuntimeDefaults implements JsRuntime {
       pumpTimer = null;
     }
 
+    bool checkAborted() {
+      if (isDisposed || _lifecycleEpoch != startEpoch) {
+        stopPumping();
+        if (!abortCompleter.isCompleted) {
+          abortCompleter.completeError(
+            StateError(
+              isDisposed
+                  ? 'JsRuntime was disposed while awaiting Promise'
+                  : 'JsRuntime was reset or closed while awaiting Promise',
+            ),
+          );
+        }
+        return true;
+      }
+      return false;
+    }
+
     void schedulePump() {
       if (completed || pumpTimer != null) return;
+      if (checkAborted()) return;
       pumpTimer = Timer(const Duration(milliseconds: 4), () {
         pumpTimer = null;
         if (completed) return;
-        executePendingJobs();
-        if (!completed) {
+        if (checkAborted()) return;
+        try {
+          executePendingJobs();
+        } catch (_) {
+          if (checkAborted()) return;
+        }
+        if (!completed && !checkAborted()) {
           schedulePump();
         }
       });
@@ -229,16 +269,17 @@ mixin JsRuntimeDefaults implements JsRuntime {
       value.then<void>((_) => stopPumping(), onError: (_) => stopPumping()),
     );
     scheduleMicrotask(() {
-      if (!completed) {
+      if (!completed && !checkAborted()) {
         executePendingJobs();
-        if (!completed) schedulePump();
+        if (!completed && !checkAborted()) schedulePump();
       }
     });
 
     try {
+      final race = Future.any<dynamic>([value, abortCompleter.future]);
       final Future<dynamic> awaited = timeout != null
-          ? value.timeout(timeout)
-          : value;
+          ? race.timeout(timeout)
+          : race;
       return await awaited;
     } finally {
       stopPumping();
@@ -306,4 +347,10 @@ Map<String, Function(dynamic arg)>? runtimeChannelRegistry(JsRuntime runtime) =>
 
 void disposeRuntimeChannelRegistry(JsRuntime runtime) {
   JsRuntime._channelFunctionsRegistered.remove(runtime.engineInstanceId);
+}
+
+/// Package-internal helper called when a runtime closes, resets, or disposes
+/// so any pending [JsRuntimeDefaults.awaitPromise] pump stops promptly.
+void bumpRuntimeLifecycleEpoch(JsRuntimeDefaults runtime) {
+  runtime._lifecycleEpoch++;
 }

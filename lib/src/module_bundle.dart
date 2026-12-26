@@ -94,7 +94,10 @@ final class JsModuleBundle {
     } finally {
       scratch.dispose();
     }
-    final bundle = JsModuleBundle(entry: entry, modules: modules);
+    final bundle = JsModuleBundle(
+      entry: entry,
+      modules: Map<String, Uint8List>.unmodifiable(modules),
+    );
     if (verify) bundle.verify();
     return bundle;
   }
@@ -142,11 +145,12 @@ final class JsModuleBundle {
     runtime.registerModuleBytecode(entryBytecode, resolve: resolveEntry);
   }
 
-  /// [install] the bundle and evaluate its entry module directly, returning
-  /// the entry evaluation result (typically a `Future` representing the ES
-  /// module evaluation Promise) and throwing [JsError] on failure.
+  /// [install] the bundle's dependencies and evaluate its entry module
+  /// directly (without registering [entry] twice), returning the entry
+  /// evaluation result (typically a `Future` representing the ES module
+  /// evaluation Promise) and throwing [JsError] on failure.
   dynamic eval(JsRuntime runtime) {
-    install(runtime);
+    installModuleBundleDependencies(this, runtime);
     return runtime.evalBytecode(modules[entry]!);
   }
 
@@ -232,11 +236,38 @@ final class JsModuleBundle {
         takeBytes(takeUint32('bytecode length'), 'bytecode'),
       );
     }
-    return JsModuleBundle(entry: entry, modules: modules);
+    if (offset != bytes.length) {
+      throw FormatException(
+        'JsModuleBundle: trailing garbage (${bytes.length - offset} bytes)',
+      );
+    }
+    if (!modules.containsKey(entry)) {
+      throw FormatException(
+        'JsModuleBundle: entry module "$entry" is missing from modules',
+      );
+    }
+    return JsModuleBundle(
+      entry: entry,
+      modules: Map<String, Uint8List>.unmodifiable(modules),
+    );
   }
 
   @override
   String toString() =>
       'JsModuleBundle(entry: $entry, modules: ${modules.length}, '
       'bytes: ${modules.values.fold<int>(0, (sum, b) => sum + b.length)})';
+}
+
+/// Package-internal helper that registers only non-entry dependency modules of
+/// [bundle] into [runtime] so evaluating [bundle.entry] via `evalBytecode`
+/// does not register the entry module twice.
+void installModuleBundleDependencies(JsModuleBundle bundle, JsRuntime runtime) {
+  final entryBytecode = bundle.modules[bundle.entry];
+  if (entryBytecode == null) {
+    throw ArgumentError.value(bundle.entry, 'entry', 'entry module is missing');
+  }
+  bundle.modules.forEach((name, bytecode) {
+    if (name == bundle.entry) return;
+    runtime.registerModuleBytecode(bytecode);
+  });
 }

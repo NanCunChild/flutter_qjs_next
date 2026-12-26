@@ -446,8 +446,23 @@ class _IsolateHostSession {
   JsInterruptReason cancelReason = JsInterruptReason.cancelled;
   String cancelMessage = 'host call cancelled';
   final Completer<void> _closed = Completer<void>();
+  final Set<void Function()> _cleanups = {};
 
   Future<void> get closedFuture => _closed.future;
+
+  void addCleanup(void Function() fn) {
+    if (closed) {
+      try {
+        fn();
+      } catch (_) {}
+      return;
+    }
+    _cleanups.add(fn);
+  }
+
+  void removeCleanup(void Function() fn) {
+    _cleanups.remove(fn);
+  }
 
   void close({
     JsInterruptReason reason = JsInterruptReason.cancelled,
@@ -461,6 +476,15 @@ class _IsolateHostSession {
     }
     closed = true;
     if (!_closed.isCompleted) _closed.complete();
+    if (_cleanups.isNotEmpty) {
+      final snapshot = List<void Function()>.of(_cleanups);
+      _cleanups.clear();
+      for (final fn in snapshot) {
+        try {
+          fn();
+        } catch (_) {}
+      }
+    }
   }
 
   JsError cancelledError([String? fallbackMessage]) => JsError(
@@ -481,7 +505,12 @@ class _IsolateFunction extends JsInvokable implements _IsolateEncodable {
   SendPort? _port;
   JsInvokable? _invokable;
   _IsolateHostSession? _session;
-  _IsolateFunction._fromId(this._isolateId, this._port);
+  _IsolateHostSession? _remoteSession;
+  _IsolateFunction._fromId(
+    this._isolateId,
+    this._port, {
+    _IsolateHostSession? remoteSession,
+  }) : _remoteSession = remoteSession;
 
   static int _nextLocalId = 1;
 
@@ -505,6 +534,7 @@ class _IsolateFunction extends JsInvokable implements _IsolateEncodable {
         final body = msg[#msg];
         final isControl = body == #dup || body == #free || body == #destroy;
         final handler = _handlers[msg[#handler]];
+        final session = handler?._session;
         try {
           if (handler == null) {
             if (isControl) {
@@ -514,14 +544,22 @@ class _IsolateFunction extends JsInvokable implements _IsolateEncodable {
             throw JsError('handler released');
           }
           if (isControl) {
-            final ret = _encodeData(await handler._handle(body));
+            final ret = _encodeData(
+              await handler._handle(body),
+              session: session,
+            );
             if (msgPort != null) msgPort.send(ret);
             return;
           }
-          final ret = _encodeData(await handler._handle(body));
+          final ret = _encodeData(
+            await handler._handle(body),
+            session: session,
+          );
           if (msgPort != null) msgPort.send(ret);
         } catch (e) {
-          if (msgPort != null) msgPort.send({#error: _encodeData(e)});
+          if (msgPort != null) {
+            msgPort.send({#error: _encodeData(e, session: session)});
+          }
         }
       });
     }
@@ -531,14 +569,51 @@ class _IsolateFunction extends JsInvokable implements _IsolateEncodable {
   Future<dynamic> _send(dynamic msg) async {
     final port = _port;
     if (port == null) return _handle(msg);
-    final evaluatePort = ReceivePort();
-    port.send({#handler: _isolateId, #msg: msg, #port: evaluatePort.sendPort});
-    final result = await evaluatePort.first;
-    evaluatePort.close();
-    if (result is Map && result.containsKey(#error)) {
-      throw _decodeData(result[#error]);
+    final remoteSession = _remoteSession;
+    if (remoteSession != null && remoteSession.closed) {
+      throw remoteSession.cancelledError('JsIsolateRuntime closed');
     }
-    return _decodeData(result);
+    final evaluatePort = ReceivePort();
+    final completer = Completer<dynamic>();
+    late final StreamSubscription<dynamic> sub;
+    late final void Function() onSessionClosed;
+    var done = false;
+    void finishClose({bool cancelled = false}) {
+      if (done) return;
+      done = true;
+      remoteSession?.removeCleanup(onSessionClosed);
+      sub.cancel();
+      evaluatePort.close();
+      if (cancelled && !completer.isCompleted) {
+        completer.completeError(
+          remoteSession?.cancelledError('JsIsolateRuntime closed') ??
+              JsError(
+                'JsIsolateRuntime closed',
+                null,
+                JsErrorCode.cancelled,
+                'CancellationError',
+                JsInterruptReason.cancelled,
+              ),
+        );
+      }
+    }
+
+    onSessionClosed = () => finishClose(cancelled: true);
+
+    sub = evaluatePort.listen((result) {
+      finishClose();
+      if (completer.isCompleted) return;
+      if (result is Map && result.containsKey(#error)) {
+        completer.completeError(
+          _decodeData(result[#error], session: remoteSession),
+        );
+      } else {
+        completer.complete(_decodeData(result, session: remoteSession));
+      }
+    });
+    remoteSession?.addCleanup(onSessionClosed);
+    port.send({#handler: _isolateId, #msg: msg, #port: evaluatePort.sendPort});
+    return completer.future;
   }
 
   static void _closeInvokeHandlerIfIdle() {
@@ -594,8 +669,8 @@ class _IsolateFunction extends JsInvokable implements _IsolateEncodable {
         _destroy();
         return null;
     }
-    final List args = _decodeData(msg[#args]);
-    final thisVal = _decodeData(msg[#thisVal]);
+    final List args = _decodeData(msg[#args], session: _session);
+    final thisVal = _decodeData(msg[#thisVal], session: _session);
     final session = _session;
     if (session == null) {
       return _invokable?.invoke(args, thisVal);
@@ -621,14 +696,18 @@ class _IsolateFunction extends JsInvokable implements _IsolateEncodable {
 
   @override
   Future invoke(List args, [thisVal]) async {
-    final List dArgs = _encodeData(args);
-    final dThisVal = _encodeData(thisVal);
+    final List dArgs = _encodeData(args, session: _remoteSession);
+    final dThisVal = _encodeData(thisVal, session: _remoteSession);
     return _send({#args: dArgs, #thisVal: dThisVal});
   }
 
-  static _IsolateFunction? _decode(Map obj) {
+  static _IsolateFunction? _decode(Map obj, {_IsolateHostSession? session}) {
     if (obj.containsKey(#jsFunctionPort)) {
-      return _IsolateFunction._fromId(obj[#jsFunctionId], obj[#jsFunctionPort]);
+      return _IsolateFunction._fromId(
+        obj[#jsFunctionId],
+        obj[#jsFunctionPort],
+        remoteSession: session,
+      );
     }
     return null;
   }

@@ -579,6 +579,9 @@ void main() {
 
 class _FailingResetRuntime implements JsRuntime {
   @override
+  bool get isDisposed => false;
+
+  @override
   void softReset() => throw StateError('reset failed');
 
   @override
