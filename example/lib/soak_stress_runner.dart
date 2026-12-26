@@ -84,7 +84,10 @@ import 'package:flutter_qjs_next/flutter_qjs_next.dart';
 //   --dart-define=SOAK_DUMP_DIR=soak_dumps
 //   --dart-define=SOAK_SEED=1
 //   --dart-define=SOAK_PROFILE=all
+//   --dart-define=SOAK_RESET_MODE=none|soft|hard
 //   --dart-define=SOAK_WEB=core|none|standard|fetch
+//   --dart-define=SOAK_COOLDOWN_SEC=15
+//   --dart-define=SOAK_FETCH_STUB=1
 //   --dart-define=SOAK_MAX_FD_GROWTH=128
 //   --dart-define=SOAK_MAX_DART_REFS=512
 //   --dart-define=SOAK_MAX_ENGINE_HEAP_MB=16
@@ -107,7 +110,8 @@ class SoakStressConfig {
     this.metricsInterval = const Duration(seconds: 5),
     this.seed = 1,
     this.dumpDir = 'soak_dumps',
-    this.resetOnRelease = true,
+    bool? resetOnRelease,
+    JsResetMode? resetMode,
     this.memoryLimitBytes = kDefaultJsMemoryLimit,
     this.timeoutMs = 5000,
     this.failOnFirstError = true,
@@ -120,7 +124,8 @@ class SoakStressConfig {
     this.maxEngineHeapBytes = 16 * 1024 * 1024,
     this.fetchStub = false,
     this.cooldown = Duration.zero,
-  });
+  }) : resetMode = resetMode ??
+            ((resetOnRelease ?? true) ? JsResetMode.hard : JsResetMode.none);
 
   /// Wall-clock run length (target ≥ 1h for real burn-in).
   final Duration duration;
@@ -139,7 +144,8 @@ class SoakStressConfig {
 
   final int seed;
   final String dumpDir;
-  final bool resetOnRelease;
+  final JsResetMode resetMode;
+  bool get resetOnRelease => resetMode != JsResetMode.none;
   final int memoryLimitBytes;
   final int timeoutMs;
   final bool failOnFirstError;
@@ -153,9 +159,11 @@ class SoakStressConfig {
   /// Legacy: all, tiny, no_typed_array, dart_to_js, js_to_dart, typed_array.
   /// Web APIs: web_core, web_url, web_encoding, web_blob, web_streams,
   /// web_crypto, web_fetch, web_all, mixed_all.
+  /// v2.2.1+ hot paths: host_callbacks, wire_nested, eval_cache_churn, vm_hot,
+  /// isolate_churn, v2_all.
   final String workloadProfile;
 
-  /// Web API level installed in pooled engines: none, core, web, fetch.
+  /// Web API level installed in pooled engines: none, core, standard, fetch.
   final String webApiLevel;
 
   /// Fail when open file descriptors exceed baseline + this (0 = disabled).
@@ -204,7 +212,7 @@ class SoakStressConfig {
       'Linux: gcore <pid> or ulimit -c unlimited before re-run; '
       'gdb -p <pid> if process still alive after dump.';
 
-  static SoakStressConfig fromEnvironment() {
+  static SoakStressConfig fromEnvironment({String? defaultDumpDir}) {
     // String.fromEnvironment only sees --dart-define when the name is a
     // compile-time constant literal (not a runtime [key] parameter).
     int parseInt(String s, int fallback) => s.isEmpty ? fallback : int.parse(s);
@@ -217,10 +225,28 @@ class SoakStressConfig {
       'SOAK_PROFILE',
       defaultValue: 'all',
     );
-    final dumpDir = const String.fromEnvironment(
-      'SOAK_DUMP_DIR',
-      defaultValue: 'soak_dumps',
+    final dumpDir = const String.fromEnvironment('SOAK_DUMP_DIR');
+    final resetModeRaw = const String.fromEnvironment('SOAK_RESET_MODE');
+    final resetOnReleaseRaw = const String.fromEnvironment(
+      'SOAK_RESET_ON_RELEASE',
     );
+    final JsResetMode resolvedResetMode;
+    if (resetModeRaw.isNotEmpty) {
+      resolvedResetMode = switch (resetModeRaw) {
+        'none' || 'off' || '0' => JsResetMode.none,
+        'soft' => JsResetMode.soft,
+        'hard' || 'on' || '1' => JsResetMode.hard,
+        _ => throw ArgumentError.value(
+            resetModeRaw,
+            'SOAK_RESET_MODE',
+            'expected none, soft, or hard',
+          ),
+      };
+    } else {
+      resolvedResetMode = parseInt(resetOnReleaseRaw, 1) != 0
+          ? JsResetMode.hard
+          : JsResetMode.none;
+    }
     final web = const String.fromEnvironment('SOAK_WEB');
     final workers = parseInt(const String.fromEnvironment('SOAK_WORKERS'), 16);
     // In-flight fetch sockets scale with concurrency, so the default ceiling
@@ -234,10 +260,8 @@ class SoakStressConfig {
           parseInt(const String.fromEnvironment('SOAK_OPS_PER_BURST'), 8),
       metricsInterval: Duration(seconds: metricsSec),
       seed: parseInt(const String.fromEnvironment('SOAK_SEED'), 1),
-      dumpDir: dumpDir.isEmpty ? 'soak_dumps' : dumpDir,
-      resetOnRelease:
-          parseInt(const String.fromEnvironment('SOAK_RESET_ON_RELEASE'), 1) !=
-              0,
+      dumpDir: dumpDir.isEmpty ? (defaultDumpDir ?? 'soak_dumps') : dumpDir,
+      resetMode: resolvedResetMode,
       memoryLimitBytes:
           parseInt(const String.fromEnvironment('SOAK_MEMORY_LIMIT_MB'), 64) *
               1024 *
@@ -297,13 +321,14 @@ class SoakStressConfig {
     );
   }
 
-  static const _fetchProfiles = {'web_fetch', 'web_all', 'mixed_all'};
+  static const _fetchProfiles = <String>{'web_fetch', 'web_all', 'mixed_all'};
 
   @override
   String toString() =>
       'SoakStressConfig(duration=$duration poolSize=$poolSize workers=$workers '
       'opsPerBurst=$opsPerBurst seed=$seed dumpDir=$dumpDir '
-      'resetOnRelease=$resetOnRelease memoryLimit=$memoryLimitBytes '
+      'resetMode=${resetMode.name} resetOnRelease=$resetOnRelease '
+      'memoryLimit=$memoryLimitBytes '
       'timeoutMs=$timeoutMs failFast=$failOnFirstError '
       'maxRssGrowth=$maxRssGrowthFactor profile=$workloadProfile '
       'web=$webApiLevel fetchStub=$fetchStub cooldown=$cooldown '
@@ -377,6 +402,12 @@ enum _OpKind {
   promiseMicrotask,
   createDisposeEngine,
   runGcSample,
+  // v2.2.1+ hot paths & isolate lifecycle
+  hostCallbacks,
+  wireNested,
+  evalCacheChurn,
+  vmHot,
+  isolateChurn,
   // Web APIs (L0)
   webTimers,
   webStructuredClone,
@@ -427,7 +458,7 @@ Future<SoakStressResult> runSoakStress({
     config: JsRuntimePoolConfig(
       callTimeout: Duration(milliseconds: cfg.timeoutMs),
       memoryLimit: cfg.memoryLimitBytes,
-      resetMode: cfg.resetOnRelease ? JsResetMode.hard : JsResetMode.none,
+      resetMode: cfg.resetMode,
       webApis: cfg.webApis,
     ),
   );
@@ -452,8 +483,9 @@ Future<SoakStressResult> runSoakStress({
       'profile ${cfg.workloadProfile} needs SOAK_WEB=fetch',
     );
   }
-  final server =
+  final serverHandle =
       cfg.fetchEnabled && !cfg.fetchStub ? await _startSoakServer() : null;
+  final server = serverHandle?.server;
   final env = _WebEnv(config: cfg, server: server);
   if (server != null) emit('soak http server: ${env.baseUrl}');
   // console.* ops would otherwise flood the log; warnings and errors stay on.
@@ -472,7 +504,7 @@ Future<SoakStressResult> runSoakStress({
   };
   final metricsFile = File('${cfg.dumpDir}/soak_metrics.jsonl');
   metricsFile.parent.createSync(recursive: true);
-  final metricsSink = metricsFile.openWrite(mode: FileMode.append);
+  final metricsSink = metricsFile.openWrite(mode: FileMode.write);
   emit('soak diagnostics: ${metricsFile.path} (JSONL)');
   Object? firstError;
   StackTrace? firstStack;
@@ -540,6 +572,7 @@ Future<SoakStressResult> runSoakStress({
         'bridge': readBridgeStatsReport().toJson(),
         'opCounts': Map<String, int>.from(opCounts),
         'profile': cfg.workloadProfile,
+        'resetMode': cfg.resetMode.name,
         'resetOnRelease': cfg.resetOnRelease,
       };
       metricsSink.writeln(jsonEncode(sample));
@@ -631,7 +664,7 @@ Future<SoakStressResult> runSoakStress({
       try {
         await pool.withRuntime((js) async {
           for (var i = 0; i < cfg.opsPerBurst; i++) {
-            if (aborted) return;
+            if (aborted || (i > 0 && !DateTime.now().isBefore(stopAt))) return;
             final kind = _pickOp(rng, cfg.workloadProfile);
             final tag = 'w$id/${kind.name}';
             opLog.add(tag);
@@ -650,7 +683,9 @@ Future<SoakStressResult> runSoakStress({
 
   int? rssAfterCooldown;
   try {
-    await Future.wait(List.generate(cfg.workers, worker));
+    await Future.wait<void>(
+      List<Future<void>>.generate(cfg.workers, worker),
+    );
 
     if (!aborted && cfg.cooldown > Duration.zero) {
       emit('soak cooldown: ${cfg.cooldown}');
@@ -721,9 +756,9 @@ Future<SoakStressResult> runSoakStress({
       emit('pool.dispose error: $e\n$st');
     }
     JsLogger.level = previousLogLevel;
-    if (server != null) {
+    if (serverHandle != null) {
       try {
-        await server.close(force: true);
+        await serverHandle.close();
       } catch (e) {
         emit('soak http server close: $e');
       }
@@ -821,6 +856,18 @@ _OpKind _pickOp(Random rng, String profile) {
       return nonTyped[rng.nextInt(nonTyped.length)];
     case 'all':
       break;
+    case 'host_callbacks':
+      return _OpKind.hostCallbacks;
+    case 'wire_nested':
+      return _OpKind.wireNested;
+    case 'eval_cache_churn':
+      return _OpKind.evalCacheChurn;
+    case 'vm_hot':
+      return _OpKind.vmHot;
+    case 'isolate_churn':
+      return _OpKind.isolateChurn;
+    case 'v2_all':
+      return _pickV2Op(rng);
     case 'web_core':
       return _webCoreOps[rng.nextInt(_webCoreOps.length)];
     case 'web_url':
@@ -844,9 +891,10 @@ _OpKind _pickOp(Random rng, String profile) {
         profile,
         'SOAK_PROFILE',
         'expected all, tiny, no_typed_array, dart_to_js, js_to_dart, '
-            'typed_array, web_core, web_url, web_encoding, web_blob, '
-            'web_streams, web_crypto, web_fetch, web_all, mixed_all, '
-            'or op:<opName>',
+            'typed_array, host_callbacks, wire_nested, eval_cache_churn, '
+            'vm_hot, isolate_churn, v2_all, web_core, web_url, web_encoding, '
+            'web_blob, web_streams, web_crypto, web_fetch, web_all, '
+            'mixed_all, or op:<opName>',
       );
   }
   final r = rng.nextInt(100);
@@ -861,6 +909,15 @@ _OpKind _pickOp(Random rng, String profile) {
   if (r < 93) return _OpKind.promiseMicrotask;
   if (r < 97) return _OpKind.createDisposeEngine;
   return _OpKind.runGcSample;
+}
+
+_OpKind _pickV2Op(Random rng) {
+  final r = rng.nextInt(100);
+  if (r < 24) return _OpKind.hostCallbacks;
+  if (r < 48) return _OpKind.wireNested;
+  if (r < 70) return _OpKind.evalCacheChurn;
+  if (r < 92) return _OpKind.vmHot;
+  return _OpKind.isolateChurn;
 }
 
 const _webCoreOps = <_OpKind>[
@@ -891,6 +948,19 @@ _OpKind _pickWebOp(Random rng) {
   if (r < 96) return _fetchOps[rng.nextInt(_fetchOps.length)];
   return _OpKind.createDisposeWebEngine;
 }
+
+int _evalChurnNonce = 0;
+
+const List<(String, int)> _hotEvalScripts = <(String, int)>[
+  ('(() => { const x = 21; return x * 2; })()', 42),
+  ('((a, b) => a * b + 7)(6, 5)', 37),
+  ('[1, 2, 3, 4, 5].reduce((s, v) => s + v, 0)', 15),
+  ('({ k: "hot", v: 99 }).v', 99),
+  ('Math.imul(13, 7) + 9', 100),
+  ('"flutter_qjs_next".length * 3', 48),
+  ('(() => { let s = 0; for (let i = 1; i <= 8; i++) s += i; return s; })()', 36),
+  ('(1 << 10) - 24', 1000),
+];
 
 Future<void> _runOp(
   JsRuntime js,
@@ -927,7 +997,9 @@ Future<void> _runOp(
       try {
         final m = <String, dynamic>{'a': 1, 'b': 'two', 'c': true};
         final out = fn.invoke([m]);
-        if (out is! Map) throw StateError('$tag map not Map: $out');
+        if (out is! Map<dynamic, dynamic>) {
+          throw StateError('$tag map not Map: $out');
+        }
       } finally {
         fn.dispose();
       }
@@ -955,13 +1027,13 @@ Future<void> _runOp(
     case _OpKind.evaluateJsonArray:
       final n = 50 + rng.nextInt(200);
       final v = js.evalJson('Array.from({length:$n},(_,i)=>i)');
-      if (v is! List || v.length != n) {
+      if (v is! List<dynamic> || v.length != n) {
         throw StateError('$tag evaluateJsonArray: $v');
       }
     case _OpKind.evaluateFullArray:
       final n = 20 + rng.nextInt(80);
       final v = js.eval('Array.from({length:$n},(_,i)=>i)');
-      if (v is! List || v.length != n) {
+      if (v is! List<dynamic> || v.length != n) {
         throw StateError('$tag evaluateFull type/len: $v');
       }
     case _OpKind.promiseMicrotask:
@@ -1004,6 +1076,12 @@ Future<void> _runOp(
       if (m != null && m.memoryUsedSize < 0) {
         throw StateError('$tag memoryUsage negative');
       }
+    case _OpKind.hostCallbacks:
+    case _OpKind.wireNested:
+    case _OpKind.evalCacheChurn:
+    case _OpKind.vmHot:
+    case _OpKind.isolateChurn:
+      await _runV2Op(js, kind, rng, tag, env);
     case _OpKind.webTimers:
     case _OpKind.webStructuredClone:
     case _OpKind.webConsole:
@@ -1022,6 +1100,308 @@ Future<void> _runOp(
     case _OpKind.fetchAbandoned:
     case _OpKind.createDisposeWebEngine:
       await _runWebOp(js, kind, rng, tag, env);
+  }
+}
+
+Future<void> _runV2Op(
+  JsRuntime js,
+  _OpKind kind,
+  Random rng,
+  String tag,
+  _WebEnv env,
+) async {
+  final seed = rng.nextInt(1 << 20);
+  switch (kind) {
+    case _OpKind.hostCallbacks:
+      var getterSeen = 0;
+      var fnResult = 0;
+      var bytesLen = 0;
+      final driver = js.eval(r'''
+        (cb, seed) => {
+          let getterCalls = 0;
+          const u8 = new Uint8Array(1024 + (seed % 1024));
+          u8[0] = seed & 0xff;
+          u8[u8.length - 1] = (seed >>> 8) & 0xff;
+          const res = cb(
+            seed & 0x7fffffff,
+            'cb-中文-😀-' + (seed & 0xff),
+            { a: seed & 0xff, list: [1, 'two', true], sub: { ok: true } },
+            u8,
+            {
+              get g() { getterCalls++; return 19; },
+              fn: (x) => x * 3 + 1,
+            },
+          );
+          if (u8.byteLength === 0 || u8[0] !== (seed & 0xff)) {
+            throw new Error('caller Uint8Array detached or corrupted');
+          }
+          if (getterCalls !== 1) {
+            throw new Error('expected getterCalls === 1, got ' + getterCalls);
+          }
+          return res;
+        }
+      ''') as JsInvokable;
+      try {
+        final dynamic out = driver.invoke(<Object?>[
+          (
+            dynamic n,
+            dynamic s,
+            dynamic obj,
+            dynamic bytes,
+            dynamic mixed,
+          ) {
+            if (n != (seed & 0x7fffffff)) {
+              throw StateError('$tag int mismatch: $n');
+            }
+            if (s is! String || !s.startsWith('cb-中文-😀-')) {
+              throw StateError('$tag string mismatch: $s');
+            }
+            if (obj is! Map<dynamic, dynamic> || obj['a'] != (seed & 0xff)) {
+              throw StateError('$tag map mismatch: $obj');
+            }
+            if (bytes is! Uint8List ||
+                bytes[0] != (seed & 0xff) ||
+                bytes[bytes.length - 1] != ((seed >> 8) & 0xff)) {
+              throw StateError('$tag Uint8List mismatch: $bytes');
+            }
+            bytesLen = bytes.length;
+            if (mixed is! Map<dynamic, dynamic>) {
+              throw StateError('$tag mixed not Map: $mixed');
+            }
+            getterSeen = mixed['g'] as int;
+            final fn = mixed['fn'] as JsInvokable;
+            fnResult = fn.invoke(<Object?>[13]) as int;
+            return bytesLen + getterSeen + fnResult;
+          },
+          seed,
+        ]);
+        if (getterSeen != 19 || fnResult != 40 || out != bytesLen + 59) {
+          throw StateError('$tag hostCallbacks bad result: $out');
+        }
+      } finally {
+        driver.dispose();
+      }
+      if ((seed & 31) == 0) {
+        js.runGC();
+      }
+
+    case _OpKind.wireNested:
+      final dataLen = 4096 + (seed % 4096);
+      final dynamic out = _evalSync(
+        js,
+        '''
+        const data = new Uint8Array($dataLen);
+        data[0] = ${seed & 0xff};
+        data[$dataLen - 1] = ${(seed >> 8) & 0xff};
+        const f64 = new Float64Array([1.5, -2.25, ${seed & 0xfff}]);
+        const i32 = new Int32Array([-7, 42, $seed]);
+        const u16Backing = new Uint16Array([10, 20, 30, 40, 50, 60]);
+        const u16 = u16Backing.subarray(2, 5);
+        const rope = 'rope-' + '中文🚀✨'.repeat(32) + '-$seed';
+        const shared = { tag: 'dag', seed: $seed };
+        const root = { data, f64, i32, u16, rope, left: shared, right: shared };
+        const cycle = { label: 'cycle', root };
+        cycle.self = cycle;
+        root.cycle = cycle;
+        return root;
+      ''',
+        tag,
+      );
+      if (out is! Map<dynamic, dynamic>) {
+        throw StateError('$tag wireNested expected Map: $out');
+      }
+      final data = out['data'];
+      if (data is! Uint8List ||
+          data.length != dataLen ||
+          data[0] != (seed & 0xff) ||
+          data[dataLen - 1] != ((seed >> 8) & 0xff)) {
+        throw StateError('$tag wireNested Uint8List corrupted');
+      }
+      final f64 = out['f64'];
+      final i32 = out['i32'];
+      final u16 = out['u16'];
+      if (f64 is! Float64List ||
+          f64.length != 3 ||
+          f64[0] != 1.5 ||
+          f64[2] != (seed & 0xfff).toDouble()) {
+        throw StateError('$tag wireNested Float64List mismatch: $f64');
+      }
+      if (i32 is! Int32List || i32.length != 3 || i32[2] != seed) {
+        throw StateError('$tag wireNested Int32List mismatch: $i32');
+      }
+      if (u16 is! Uint16List ||
+          u16.length != 3 ||
+          u16[0] != 30 ||
+          u16[2] != 50) {
+        throw StateError('$tag wireNested Uint16List view mismatch: $u16');
+      }
+      final rope = out['rope'];
+      if (rope is! String ||
+          !rope.startsWith('rope-中文🚀✨') ||
+          !rope.endsWith('-$seed')) {
+        throw StateError('$tag wireNested rope string corrupted');
+      }
+      final cycle = out['cycle'];
+      if (cycle is! Map<dynamic, dynamic> ||
+          !identical(cycle['root'], out) ||
+          !identical(cycle['self'], cycle) ||
+          !identical(out['left'], out['right'])) {
+        throw StateError('$tag wireNested cycle/DAG identity broken');
+      }
+
+    case _OpKind.evalCacheChurn:
+      for (var k = 0; k < 2; k++) {
+        final (script, expected) =
+            _hotEvalScripts[(seed + k) % _hotEvalScripts.length];
+        final hotVal = js.eval(script);
+        if (hotVal != expected) {
+          throw StateError(
+            '$tag evalCacheChurn hot mismatch: $hotVal != $expected',
+          );
+        }
+        final nonce = ++_evalChurnNonce;
+        final delta = (seed + k) & 0xfff;
+        final uniqueVal = js.eval(
+          '/* churn:$nonce */ ((x) => x + $delta)(17)',
+        );
+        if (uniqueVal != 17 + delta) {
+          throw StateError('$tag evalCacheChurn unique mismatch: $uniqueVal');
+        }
+      }
+
+    case _OpKind.vmHot:
+      final s = seed & 0x3ff;
+      final dynamic sums = _evalSync(
+        js,
+        '''
+        const n = 256;
+        const i32 = new Int32Array(n);
+        for (let i = 0; i < n; i++) {
+          i32[i] = (i * 17 + $s) | 0;
+        }
+        let taSum = 0;
+        for (let i = 0; i < n; i++) {
+          taSum = (taSum + i32[i]) | 0;
+        }
+        const stack = [];
+        for (let i = 0; i < 128; i++) stack.push(i + $s);
+        let popSum = 0;
+        while (stack.length > 0) popSum += stack.pop();
+        const dict = { a: 0, b: 0, c: 0, d: 0 };
+        const keys = ['a', 'b', 'c', 'd'];
+        for (let i = 0; i < 128; i++) {
+          dict[keys[i & 3]]++;
+        }
+        const map = new Map();
+        for (let i = 0; i < 64; i++) map.set(i, i * 3 + $s);
+        let mapSum = 0;
+        for (let i = 0; i < 64; i++) mapSum += map.get(i);
+        if (dict.a !== 32 || dict.b !== 32 || dict.c !== 32 || dict.d !== 32) {
+          throw new Error('dict counts wrong');
+        }
+        return [taSum, popSum, mapSum];
+      ''',
+        tag,
+      );
+      if (sums is! List<dynamic> ||
+          sums.length != 3 ||
+          sums[0] != 554880 + 256 * s ||
+          sums[1] != 8128 + 128 * s ||
+          sums[2] != 6048 + 64 * s) {
+        throw StateError('$tag vmHot checksum mismatch: $sums (s=$s)');
+      }
+
+    case _OpKind.isolateChurn:
+      const payloadBytes = 32 * 1024;
+      final backing = ByteData(128 + 16 * 8);
+      for (var i = 0; i < 16; i++) {
+        backing.setFloat64(64 + i * 8, (seed & 0xff) + i * 0.5, Endian.host);
+      }
+      final hostSlice = Float64List.sublistView(backing, 64, 64 + 16 * 8);
+      final runtime = JsIsolateRuntime(
+        callTimeout: const Duration(seconds: 10),
+        memoryLimit: env.config.memoryLimitBytes,
+        webApis: const JsWebApis.standard(),
+        hostFunctions: <String, Function>{
+          'exchangeBinary': (dynamic incoming, dynamic sliceIn) {
+            if (incoming is! Uint8List || incoming.length != payloadBytes) {
+              throw StateError(
+                '$tag isolate incoming bad Uint8List: $incoming',
+              );
+            }
+            if (incoming[0] != (seed & 0xff) ||
+                incoming[payloadBytes - 1] != ((seed >> 8) & 0xff)) {
+              throw StateError('$tag isolate incoming bytes mismatch');
+            }
+            if (sliceIn is! Float64List ||
+                sliceIn.length != 8 ||
+                sliceIn[0] != 12.5 ||
+                sliceIn[7] != 99.25) {
+              throw StateError(
+                '$tag isolate Float64List view mismatch: $sliceIn',
+              );
+            }
+            final reply = Uint8List(payloadBytes);
+            reply[0] = (incoming[0] ^ 0x5a) & 0xff;
+            reply[payloadBytes - 1] =
+                (incoming[payloadBytes - 1] ^ 0xa5) & 0xff;
+            return <String, Object>{
+              'reply': reply,
+              'slice': hostSlice,
+            };
+          },
+        },
+      );
+      try {
+        final dynamic res = await runtime.eval('''
+          (async () => {
+            const url = new URL('https://soak.example/path?seed=$seed');
+            const enc = new TextEncoder().encode(url.href);
+            if (new TextDecoder().decode(enc) !== url.href) {
+              throw new Error('webApis encoding mismatch');
+            }
+            const buf = new Uint8Array($payloadBytes);
+            buf[0] = ${seed & 0xff};
+            buf[$payloadBytes - 1] = ${(seed >> 8) & 0xff};
+            const f64Backing = new Float64Array(16);
+            f64Backing[4] = 12.5;
+            f64Backing[11] = 99.25;
+            const f64View = f64Backing.subarray(4, 12);
+            const out = await exchangeBinary(buf, f64View);
+            if (!(out.reply instanceof Uint8Array) || out.reply.length !== $payloadBytes) {
+              throw new Error('bad reply Uint8Array');
+            }
+            if (out.reply[0] !== ${(seed ^ 0x5a) & 0xff} ||
+                out.reply[$payloadBytes - 1] !== ${((seed >> 8) ^ 0xa5) & 0xff}) {
+              throw new Error('reply sentinel mismatch');
+            }
+            if (!(out.slice instanceof Float64Array) || out.slice.length !== 16) {
+              throw new Error('bad host Float64Array slice');
+            }
+            if (out.slice[0] !== ${seed & 0xff} || out.slice[2] !== ${(seed & 0xff) + 1}) {
+              throw new Error('host slice values corrupted: ' + out.slice[0] + ',' + out.slice[2]);
+            }
+            return out.reply.length + out.slice.length + enc.length;
+          })()
+        ''');
+        if (res is! int || res <= payloadBytes + 16) {
+          throw StateError('$tag isolateChurn unexpected result: $res');
+        }
+        if ((seed & 3) == 0) {
+          await runtime.close();
+          final dynamic reopened = await runtime.eval('''
+            new URL('https://soak.example/reopen?s=$seed').searchParams.get('s')
+          ''');
+          if (reopened != '$seed') {
+            throw StateError('$tag isolateChurn reopen mismatch: $reopened');
+          }
+        }
+      } finally {
+        await runtime.dispose();
+      }
+
+    default:
+      throw StateError('$tag is not a v2 op');
   }
 }
 
@@ -1077,16 +1457,22 @@ Future<JsFetchResponse> _stubFetch(JsFetchRequest request) async {
     case 'json':
       return JsFetchResponse(
         status: 200,
-        headers: const [MapEntry('content-type', 'application/json')],
-        body: Stream.value(
-          utf8.encode(jsonEncode({'ok': true, 'n': _soakSmallBodyLength})),
+        headers: const <MapEntry<String, String>>[
+          MapEntry<String, String>('content-type', 'application/json'),
+        ],
+        body: Stream<List<int>>.value(
+          utf8.encode(
+            jsonEncode(<String, Object>{'ok': true, 'n': _soakSmallBodyLength}),
+          ),
         ),
       );
     case 'chunked':
       return JsFetchResponse(
         status: 200,
-        headers: const [MapEntry('content-type', 'application/octet-stream')],
-        body: Stream.fromIterable([
+        headers: const <MapEntry<String, String>>[
+          MapEntry<String, String>('content-type', 'application/octet-stream'),
+        ],
+        body: Stream<List<int>>.fromIterable(<List<int>>[
           for (var i = 0; i < _soakChunkedChunks; i++)
             Uint8List(_soakChunkSize)..fillRange(0, _soakChunkSize, i),
         ]),
@@ -1094,8 +1480,10 @@ Future<JsFetchResponse> _stubFetch(JsFetchRequest request) async {
     case 'slow':
       return JsFetchResponse(
         status: 200,
-        headers: const [MapEntry('content-type', 'text/plain')],
-        body: Stream.periodic(
+        headers: const <MapEntry<String, String>>[
+          MapEntry<String, String>('content-type', 'text/plain'),
+        ],
+        body: Stream<List<int>>.periodic(
           const Duration(milliseconds: 25),
           (_) => utf8.encode('tick;'),
         ).take(20),
@@ -1104,10 +1492,12 @@ Future<JsFetchResponse> _stubFetch(JsFetchRequest request) async {
       final body = request.body;
       return JsFetchResponse(
         status: 200,
-        headers: const [MapEntry('content-type', 'application/json')],
-        body: Stream.value(
+        headers: const <MapEntry<String, String>>[
+          MapEntry<String, String>('content-type', 'application/json'),
+        ],
+        body: Stream<List<int>>.value(
           utf8.encode(
-            jsonEncode({
+            jsonEncode(<String, Object?>{
               'method': request.method,
               'length': body == null ? 0 : body.length,
               'contentType': _requestHeader(request, 'content-type'),
@@ -1119,22 +1509,31 @@ Future<JsFetchResponse> _stubFetch(JsFetchRequest request) async {
       final hops = segments.length > 1 ? int.tryParse(segments[1]) ?? 1 : 1;
       return JsFetchResponse(
         status: 302,
-        headers: [
-          MapEntry('location', hops <= 1 ? '/small' : '/redirect/${hops - 1}'),
+        headers: <MapEntry<String, String>>[
+          MapEntry<String, String>(
+            'location',
+            hops <= 1 ? '/small' : '/redirect/${hops - 1}',
+          ),
         ],
-        body: const Stream.empty(),
+        body: const Stream<List<int>>.empty(),
       );
     case 'small':
       return JsFetchResponse(
         status: 200,
-        headers: const [MapEntry('content-type', 'text/plain')],
-        body: Stream.value(utf8.encode('x' * _soakSmallBodyLength)),
+        headers: const <MapEntry<String, String>>[
+          MapEntry<String, String>('content-type', 'text/plain'),
+        ],
+        body: Stream<List<int>>.value(
+          utf8.encode('x' * _soakSmallBodyLength),
+        ),
       );
     default:
       return JsFetchResponse(
         status: 404,
-        headers: const [MapEntry('content-type', 'text/plain')],
-        body: Stream.value(utf8.encode('nope')),
+        headers: const <MapEntry<String, String>>[
+          MapEntry<String, String>('content-type', 'text/plain'),
+        ],
+        body: Stream<List<int>>.value(utf8.encode('nope')),
       );
   }
 }
@@ -1146,10 +1545,22 @@ String? _requestHeader(JsFetchRequest request, String name) {
   return null;
 }
 
-Future<HttpServer> _startSoakServer() async {
+class _SoakServerHandle {
+  _SoakServerHandle(this.server, this._subscription);
+
+  final HttpServer server;
+  final StreamSubscription<HttpRequest> _subscription;
+
+  Future<void> close() async {
+    await _subscription.cancel();
+    await server.close(force: true);
+  }
+}
+
+Future<_SoakServerHandle> _startSoakServer() async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   final small = 'x' * _soakSmallBodyLength;
-  server.listen((request) async {
+  final subscription = server.listen((request) async {
     final response = request.response;
     try {
       final segments = request.uri.pathSegments;
@@ -1159,7 +1570,9 @@ Future<HttpServer> _startSoakServer() async {
           response.write(small);
         case 'json':
           response.headers.contentType = ContentType.json;
-          response.write(jsonEncode({'ok': true, 'n': _soakSmallBodyLength}));
+          response.write(
+            jsonEncode(<String, Object>{'ok': true, 'n': _soakSmallBodyLength}),
+          );
         case 'chunked':
           for (var i = 0; i < _soakChunkedChunks; i++) {
             response.add(
@@ -1196,7 +1609,7 @@ Future<HttpServer> _startSoakServer() async {
           );
           response.headers.contentType = ContentType.json;
           response.write(
-            jsonEncode({
+            jsonEncode(<String, Object?>{
               'method': request.method,
               'length': body.length,
               'contentType': request.headers.value('content-type'),
@@ -1221,7 +1634,7 @@ Future<HttpServer> _startSoakServer() async {
       } catch (_) {}
     }
   });
-  return server;
+  return _SoakServerHandle(server, subscription);
 }
 
 /// Evaluate a synchronous JS body and return its value.
@@ -1678,6 +2091,11 @@ Future<void> _runWebOp(
     case _OpKind.promiseMicrotask:
     case _OpKind.createDisposeEngine:
     case _OpKind.runGcSample:
+    case _OpKind.hostCallbacks:
+    case _OpKind.wireNested:
+    case _OpKind.evalCacheChurn:
+    case _OpKind.vmHot:
+    case _OpKind.isolateChurn:
       throw StateError('$tag is not a Web API op');
   }
 }
