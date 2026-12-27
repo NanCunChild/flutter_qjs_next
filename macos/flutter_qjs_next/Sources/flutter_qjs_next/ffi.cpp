@@ -10,17 +10,17 @@ extern "C"
     return js_box_value(ctx, JS_Throw(ctx, JS_DupValue(ctx, *obj)));
   }
 
-  DLLEXPORT JSValue *jsEXCEPTION()
+  DLLEXPORT JSValue *jsEXCEPTION(void)
   {
     return new (std::nothrow) JSValue(JS_EXCEPTION);
   }
 
-  DLLEXPORT JSValue *jsUNDEFINED()
+  DLLEXPORT JSValue *jsUNDEFINED(void)
   {
     return new (std::nothrow) JSValue(JS_UNDEFINED);
   }
 
-  DLLEXPORT JSValue *jsNULL()
+  DLLEXPORT JSValue *jsNULL(void)
   {
     return new (std::nothrow) JSValue(JS_NULL);
   }
@@ -73,6 +73,9 @@ extern "C"
         false,
         0,
         {},
+        0,
+        0,
+        {},
     };
     if (!opaque) {
       JS_FreeRuntime(rt);
@@ -113,10 +116,10 @@ extern "C"
 
   DLLEXPORT void jsRunGC(JSRuntime *rt)
   {
-    if (rt) {
-      auto *opaque = static_cast<RuntimeOpaque *>(JS_GetRuntimeOpaque(rt));
-      js_eval_cache_clear_ctx(opaque, nullptr);
-    }
+    if (!rt)
+      return;
+    auto *opaque = static_cast<RuntimeOpaque *>(JS_GetRuntimeOpaque(rt));
+    js_eval_cache_clear_ctx(opaque, nullptr);
     JS_RunGC(rt);
     js_ext_buf_pool_drain_large();
   }
@@ -167,11 +170,11 @@ extern "C"
 
   DLLEXPORT void jsFreeContext(JSContext *ctx)
   {
-    if (ctx) {
-      JSRuntime *rt = JS_GetRuntime(ctx);
-      auto *opaque = static_cast<RuntimeOpaque *>(JS_GetRuntimeOpaque(rt));
-      js_eval_cache_clear_ctx(opaque, ctx);
-    }
+    if (!ctx)
+      return;
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    auto *opaque = static_cast<RuntimeOpaque *>(JS_GetRuntimeOpaque(rt));
+    js_eval_cache_clear_ctx(opaque, ctx);
     JS_FreeContext(ctx);
     js_ext_buf_pool_drain_large();
   }
@@ -374,14 +377,14 @@ extern "C"
 
   DLLEXPORT int64_t jsToInt64(JSContext *ctx, JSValueConst *val)
   {
-    int64_t p;
+    int64_t p = 0;
     JS_ToInt64(ctx, &p, *val);
     return p;
   }
 
   DLLEXPORT double jsToFloat64(JSContext *ctx, JSValueConst *val)
   {
-    double p;
+    double p = 0;
     JS_ToFloat64(ctx, &p, *val);
     return p;
   }
@@ -551,7 +554,7 @@ extern "C"
     return ptab[i].atom;
   }
 
-  DLLEXPORT uint32_t sizeOfJSValue()
+  DLLEXPORT uint32_t sizeOfJSValue(void)
   {
     return sizeof(JSValue);
   }
@@ -618,11 +621,19 @@ extern "C"
     const bool outermost = opaque && opaque->call_depth == 1;
     int32_t n = 0;
     while (n < max_jobs) {
-      if (n > 0 && outermost) {
-        if (opaque->timeout_us > 0)
-          opaque->start_us = js_monotonic_us();
-        if (opaque->tracker)
-          opaque->tracker->inc_eval_count();
+      if (!JS_IsJobPending(rt))
+        break;
+      if (n > 0) {
+        if (outermost) {
+          if (opaque->timeout_us > 0)
+            opaque->start_us = js_monotonic_us();
+          if (opaque->tracker)
+            opaque->tracker->inc_eval_count();
+        }
+        if (opaque && opaque->interrupt &&
+            opaque->interrupt->fast_stop.load(std::memory_order_acquire) != 0) {
+          qjs_force_interrupt_poll_rt(rt);
+        }
       }
       JSContext *ctx;
       int ret = JS_ExecutePendingJob(rt, &ctx);
@@ -656,9 +667,15 @@ extern "C"
 
   DLLEXPORT uint8_t *jsCompileLen(JSContext *ctx, const char *script, size_t script_len,
                                   const char *fileName, int32_t eval_flags, size_t *lengthPtr) {
+    if (!ctx || !script) {
+      if (lengthPtr)
+        *lengthPtr = 0;
+      return NULL;
+    }
     JSRuntime *rt = JS_GetRuntime(ctx);
     js_begin_call(rt);
-    JSValue value = JS_Eval(ctx, script, script_len, fileName,
+    JSValue value = JS_Eval(ctx, script, script_len,
+                            fileName ? fileName : kDefaultEvalFilename,
                             eval_flags | JS_EVAL_FLAG_COMPILE_ONLY);
 
     if (JS_IsException(value)) {

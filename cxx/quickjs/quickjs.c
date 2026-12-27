@@ -57846,6 +57846,11 @@ int qjs_get_typed_array_type(JSValueConst obj)
     return -1;
 }
 
+/* Local addition: restore full Clang diagnostics for our bridge helpers. */
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
+
 int qjs_inspect_object(JSContext *ctx, JSValueConst obj,
                        JSClassID dart_class_id, QjsObjectInfo *info)
 {
@@ -59327,6 +59332,14 @@ int qjs_steal_array_buffer(JSContext *ctx, JSValueConst val, size_t min_bytes,
 
     return 0;
 }
+
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wshorten-64-to-32"
+#pragma clang diagnostic ignored "-Wconditional-uninitialized"
+#pragma clang diagnostic ignored "-Wunreachable-code"
+#pragma clang diagnostic ignored "-Wcomma"
+#endif
 
 static JSValue js_typed_array_get_toStringTag(JSContext *ctx,
                                               JSValueConst this_val)
@@ -63268,6 +63281,11 @@ static int js_proxy_isMap(JSContext *ctx, JSValueConst obj)
     return JS_IsMap(ctx, s->target);
 }
 
+
+/* Local addition: restore full Clang diagnostics before host codec code. */
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 
 #ifdef QJS_CUSTOM_CODEC_HEADER
 /* Hosts may share constants with a build probe, while keeping implementation

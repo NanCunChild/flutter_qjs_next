@@ -227,8 +227,12 @@ extern "C"
     JSValue ret = JS_NewArray(ctx);
     if (JS_IsException(ret))
       return ret;
-    JS_SetPropertyUint32(ctx, ret, 0, JS_NewInt64(ctx, read));
-    JS_SetPropertyUint32(ctx, ret, 1, JS_NewInt64(ctx, (int64_t)written));
+    if (JS_SetPropertyUint32(ctx, ret, 0, JS_NewInt64(ctx, read)) < 0 ||
+        JS_SetPropertyUint32(ctx, ret, 1, JS_NewInt64(ctx, (int64_t)written)) < 0)
+    {
+      JS_FreeValue(ctx, ret);
+      return JS_EXCEPTION;
+    }
     return ret;
   }
 

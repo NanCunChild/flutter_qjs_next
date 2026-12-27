@@ -35,9 +35,10 @@
 
 /* Local addition: silence upstream QuickJS Clang warnings (notably Xcode's
    -Wshorten-64-to-32 in SwiftPM/CocoaPods builds) without requiring unsafeFlags
-   in Package.swift. cutils.h is only included by upstream QuickJS C units, so
-   our own C++ bridge files keep full compiler diagnostics. */
+   in Package.swift. Pushed so local additions in quickjs.c (wire encoder,
+   steal helper, and QJS_CUSTOM_CODEC_HEADER) can pop back to full diagnostics. */
 #if defined(__clang__)
+#pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wshorten-64-to-32"
 #pragma clang diagnostic ignored "-Wconditional-uninitialized"
 #pragma clang diagnostic ignored "-Wunreachable-code"

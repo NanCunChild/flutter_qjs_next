@@ -546,6 +546,8 @@ extern "C"
 
   DLLEXPORT void jsMemcpy(uint8_t *dst, const uint8_t *src, size_t len)
   {
+    if (len == 0 || !dst || !src)
+      return;
     bridge_memcpy_calls.fetch_add(1, std::memory_order_relaxed);
     bridge_memcpy_bytes.fetch_add(len, std::memory_order_relaxed);
     memcpy(dst, src, len);

@@ -22,6 +22,7 @@ This plugin is a simple js engine for flutter using the `quickjs` project. Plugi
   pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
     'CLANG_CXX_LANGUAGE_STANDARD' => 'c++17',
+    'GCC_SYMBOLS_PRIVATE_EXTERN' => 'YES',
     'HEADER_SEARCH_PATHS' => '"${PODS_TARGET_SRCROOT}/cxx"',
   }
   codec_header = ENV['FLUTTER_QJS_CUSTOM_CODEC_HEADER']

@@ -1,4 +1,7 @@
-if [ -d "./cxx/" ];then
+#!/usr/bin/env sh
+set -eu
+
+if [ -d "./cxx/" ]; then
     rm -r ./cxx
 fi
 
@@ -9,7 +12,7 @@ mkdir ./cxx
 # include path.
 for file in ../cxx/ffi*.cpp ../cxx/ffi*.h
 do
-  sed 's/\#include \"quickjs\/quickjs.h\"/\#include \"quickjs.h\"/g' "$file" > "./cxx/$(basename "$file")"
+  sed 's|#include "quickjs/quickjs.h"|#include "quickjs.h"|g' "$file" > "./cxx/$(basename "$file")"
 done
 
 cp -r ../cxx/quickjs/* ./cxx

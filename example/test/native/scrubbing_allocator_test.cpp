@@ -10,6 +10,8 @@
 #include "../../../cxx/ffi_module_slot.cpp"
 #include "../../../cxx/ffi_pool.cpp"
 #include "../../../cxx/ffi_web_natives.cpp"
+#include "../../../cxx/ffi.h"
+#include "../../../cxx/ffi.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -789,6 +791,105 @@ int main()
             require(!watched, "HostWireHeapList did not scrub heap wire buffer before free");
             jsFreeContext(wctx);
             jsFreeRuntime(wrt);
+
+            jsFreeContext(ctx);
+            jsFreeRuntime(rt);
+        }
+
+        /* M2: jsExecutePendingJobs exact evalCount (+K, never +(K+1)) and fast_stop check. */
+        {
+            JSRuntime *rt = jsNewRuntimeEx(channel, 1000, 0);
+            JSContext *ctx = jsNewContext(rt);
+            int64_t before[11] = {};
+            int64_t after[11] = {};
+            eval(ctx, "Promise.resolve(1).then(() => {});");
+            jsRuntimeResourceUsage(rt, before, 11);
+            int32_t err = 0;
+            int32_t ran = jsExecutePendingJobs(rt, 64, &err);
+            jsRuntimeResourceUsage(rt, after, 11);
+            require(ran == 1 && err == 0, "expected 1 pending job to run");
+            require(after[9] - before[9] == 1, "jsExecutePendingJobs overcounted eval_count on 1 job");
+
+            eval(ctx,
+                 "Promise.resolve(1).then(() => {});"
+                 "Promise.resolve(2).then(() => {});"
+                 "Promise.resolve(3).then(() => {});");
+            jsRuntimeResourceUsage(rt, before, 11);
+            ran = jsExecutePendingJobs(rt, 64, &err);
+            jsRuntimeResourceUsage(rt, after, 11);
+            require(ran == 3 && err == 0, "expected 3 pending jobs to run");
+            require(after[9] - before[9] == 3, "jsExecutePendingJobs overcounted eval_count on 3 jobs");
+            jsFreeContext(ctx);
+            jsFreeRuntime(rt);
+        }
+
+        /* M3 & P3: Unaligned / undersized res_buf, null guards, module slot, jsMemcpy, non-Dart func_data. */
+        {
+            jsRunGC(nullptr);
+            jsFreeContext(nullptr);
+            jsMemcpy(nullptr, nullptr, 0);
+
+            JSRuntime *rt = jsNewRuntimeEx(channel, 1000, 0);
+            JSContext *ctx = jsNewContext(rt);
+
+            /* Unaligned res_buf (addr % 8 == 1) must not trigger UBSan misaligned store. */
+            uint8_t raw[129];
+            memset(raw, 0xCC, sizeof(raw));
+            const char *expr = "42";
+            jsEvalFast(ctx, expr, strlen(expr), "unaligned.js", 0, 0, raw + 1, 128);
+            int64_t kind = 0, val = 0;
+            memcpy(&kind, raw + 1, sizeof(kind));
+            memcpy(&val, raw + 1 + 8, sizeof(val));
+            require(kind == FAST_RES_INT64 && val == 42, "unaligned jsEvalFast header mismatch");
+
+            /* Null / undersized res_buf must safely free JSValue without writing OOB. */
+            uint8_t tiny[32];
+            memset(tiny, 0xAA, sizeof(tiny));
+            jsEvalFast(ctx, "'hello'", 7, "tiny.js", 0, 0, tiny, sizeof(tiny));
+            for (size_t i = 0; i < sizeof(tiny); ++i)
+                require(tiny[i] == 0xAA, "undersized res_buf was written");
+            jsEvalFast(ctx, "'hello'", 7, "null.js", 0, 0, nullptr, 256);
+
+            /* jsCompileLen with nullptr filename and nullptr script. */
+            size_t bc_len = 0;
+            uint8_t *bc = jsCompileLen(ctx, "1 + 2", 5, nullptr, 0, &bc_len);
+            require(bc != nullptr && bc_len > 0, "jsCompileLen with nullptr fileName failed");
+            jsFree(ctx, bc);
+            bc_len = 999;
+            require(jsCompileLen(ctx, nullptr, 0, nullptr, 0, &bc_len) == nullptr && bc_len == 0,
+                    "jsCompileLen with nullptr script should fail cleanly");
+
+            /* jsModuleSlotResolve with nullptr source and len > 0 must reject. */
+            JSModuleSlot *slot = jsNewModuleSlot();
+            require(slot != nullptr, "jsNewModuleSlot failed");
+            jsModuleSlotResolve(slot, nullptr, 16);
+            int32_t slot_status = -1;
+            char *slot_src = jsModuleSlotWait(slot, nullptr, &slot_status);
+            require(slot_src == nullptr && slot_status == 1,
+                    "jsModuleSlotResolve(nullptr, 16) did not reject");
+
+            /* js_channel with non-DartObject func_data (e.g. an Error/Array) must pass nullptr data[4]. */
+            static void *observed_opaque = reinterpret_cast<void *>(0x1);
+            JSChannel *opaque_chan = [](JSContext *, size_t type, void *argv) -> void * {
+                if (type == JSChannelType_METHON) {
+                    void **data = static_cast<void **>(argv);
+                    observed_opaque = data[4];
+                    return jsUNDEFINED();
+                }
+                return nullptr;
+            };
+            JSRuntime *ort = jsNewRuntimeEx(opaque_chan, 1000, 0);
+            JSContext *octx = jsNewContext(ort);
+            jsNewClass(octx, "DartObject");
+            JSValue *arr_fd = jsNewArray(octx);
+            JSValue *ofn = jsNewCFunction(octx, arr_fd);
+            jsFreeValue(octx, arr_fd, 1);
+            require(jsSetGlobalProperty(octx, "foreignFn", ofn) >= 0, "setGlobal foreignFn failed");
+            observed_opaque = reinterpret_cast<void *>(0x1);
+            eval(octx, "foreignFn()");
+            require(observed_opaque == nullptr, "js_channel leaked non-DartObject opaque pointer");
+            jsFreeContext(octx);
+            jsFreeRuntime(ort);
 
             jsFreeContext(ctx);
             jsFreeRuntime(rt);

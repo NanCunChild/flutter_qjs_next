@@ -102,15 +102,19 @@ extern "C"
     {
       std::lock_guard<std::mutex> lock(slot->mu);
       if (slot->state == 0) {
-        char *copy = len < SIZE_MAX ? static_cast<char *>(malloc(len + 1)) : nullptr;
-        if (copy) {
-          if (len > 0 && source)
-            memcpy(copy, source, len);
-          copy[len] = '\0';
-          slot->source = copy;
-          slot->state = 1;
-        } else {
+        if (len > 0 && !source) {
           slot->state = 2;
+        } else {
+          char *copy = len < SIZE_MAX ? static_cast<char *>(malloc(len + 1)) : nullptr;
+          if (copy) {
+            if (len > 0)
+              memcpy(copy, source, len);
+            copy[len] = '\0';
+            slot->source = copy;
+            slot->state = 1;
+          } else {
+            slot->state = 2;
+          }
         }
       }
       destroy = (--slot->ref_count == 0);

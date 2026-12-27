@@ -1,3 +1,6 @@
+#ifndef FLUTTER_QJS_FFI_H
+#define FLUTTER_QJS_FFI_H
+
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wshorten-64-to-32"
@@ -83,11 +86,11 @@ extern "C" {
 
   DLLEXPORT JSValue *jsThrow(JSContext *ctx, JSValue *obj);
 
-  DLLEXPORT JSValue *jsEXCEPTION();
+  DLLEXPORT JSValue *jsEXCEPTION(void);
 
-  DLLEXPORT JSValue *jsUNDEFINED();
+  DLLEXPORT JSValue *jsUNDEFINED(void);
 
-  DLLEXPORT JSValue *jsNULL();
+  DLLEXPORT JSValue *jsNULL(void);
 
   DLLEXPORT JSRuntime *jsNewRuntime(JSChannel channel, int64_t timeout);
 
@@ -312,7 +315,7 @@ extern "C" {
 
   DLLEXPORT JSAtom jsPropertyEnumGetAtom(JSPropertyEnum *ptab, int32_t i);
 
-  DLLEXPORT uint32_t sizeOfJSValue();
+  DLLEXPORT uint32_t sizeOfJSValue(void);
 
   DLLEXPORT void setJSValueList(JSValue *list, uint32_t i, JSValue *val);
 
@@ -371,3 +374,5 @@ extern "C" {
 #ifdef __cplusplus
 }
 #endif
+
+#endif /* FLUTTER_QJS_FFI_H */

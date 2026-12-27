@@ -228,10 +228,13 @@ extern "C"
                                   uint32_t dart_class_id, uint8_t *res_buf,
                                   size_t res_cap)
   {
-    int64_t *hdr = reinterpret_cast<int64_t *>(res_buf);
+    if (!res_buf || res_cap < kFastResHeaderBytes) {
+      JS_FreeValue(ctx, val);
+      return;
+    }
+    int64_t hdr[8] = {};
     uint8_t *payload = res_buf + kFastResHeaderBytes;
-    size_t payload_cap =
-        res_cap > kFastResHeaderBytes ? (res_cap - kFastResHeaderBytes) : 0;
+    size_t payload_cap = res_cap - kFastResHeaderBytes;
 
     int32_t tag = JS_VALUE_GET_TAG(val);
     if (JS_TAG_IS_FLOAT64(tag)) {
@@ -485,6 +488,7 @@ extern "C"
     if (op && op->freed_dart_count > 0)
       flags |= 2;
     hdr[7] = flags;
+    memcpy(res_buf, hdr, sizeof(hdr));
   }
 
   DLLEXPORT void jsEvalFast(JSContext *ctx, const char *input, size_t input_len,

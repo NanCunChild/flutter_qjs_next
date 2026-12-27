@@ -405,8 +405,10 @@ extern "C"
     data[1] = &argc;
     data[2] = argv;
     data[3] = func_data;
-    data[4] = JS_IsObject(*func_data)
-                  ? JS_GetOpaque(*func_data, JS_GetClassID(*func_data))
+    JSClassID dart_class_id =
+        g_dart_object_class_id.load(std::memory_order_acquire);
+    data[4] = (JS_IsObject(*func_data) && dart_class_id != 0)
+                  ? JS_GetOpaque(*func_data, dart_class_id)
                   : nullptr;
     data[5] = recs;
     data[6] = &hret;
@@ -472,7 +474,10 @@ extern "C"
                   static_cast<int32_t>(runtimeOpaque->freed_dart_objects.size());
             } catch (...) {
             }
-          }};
+          },
+          nullptr,
+          nullptr,
+          nullptr};
       int e = JS_NewClass(rt, QJSClassId, &def);
       if (e < 0)
       {
