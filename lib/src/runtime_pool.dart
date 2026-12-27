@@ -202,6 +202,7 @@ class JsRuntimePool {
     }
     if (!_all.contains(engine)) {
       // Reset failed or engine was disposed; try to fill one active waiter.
+      JsRuntime? replacement;
       while (_waiters.isNotEmpty) {
         if (_disposed) return;
         final w = _waiters.removeFirst();
@@ -217,8 +218,17 @@ class JsRuntimePool {
           if (!w.isCompleted) {
             w.completeError(e, st);
           }
-          // Stop creating replacements after a factory failure so one
-          // transient error does not drain unrelated queued waiters.
+          // If no other runtime is leased or idle, no future release() will
+          // ever arrive to wake subsequent waiters — fail them now instead of
+          // deadlocking permanently.
+          if (_leased.isEmpty && _idle.isEmpty) {
+            while (_waiters.isNotEmpty) {
+              final next = _waiters.removeFirst();
+              if (!next.isCompleted) {
+                next.completeError(e, st);
+              }
+            }
+          }
           return;
         }
         if (_disposed) {
@@ -232,14 +242,17 @@ class JsRuntimePool {
         }
         _all.add(eng);
         if (w.isCompleted) {
-          _idle.addLast(eng);
-          continue;
+          // Hand the newly created engine directly to the next active waiter
+          // below instead of stranding it in `_idle` while waiters remain.
+          replacement = eng;
+          break;
         }
         _leased.add(eng);
         w.complete(eng);
         return;
       }
-      return;
+      if (replacement == null) return;
+      engine = replacement;
     }
     while (_waiters.isNotEmpty) {
       if (_disposed) {

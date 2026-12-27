@@ -40,7 +40,6 @@ void _runJsIsolate(Map<dynamic, dynamic> spawnMessage) async {
   final interruptHandle = interruptAddress == 0
       ? null
       : jsInterruptHandleFromAddress(interruptAddress);
-  final wallDeadlineMs = spawnMessage[#wallDeadlineMs] as int?;
   final executionBudgetMs = spawnMessage[#executionBudgetMs] as int?;
   // Sources the worker can resolve on its own. Anything found here costs no
   // isolate round trip, which is the whole point of
@@ -205,11 +204,14 @@ void _runJsIsolate(Map<dynamic, dynamic> spawnMessage) async {
     interruptsArmed = true;
     final handle = interruptHandle;
     if (handle == null) return;
-    if (executionBudgetMs != null && executionBudgetMs > 0) {
+    // Wall deadline is armed once on the host before Isolate.spawn so the
+    // worker can never erase an already-expired WALL_DEADLINE or grant a
+    // second full wallDeadline window. Only executionBudget is armed here so
+    // Web API / bundle bootstrap does not consume user execution budget.
+    if (executionBudgetMs != null &&
+        executionBudgetMs > 0 &&
+        handle.reason == JsInterruptReason.none) {
       handle.resetBudget(Duration(milliseconds: executionBudgetMs));
-    }
-    if (wallDeadlineMs != null && wallDeadlineMs > 0) {
-      handle.setDeadlineIn(Duration(milliseconds: wallDeadlineMs));
     }
   }
 
@@ -376,6 +378,10 @@ void _runJsIsolate(Map<dynamic, dynamic> spawnMessage) async {
           try {
             qjs.close();
           } finally {
+            // Re-dispose in case qjs.close()'s pending-job drain invoked
+            // hostPromiseRejectionHandler with a JS function and reopened
+            // _IsolateFunction._invokeHandler's ReceivePort.
+            _IsolateFunction._disposeAllLocal();
             port.close();
           }
           data = true;
@@ -464,6 +470,7 @@ void _runJsIsolate(Map<dynamic, dynamic> spawnMessage) async {
     await qjs.dispatch();
   } finally {
     workerSession.close();
+    _IsolateFunction._disposeAllLocal();
     JsLogger.handler = null;
     releaseIsolateNativeScratch();
   }
@@ -491,14 +498,15 @@ class JsIsolateRuntime {
   Future<void>? _closeFuture;
   Future<void>? _terminatedFuture;
   Timer? _wallTimer;
+  DateTime? _deadlineAt;
   bool _deadlineArmed = false;
   bool _interrupted = false;
-  bool _handleFreePending = false;
   bool _deadlineExpired = false;
   bool _terminalErrorReported = false;
   bool _syncedLogEnabled = false;
   int _syncedLogLevel = JsLogLevel.info.index;
   int _engineGeneration = 0;
+  final Set<Isolate> _lingeringIsolates = <Isolate>{};
   String? _cancelReason;
   JsInterruptReason _lastInterruptReason = JsInterruptReason.none;
   Uint8List? _cachedBundleBytes;
@@ -727,6 +735,7 @@ class JsIsolateRuntime {
     _deadlineArmed = true;
     final deadline = wallDeadline;
     if (deadline == null || deadline <= Duration.zero) return;
+    _deadlineAt = DateTime.now().add(deadline);
     _wallTimer = Timer(deadline, () {
       if (_isTerminalOrTerminating || _sendPort == null) return;
       _deadlineExpired = true;
@@ -824,6 +833,7 @@ class JsIsolateRuntime {
   }) {
     _wallTimer?.cancel();
     _wallTimer = null;
+    _deadlineAt = null;
     _deadlineArmed = false;
     _deadlineExpired = false;
     // Fail any lingering requests before closing `_port` so no caller can hang.
@@ -838,6 +848,10 @@ class JsIsolateRuntime {
           JsInterruptReason.cancelled,
         ),
       );
+    }
+    final lingeringIsolate = !freeHandle ? _isolate : null;
+    if (lingeringIsolate != null) {
+      _lingeringIsolates.add(lingeringIsolate);
     }
     _sendPort = null;
     _sendPortCompleter = null;
@@ -866,22 +880,29 @@ class JsIsolateRuntime {
     } catch (_) {}
     _port = null;
     _errorPort = null;
-    if (closeExitPort) {
-      try {
-        _exitPort?.close();
-      } catch (_) {}
-      _exitPort = null;
-      _exitCompleter = null;
-    }
     _cleanupHostState();
     if (freeHandle) {
+      if (closeExitPort) {
+        try {
+          _exitPort?.close();
+        } catch (_) {}
+      }
+      _exitPort = null;
+      _exitCompleter = null;
       try {
         _interruptHandle?.dispose();
       } catch (_) {}
       _interruptHandle = null;
-      _handleFreePending = false;
-    } else if (_interruptHandle != null) {
-      _handleFreePending = true;
+    } else {
+      // Detach the still-running worker's exitPort + interruptHandle from this
+      // instance by advancing `_engineGeneration`: the old generation's
+      // exitPort listener remains alive and disposes its own handle once the
+      // worker actually exits, preventing both premature UAF on terminate()
+      // and stale-reason collisions on reopen.
+      _engineGeneration++;
+      _exitPort = null;
+      _exitCompleter = null;
+      _interruptHandle = null;
     }
   }
 
@@ -889,19 +910,6 @@ class JsIsolateRuntime {
     final completer = _exitCompleter;
     if (completer != null && !completer.isCompleted) {
       completer.complete();
-    }
-    if (_handleFreePending) {
-      try {
-        _interruptHandle?.dispose();
-      } catch (_) {}
-      _interruptHandle = null;
-      _handleFreePending = false;
-      try {
-        _exitPort?.close();
-      } catch (_) {}
-      _exitPort = null;
-      _exitCompleter = null;
-      return;
     }
     if (!_isStoppingOrStopped && _sendPort != null) {
       final exitGen = _engineGeneration;
@@ -938,241 +946,315 @@ class JsIsolateRuntime {
     final bundleTransfer = _prepareBundleTransfer();
     final webApiBytecodeTransfer = _prepareWebApiBytecodeTransfer();
     _state = _IsolateState.starting;
-    final port = ReceivePort();
-    final errorPort = ReceivePort();
-    final exitPort = ReceivePort();
-    final exitCompleter = Completer<void>();
-    final handle = JsInterruptHandle.create();
-    _port = port;
-    _errorPort = errorPort;
-    _exitPort = exitPort;
-    _exitCompleter = exitCompleter;
-    _interruptHandle = handle;
-    _handleFreePending = false;
-    _terminalErrorReported = false;
-    _engineGeneration++;
-    final generation = _engineGeneration;
-    final completer = Completer<SendPort>();
-    // Prevent unhandled zone errors if startup fails during terminate().
-    completer.future.then<void>((_) {}, onError: (_) {});
-    _sendPortCompleter = completer;
-    _sendPort = completer.future;
-    final resolvedWebModules = webApis.resolvedModules
-        .map((m) => m.name)
-        .toList(growable: false);
-    final fetchOptions = webApis.fetch;
-    Map<dynamic, dynamic>? encodedAllowUrl;
-    if (fetchOptions?.allowUrl != null) {
-      final hostAllow = fetchOptions!.allowUrl!;
-      _fetchAllowUrlFn?._destroy();
-      _fetchAllowUrlFn = _IsolateFunction._withSession(
-        (String url) => hostAllow(Uri.parse(url)),
-        _hostSession,
-      );
-      encodedAllowUrl = _fetchAllowUrlFn!._encode();
-    }
-    _syncedLogEnabled = JsLogger.enabled;
-    _syncedLogLevel = JsLogger.level.index;
-    final isolateFuture = Isolate.spawn(
-      _runJsIsolate,
-      {
-        #port: port.sendPort,
-        #stackSize: stackSize,
-        #timeout: _timeoutMs,
-        #memoryLimit: memoryLimit,
-        #bundle: bundleTransfer,
-        #moduleSources: moduleSources,
-        #hasModuleHandler: moduleHandler != null,
-        #interruptHandle: jsInterruptHandleAddress(handle),
-        #wallDeadlineMs: resolveCallTimeoutMs(wallDeadline),
-        #executionBudgetMs: resolveCallTimeoutMs(executionBudget),
-        #webApiModules: resolvedWebModules,
-        if (webApiBytecodeTransfer != null)
-          #webApiBytecode: webApiBytecodeTransfer,
-        #webApiUserAgent: webApis.userAgent,
-        #logEnabled: _syncedLogEnabled,
-        #logLevel: _syncedLogLevel,
-        if (fetchOptions != null) ...{
-          #webApiFetch: true,
-          #webApiFetchMaxResponseBytes: fetchOptions.maxResponseBytes,
-          #webApiFetchMaxRedirects: fetchOptions.maxRedirects,
-          #webApiFetchConnectionTimeoutUs:
-              fetchOptions.connectionTimeout?.inMicroseconds,
-          if (encodedAllowUrl != null) #webApiFetchAllowUrl: encodedAllowUrl,
-        },
-      },
-      errorsAreFatal: true,
-      onError: errorPort.sendPort,
-      onExit: exitPort.sendPort,
-      debugName: 'JsIsolateRuntime',
-    );
-    _isolateFuture = isolateFuture;
-    isolateFuture.then(
-      (isolate) {
-        if (_isolateFuture == isolateFuture) _isolate = isolate;
-      },
-      onError: (Object error, StackTrace stack) {
-        if (generation != _engineGeneration) return;
-        final err = JsError(
-          'JsIsolateRuntime spawn failed: $error',
-          stack.toString(),
-          JsErrorCode.isolateSpawnFailed,
-          'IsolateError',
+    ReceivePort? port;
+    ReceivePort? errorPort;
+    ReceivePort? exitPort;
+    JsInterruptHandle? handle;
+    try {
+      port = ReceivePort();
+      errorPort = ReceivePort();
+      exitPort = ReceivePort();
+      final exitCompleter = Completer<void>();
+      handle = JsInterruptHandle.create();
+      if (_deadlineExpired) {
+        handle.expireDeadline();
+      } else if (_deadlineAt != null) {
+        final remaining = _deadlineAt!.difference(DateTime.now());
+        if (remaining <= Duration.zero) {
+          handle.expireDeadline();
+        } else {
+          handle.setDeadlineIn(remaining);
+        }
+      }
+      _port = port;
+      _errorPort = errorPort;
+      _exitPort = exitPort;
+      _exitCompleter = exitCompleter;
+      _interruptHandle = handle;
+      _terminalErrorReported = false;
+      _engineGeneration++;
+      final generation = _engineGeneration;
+      final completer = Completer<SendPort>();
+      // Prevent unhandled zone errors if startup fails during terminate().
+      completer.future.then<void>((_) {}, onError: (_) {});
+      _sendPortCompleter = completer;
+      _sendPort = completer.future;
+      final resolvedWebModules = webApis.resolvedModules
+          .map((m) => m.name)
+          .toList(growable: false);
+      final fetchOptions = webApis.fetch;
+      Map<dynamic, dynamic>? encodedAllowUrl;
+      if (fetchOptions?.allowUrl != null) {
+        final hostAllow = fetchOptions!.allowUrl!;
+        _fetchAllowUrlFn?._destroy();
+        _fetchAllowUrlFn = _IsolateFunction._withSession(
+          (String url) => hostAllow(Uri.parse(url)),
+          _hostSession,
         );
-        _failPending(err);
-        _teardown(freeHandle: true);
-      },
-    );
-    errorPort.listen((msg) {
-      if (generation != _engineGeneration || _isTerminalOrTerminating) {
-        return;
+        encodedAllowUrl = _fetchAllowUrlFn!._encode();
       }
-      _terminalErrorReported = true;
-      dynamic detail = msg;
-      String? stack;
-      if (msg is List && msg.isNotEmpty) {
-        detail = msg[0];
-        if (msg.length > 1 && msg[1] != null) stack = msg[1].toString();
-      }
-      _failPending(
-        JsError(
-          'JsIsolateRuntime worker error: $detail',
-          stack,
-          JsErrorCode.isolateError,
-          'IsolateError',
-        ),
+      _syncedLogEnabled = JsLogger.enabled;
+      _syncedLogLevel = JsLogger.level.index;
+      final isolateFuture = Isolate.spawn(
+        _runJsIsolate,
+        {
+          #port: port.sendPort,
+          #stackSize: stackSize,
+          #timeout: _timeoutMs,
+          #memoryLimit: memoryLimit,
+          #bundle: bundleTransfer,
+          #moduleSources: moduleSources,
+          #hasModuleHandler: moduleHandler != null,
+          #interruptHandle: jsInterruptHandleAddress(handle),
+          #wallDeadlineMs: resolveCallTimeoutMs(wallDeadline),
+          #executionBudgetMs: resolveCallTimeoutMs(executionBudget),
+          #webApiModules: resolvedWebModules,
+          if (webApiBytecodeTransfer != null)
+            #webApiBytecode: webApiBytecodeTransfer,
+          #webApiUserAgent: webApis.userAgent,
+          #logEnabled: _syncedLogEnabled,
+          #logLevel: _syncedLogLevel,
+          if (fetchOptions != null) ...{
+            #webApiFetch: true,
+            #webApiFetchMaxResponseBytes: fetchOptions.maxResponseBytes,
+            #webApiFetchMaxRedirects: fetchOptions.maxRedirects,
+            #webApiFetchConnectionTimeoutUs:
+                fetchOptions.connectionTimeout?.inMicroseconds,
+            if (encodedAllowUrl != null) #webApiFetchAllowUrl: encodedAllowUrl,
+          },
+        },
+        errorsAreFatal: true,
+        onError: errorPort.sendPort,
+        onExit: exitPort.sendPort,
+        debugName: 'JsIsolateRuntime',
       );
-    });
-    exitPort.listen((_) {
-      if (generation != _engineGeneration) {
-        try {
-          handle.dispose();
-        } catch (_) {}
-        try {
-          exitPort.close();
-        } catch (_) {}
-        return;
-      }
-      _handleExit();
-    });
-    port.listen((msg) async {
-      if (msg is SendPort) {
-        if (generation == _engineGeneration) {
-          _resolvedSendPort = msg;
-          if (_isTerminalOrTerminating) {
+      _isolateFuture = isolateFuture;
+      final genHandle = handle;
+      final genExitPort = exitPort;
+      Isolate? genIsolate;
+      isolateFuture.then(
+        (isolate) {
+          genIsolate = isolate;
+          if (generation != _engineGeneration || _isTerminalOrTerminating) {
+            // Generation already torn down or terminated before spawn resolved:
+            // kill immediately so no zombie worker isolate can leak.
             try {
-              msg.send({#type: #close});
+              isolate.kill(priority: Isolate.immediate);
             } catch (_) {}
             return;
           }
-          if (_state == _IsolateState.starting) {
-            _state = _IsolateState.running;
+          if (_isolateFuture == isolateFuture) _isolate = isolate;
+        },
+        onError: (Object error, StackTrace stack) {
+          if (generation != _engineGeneration) {
+            try {
+              genHandle.dispose();
+            } catch (_) {}
+            try {
+              genExitPort.close();
+            } catch (_) {}
+            return;
           }
-          if (!completer.isCompleted) {
-            completer.complete(msg);
-          }
-          if (_interrupted || _deadlineExpired) {
-            final err = _currentInterruptError();
-            _sendWorkerCancel(
-              err.message,
-              err.interruptReason ?? JsInterruptReason.cancelled,
-            );
-          }
-        }
-        return;
-      }
-      if (msg is! Map) return;
-      switch (msg[#type]) {
-        case #reply:
-          if (generation != _engineGeneration) return;
-          final reqId = msg[#id] as int?;
-          final req = reqId == null ? null : _pendingRequests.remove(reqId);
-          if (req == null || req.isCompleted) return;
-          if (msg.containsKey(#error)) {
-            req.completeError(
-              _decorateError(_decodeData(msg[#error], session: _hostSession)),
-            );
-          } else {
-            req.complete(_decodeData(msg[#value], session: _hostSession));
-          }
-          break;
-        case #initError:
-          if (generation != _engineGeneration) return;
-          _terminalErrorReported = true;
-          final rawErr = _decodeData(msg[#error]);
-          final err = rawErr is JsError
-              ? rawErr
-              : JsError(
-                  rawErr,
-                  null,
-                  JsErrorCode.isolateInitFailed,
-                  'IsolateError',
-                );
-          _failPending(err);
-          final exited = _exitCompleter?.isCompleted ?? false;
-          _teardown(freeHandle: exited, closeExitPort: exited);
-          break;
-        case #log:
-          if (generation != _engineGeneration) return;
-          final rawLevel = msg[#level] as int?;
-          final logLevel =
-              (rawLevel != null &&
-                  rawLevel >= 0 &&
-                  rawLevel < JsLogLevel.values.length)
-              ? JsLogLevel.values[rawLevel]
-              : JsLogLevel.info;
-          final message = (msg[#message] as String?) ?? '';
-          final error = msg.containsKey(#error)
-              ? _decodeData(msg[#error], session: _hostSession)
-              : null;
-          JsLogger.log(logLevel, message, error);
-          break;
-        case #hostPromiseRejection:
-          try {
-            final err = _decodeData(msg[#reason], session: _hostSession);
-            if (hostPromiseRejectionHandler != null) {
-              hostPromiseRejectionHandler!(err);
-            } else {
-              JsLogger.warning('Unhandled promise rejection', err);
-            }
-          } catch (e) {
-            JsLogger.error('Host promise rejection handler error', e);
-          }
-          break;
-        case #module:
-          final slot = Pointer<JSModuleSlotOpaque>.fromAddress(
-            msg[#slot] as int,
+          final err = JsError(
+            'JsIsolateRuntime spawn failed: $error',
+            stack.toString(),
+            JsErrorCode.isolateSpawnFailed,
+            'IsolateError',
           );
-          final requestSession = _hostSession;
-          if (moduleHandler == null ||
-              requestSession.closed ||
-              generation != _engineGeneration) {
-            jsModuleSlotReject(slot);
-            break;
+          _failPending(err);
+          // If close()/terminate() is already orchestrating shutdown, let it
+          // finish tearing down without resetting `_state` back to idle.
+          if (!_isStoppingOrStopped) {
+            _teardown(freeHandle: true);
           }
+        },
+      );
+      errorPort.listen((msg) {
+        if (generation != _engineGeneration || _isTerminalOrTerminating) {
+          return;
+        }
+        _terminalErrorReported = true;
+        dynamic detail = msg;
+        String? stack;
+        if (msg is List && msg.isNotEmpty) {
+          detail = msg[0];
+          if (msg.length > 1 && msg[1] != null) stack = msg[1].toString();
+        }
+        _failPending(
+          JsError(
+            'JsIsolateRuntime worker error: $detail',
+            stack,
+            JsErrorCode.isolateError,
+            'IsolateError',
+          ),
+        );
+      });
+      exitPort.listen((_) {
+        if (genIsolate != null) {
+          _lingeringIsolates.remove(genIsolate);
+        }
+        if (generation != _engineGeneration) {
           try {
-            final work = Future<String>.sync(
-              () => moduleHandler!(msg[#name] as String),
+            genHandle.dispose();
+          } catch (_) {}
+          try {
+            genExitPort.close();
+          } catch (_) {}
+          return;
+        }
+        _handleExit();
+      });
+      port.listen((msg) async {
+        if (msg is SendPort) {
+          if (generation == _engineGeneration) {
+            _resolvedSendPort = msg;
+            if (_isTerminalOrTerminating) {
+              try {
+                msg.send({#type: #close});
+              } catch (_) {}
+              return;
+            }
+            if (_state == _IsolateState.starting) {
+              _state = _IsolateState.running;
+            }
+            if (!completer.isCompleted) {
+              completer.complete(msg);
+            }
+            if (_interrupted || _deadlineExpired) {
+              final err = _currentInterruptError();
+              _sendWorkerCancel(
+                err.message,
+                err.interruptReason ?? JsInterruptReason.cancelled,
+              );
+            }
+          }
+          return;
+        }
+        if (msg is! Map) return;
+        switch (msg[#type]) {
+          case #reply:
+            if (generation != _engineGeneration) return;
+            final reqId = msg[#id] as int?;
+            final req = reqId == null ? null : _pendingRequests.remove(reqId);
+            if (req == null || req.isCompleted) return;
+            try {
+              if (msg.containsKey(#error)) {
+                req.completeError(
+                  _decorateError(
+                    _decodeData(msg[#error], session: _hostSession),
+                  ),
+                );
+              } else {
+                req.complete(_decodeData(msg[#value], session: _hostSession));
+              }
+            } catch (e, st) {
+              if (!req.isCompleted) {
+                req.completeError(e, st);
+              }
+            }
+            break;
+          case #initError:
+            if (generation != _engineGeneration) return;
+            _terminalErrorReported = true;
+            dynamic rawErr;
+            try {
+              rawErr = _decodeData(msg[#error]);
+            } catch (e) {
+              rawErr = e;
+            }
+            final err = rawErr is JsError
+                ? rawErr
+                : JsError(
+                    rawErr,
+                    null,
+                    JsErrorCode.isolateInitFailed,
+                    'IsolateError',
+                  );
+            _failPending(err);
+            if (!_isStoppingOrStopped) {
+              final exited = _exitCompleter?.isCompleted ?? false;
+              _teardown(freeHandle: exited, closeExitPort: exited);
+            }
+            break;
+          case #log:
+            if (generation != _engineGeneration) return;
+            try {
+              final rawLevel = msg[#level] as int?;
+              final logLevel =
+                  (rawLevel != null &&
+                      rawLevel >= 0 &&
+                      rawLevel < JsLogLevel.values.length)
+                  ? JsLogLevel.values[rawLevel]
+                  : JsLogLevel.info;
+              final message = (msg[#message] as String?) ?? '';
+              final error = msg.containsKey(#error)
+                  ? _decodeData(msg[#error], session: _hostSession)
+                  : null;
+              JsLogger.log(logLevel, message, error);
+            } catch (_) {}
+            break;
+          case #hostPromiseRejection:
+            try {
+              final err = _decodeData(msg[#reason], session: _hostSession);
+              if (hostPromiseRejectionHandler != null) {
+                hostPromiseRejectionHandler!(err);
+              } else {
+                JsLogger.warning('Unhandled promise rejection', err);
+              }
+            } catch (e) {
+              JsLogger.error('Host promise rejection handler error', e);
+            }
+            break;
+          case #module:
+            final slot = Pointer<JSModuleSlotOpaque>.fromAddress(
+              msg[#slot] as int,
             );
-            unawaited(work.then<void>((_) {}, onError: (_) {}));
-            final source = await Future.any<String?>([
-              work,
-              requestSession.closedFuture.then<String?>((_) => null),
-            ]);
-            if (source == null ||
+            final requestSession = _hostSession;
+            if (moduleHandler == null ||
                 requestSession.closed ||
-                _hostSession != requestSession ||
                 generation != _engineGeneration) {
               jsModuleSlotReject(slot);
-            } else {
-              jsModuleSlotResolveString(slot, source);
+              break;
             }
-          } catch (_) {
-            jsModuleSlotReject(slot);
-          }
-          break;
-      }
-    });
+            try {
+              final work = Future<String>.sync(
+                () => moduleHandler!(msg[#name] as String),
+              );
+              unawaited(work.then<void>((_) {}, onError: (_) {}));
+              final source = await Future.any<String?>([
+                work,
+                requestSession.closedFuture.then<String?>((_) => null),
+              ]);
+              if (source == null ||
+                  requestSession.closed ||
+                  _hostSession != requestSession ||
+                  generation != _engineGeneration) {
+                jsModuleSlotReject(slot);
+              } else {
+                jsModuleSlotResolveString(slot, source);
+              }
+            } catch (_) {
+              jsModuleSlotReject(slot);
+            }
+            break;
+        }
+      });
+    } catch (_) {
+      try {
+        port?.close();
+      } catch (_) {}
+      try {
+        errorPort?.close();
+      } catch (_) {}
+      try {
+        exitPort?.close();
+      } catch (_) {}
+      try {
+        handle?.dispose();
+      } catch (_) {}
+      _teardown(freeHandle: true, nextState: _IsolateState.idle);
+      rethrow;
+    }
   }
 
   /// Immediately requests cooperative interruption from the host isolate.
@@ -1265,12 +1347,26 @@ class JsIsolateRuntime {
       return Future<void>.value();
     }
     _state = _IsolateState.closing;
+    final closeGen = _engineGeneration;
+    final exitCompleter = _exitCompleter;
     final future = () async {
       try {
         final sendPort = await _sendPort!;
-        await _sendRequest(sendPort, {#type: #close});
+        if (closeGen != _engineGeneration) return;
+        final closeReq = _sendRequest(sendPort, {#type: #close});
+        unawaited(closeReq.then<void>((_) {}, onError: (_) {}));
+        // Race #close reply against worker exit so a crashed/killed worker
+        // never deadlocks close().
+        if (exitCompleter != null) {
+          await Future.any<void>([
+            closeReq.then<void>((_) {}),
+            exitCompleter.future,
+          ]).timeout(const Duration(seconds: 2), onTimeout: () {});
+        } else {
+          await closeReq.timeout(const Duration(seconds: 2), onTimeout: () {});
+        }
         final exited = await _waitForExit(const Duration(seconds: 2));
-        if (!_isTerminalOrTerminating) {
+        if (!_isTerminalOrTerminating && closeGen == _engineGeneration) {
           _teardown(
             freeHandle: exited,
             closeExitPort: exited,
@@ -1286,8 +1382,9 @@ class JsIsolateRuntime {
           if (term != null) await term;
           return;
         }
+        if (closeGen != _engineGeneration) return;
         final exited = await _waitForExit(const Duration(seconds: 2));
-        if (!_isTerminalOrTerminating) {
+        if (!_isTerminalOrTerminating && closeGen == _engineGeneration) {
           _teardown(
             freeHandle: exited,
             closeExitPort: exited,
@@ -1298,7 +1395,7 @@ class JsIsolateRuntime {
         rethrow;
       } finally {
         _closeFuture = null;
-        if (_state == _IsolateState.closing) {
+        if (_state == _IsolateState.closing && closeGen == _engineGeneration) {
           _state = _IsolateState.idle;
         }
       }
@@ -1347,6 +1444,16 @@ class JsIsolateRuntime {
       ),
     );
     final sendPortFuture = _sendPort;
+    // Kill any workers detached by a previous timed-out close(); their own
+    // detached exitPort listeners will safely dispose their interruptHandles
+    // once the VM confirms exit.
+    if (_lingeringIsolates.isNotEmpty) {
+      for (final iso in List<Isolate>.of(_lingeringIsolates)) {
+        try {
+          iso.kill(priority: Isolate.immediate);
+        } catch (_) {}
+      }
+    }
     if (sendPortFuture == null) {
       _teardown(freeHandle: true, nextState: _IsolateState.terminated);
       return;

@@ -263,6 +263,119 @@ void main() {
         await qjs.close();
       }
     });
+
+    test(
+      'C1/H9: unhandled Promise rejection carrying a JS function during close exits promptly and reopens cleanly',
+      () async {
+        final qjs = JsIsolateRuntime(
+          hostPromiseRejectionHandler: (_) {},
+        );
+        addTearDown(qjs.dispose);
+
+        await qjs.eval('''
+          Promise.reject(() => 123);
+          undefined;
+        ''');
+
+        final sw = Stopwatch()..start();
+        await qjs.close();
+        sw.stop();
+        // Worker must close _invokeHandler AFTER qjs.close() drains pending jobs
+        // rather than stalling for the 2-second exit timeout.
+        expect(sw.elapsedMilliseconds, lessThan(1200));
+
+        // Reopening after close must succeed cleanly and dispose without UAF.
+        expect(await qjs.eval('20 + 22'), 42);
+        await qjs.dispose();
+      },
+    );
+
+    test(
+      'C1/H9: close after wallDeadline allows clean reopen and tight wallDeadline is not extended',
+      () async {
+        final qjs = JsIsolateRuntime(
+          wallDeadline: const Duration(milliseconds: 50),
+        );
+        addTearDown(qjs.dispose);
+
+        final sw = Stopwatch()..start();
+        await expectLater(
+          qjs.eval('while (true) {}'),
+          throwsA(
+            isA<JsError>().having(
+              (e) => e.interruptReason,
+              'interruptReason',
+              JsInterruptReason.wallDeadline,
+            ),
+          ),
+        );
+        sw.stop();
+        expect(sw.elapsedMilliseconds, lessThan(1000));
+
+        await qjs.close();
+        // Reopened worker gets a fresh interrupt handle (no stale wallDeadline reason).
+        expect(await qjs.eval('6 * 7'), 42);
+        await qjs.dispose();
+      },
+    );
+
+    test(
+      'H10: JsRuntimePool.release does not strand waiters on factory failure',
+      () async {
+        var created = 0;
+        final pool = JsRuntimePool(
+          maxSize: 1,
+          config: const JsRuntimePoolConfig(resetMode: JsResetMode.soft),
+          factory: () {
+            created++;
+            if (created == 1) return _ThrowOnSoftResetRuntime();
+            throw StateError('factory down');
+          },
+        );
+        addTearDown(pool.dispose);
+
+        final first = await pool.acquire();
+        final w1 = pool.acquire(timeout: const Duration(seconds: 2));
+        final w2 = pool.acquire(timeout: const Duration(seconds: 2));
+
+        // Releasing triggers softReset failure -> replacement factory throws.
+        // Because nothing remains leased or idle, BOTH w1 and w2 must fail promptly.
+        pool.release(first);
+        await expectLater(w1, throwsA(isA<StateError>()));
+        await expectLater(w2, throwsA(isA<StateError>()));
+        expect(pool.size, 0);
+        expect(pool.inUseCount, 0);
+        expect(pool.idleCount, 0);
+      },
+    );
+
+    test(
+      'H10: JsRuntimePool.release hands replacement to w2 if w1 timed out before refill',
+      () async {
+        var created = 0;
+        final pool = JsRuntimePool(
+          maxSize: 1,
+          config: const JsRuntimePoolConfig(resetMode: JsResetMode.soft),
+          factory: () {
+            created++;
+            if (created == 1) return _ThrowOnSoftResetRuntime();
+            return QuickJsRuntime(webApis: const JsWebApis.none());
+          },
+        );
+        addTearDown(pool.dispose);
+
+        final first = await pool.acquire();
+        final w1 = pool.acquire(timeout: const Duration(milliseconds: 10));
+        final w2 = pool.acquire(timeout: const Duration(seconds: 2));
+        await expectLater(w1, throwsA(isA<TimeoutException>()));
+
+        pool.release(first);
+        final acquiredByW2 = await w2;
+        expect(acquiredByW2.eval('21 * 2'), 42);
+        pool.release(acquiredByW2);
+        expect(pool.idleCount, 1);
+      },
+    );
   });
 
   group('QuickJS JSON interruption', () {
@@ -317,4 +430,13 @@ void main() {
       expect(sw.elapsedMilliseconds, lessThan(2000));
     });
   });
+}
+
+class _ThrowOnSoftResetRuntime extends QuickJsRuntime {
+  _ThrowOnSoftResetRuntime() : super(webApis: const JsWebApis.none());
+
+  @override
+  void softReset() {
+    throw StateError('softReset boom');
+  }
 }

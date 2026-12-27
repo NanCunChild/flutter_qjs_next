@@ -226,14 +226,32 @@ Map<dynamic, dynamic> _encodeFuture(
       final port = await replyPortCompleter.future;
       closePort();
       if (port != null) {
-        port.send(_encodeData(value, session: session));
+        try {
+          port.send(_encodeData(value, session: session));
+        } catch (encodeErr) {
+          try {
+            port.send({#error: _encodeData(_normalizeIsolateError(encodeErr))});
+          } catch (_) {}
+        }
       }
     },
     onError: (e) async {
       final port = await replyPortCompleter.future;
       closePort();
       if (port != null) {
-        port.send({#error: _encodeData(e, session: session)});
+        try {
+          port.send({#error: _encodeData(e, session: session)});
+        } catch (encodeErr) {
+          try {
+            port.send({
+              #error: _encodeData(
+                _normalizeIsolateError(
+                  JsError('Future error encoding failed: $encodeErr'),
+                ),
+              ),
+            });
+          } catch (_) {}
+        }
       }
     },
   );
@@ -452,16 +470,29 @@ Future<dynamic> _decodeFuturePort(SendPort port, _IsolateHostSession? session) {
   sub = futurePort.listen((value) {
     closePort();
     if (futureCompleter.isCompleted) return;
-    if (value is Map && value.containsKey(#error)) {
-      futureCompleter.completeError(
-        _decodeData(value[#error], session: session),
-      );
-    } else {
-      futureCompleter.complete(_decodeData(value, session: session));
+    try {
+      if (value is Map && value.containsKey(#error)) {
+        futureCompleter.completeError(
+          _decodeData(value[#error], session: session),
+        );
+      } else {
+        futureCompleter.complete(_decodeData(value, session: session));
+      }
+    } catch (e, st) {
+      if (!futureCompleter.isCompleted) {
+        futureCompleter.completeError(e, st);
+      }
     }
   });
   session?.addCleanup(onSessionClosed);
-  port.send(futurePort.sendPort);
+  try {
+    port.send(futurePort.sendPort);
+  } catch (e, st) {
+    closePort();
+    if (!futureCompleter.isCompleted) {
+      futureCompleter.completeError(e, st);
+    }
+  }
   return futureCompleter.future;
 }
 
@@ -843,7 +874,18 @@ class _IsolateFunction extends JsInvokable implements _IsolateEncodable {
           );
           sendValue(ret);
         } catch (e) {
-          sendError(_encodeData(e, session: session));
+          try {
+            sendError(_encodeData(e, session: session));
+          } catch (encodeErr) {
+            try {
+              sendError(
+                _encodeData(
+                  JsError('Host handler error ($encodeErr): $e'),
+                  session: session,
+                ),
+              );
+            } catch (_) {}
+          }
         }
       });
     }
@@ -864,13 +906,31 @@ class _IsolateFunction extends JsInvokable implements _IsolateEncodable {
       sub.cancel();
       evaluatePort.close();
       if (completer.isCompleted) return;
-      if (result is Map && result.containsKey(#error)) {
-        completer.completeError(_decodeData(result[#error]));
-      } else {
-        completer.complete(_decodeData(result));
+      try {
+        if (result is Map && result.containsKey(#error)) {
+          completer.completeError(_decodeData(result[#error]));
+        } else {
+          completer.complete(_decodeData(result));
+        }
+      } catch (e, st) {
+        if (!completer.isCompleted) {
+          completer.completeError(e, st);
+        }
       }
     });
-    port.send({#handler: _isolateId, #msg: msg, #port: evaluatePort.sendPort});
+    try {
+      port.send({
+        #handler: _isolateId,
+        #msg: msg,
+        #port: evaluatePort.sendPort,
+      });
+    } catch (e, st) {
+      unawaited(sub.cancel());
+      evaluatePort.close();
+      if (!completer.isCompleted) {
+        completer.completeError(e, st);
+      }
+    }
     return completer.future;
   }
 
