@@ -99,6 +99,7 @@ final class FastBridgeFrame {
   final Uint16List resPayloadU16;
   final List<Pointer<JSValue>> tempHandles = <Pointer<JSValue>>[];
   final List<Pointer<Uint8>> ownedBuffers = <Pointer<Uint8>>[];
+  final List<int> ownedBufferLengths = <int>[];
   final List<Pointer<Uint8>> pooledBuffers = <Pointer<Uint8>>[];
 
   FastBridgeFrame._(
@@ -147,7 +148,7 @@ final class FastBridgeFrame {
   }
 
   /// Ensures [argPtr] has at least [needed] bytes, preserving `[0, preserve)`.
-  void ensureArgCapacity(int needed, int preserve) {
+  void ensureArgCapacity(int needed, int preserve, {bool scrub = false}) {
     if (needed <= argCap) return;
     var nextCap = argCap * 2;
     while (nextCap < needed) {
@@ -158,6 +159,9 @@ final class FastBridgeFrame {
     final nextBytes = nextPtr.asTypedList(nextCap);
     if (preserve > 0) {
       nextBytes.setRange(0, preserve, argBytes);
+      if (scrub) {
+        jsSecureZero(argPtr.cast<Void>(), preserve);
+      }
     }
     _argBuf.dispose();
     _argBuf = nextBuf;
@@ -165,6 +169,18 @@ final class FastBridgeFrame {
     argCap = nextCap;
     argBytes = nextBytes;
     argData = ByteData.sublistView(nextBytes);
+  }
+
+  void scrubArgPrefix(int byteLen) {
+    if (byteLen <= 0) return;
+    final len = byteLen > argCap ? argCap : byteLen;
+    jsSecureZero(argPtr.cast<Void>(), len);
+  }
+
+  void scrubResPayloadPrefix(int byteLen) {
+    if (byteLen <= 0) return;
+    final len = byteLen > kFastResPayloadBytes ? kFastResPayloadBytes : byteLen;
+    jsSecureZero((resPtr + kFastResHeaderBytes).cast<Void>(), len);
   }
 
   void _shrinkArgIfOversized() {
@@ -190,10 +206,14 @@ final List<FastBridgeFrame> _fastFrames = <FastBridgeFrame>[];
 int _fastFrameDepth = 0;
 
 FastBridgeFrame acquireFastBridgeFrame() {
-  final idx = _fastFrameDepth++;
-  if (idx < _fastFrames.length) return _fastFrames[idx];
+  final idx = _fastFrameDepth;
+  if (idx < _fastFrames.length) {
+    _fastFrameDepth = idx + 1;
+    return _fastFrames[idx];
+  }
   final frame = FastBridgeFrame();
   _fastFrames.add(frame);
+  _fastFrameDepth = idx + 1;
   return frame;
 }
 

@@ -328,8 +328,16 @@ class _JSObject extends JsRef {
 
   @override
   String toString() {
-    if (_ctx == null || _val == null) return "JSObject(released)";
-    return jsToCString(_ctx!, _val!);
+    final ctx = _ctx;
+    final val = _val;
+    if (ctx == null || val == null) return "JSObject(released)";
+    final opaque = _opaque;
+    if (opaque != null) opaque.activeCallDepth++;
+    try {
+      return jsToCString(ctx, val);
+    } finally {
+      if (opaque != null) opaque.activeCallDepth--;
+    }
   }
 }
 
@@ -349,21 +357,25 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
       throw JsError("InternalError: JSValue released");
     }
     final opaque = _opaque;
+    final scrub = opaque?.scrubMemoryOnFree ?? false;
     if (opaque != null) opaque.activeCallDepth++;
     var freedTemp = false;
     try {
       final frame = acquireFastBridgeFrame();
       final tempHandles = frame.tempHandles;
       final ownedBuffers = frame.ownedBuffers;
+      final ownedBufferLengths = frame.ownedBufferLengths;
       final pooledBuffers = frame.pooledBuffers;
       Pointer<JSValue>? tempThis;
       var calledNative = false;
+      var argUsed = 0;
       try {
         var offset = 0;
         final argc = args.length;
         for (var i = 0; i < argc; i++) {
           offset = _encodeFastArg(ctx, frame, offset, args[i]);
         }
+        argUsed = offset;
         final Pointer<JSValue> thisPtr;
         if (thisVal == null) {
           thisPtr = nullptr;
@@ -380,10 +392,16 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
           tempThis = _dartToJs(ctx, thisVal);
           thisPtr = tempThis;
         }
+        // Re-read `_val` after argument / `thisVal` encoding in case a
+        // fallback `_dartToJs` trap disposed this function handle.
+        final liveVal = _val;
+        if (liveVal == null) {
+          throw JsError("InternalError: JSValue released");
+        }
         calledNative = true;
         jsCallFast(
           ctx,
-          val,
+          liveVal,
           thisPtr,
           frame.argPtr,
           offset,
@@ -396,6 +414,12 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
         if (!calledNative) {
           if (ownedBuffers.isNotEmpty) {
             for (var i = 0; i < ownedBuffers.length; i++) {
+              if (scrub && i < ownedBufferLengths.length) {
+                final len = ownedBufferLengths[i];
+                if (len > 0) {
+                  jsSecureZero(ownedBuffers[i].cast<Void>(), len);
+                }
+              }
               jsFreeBuffer(ownedBuffers[i]);
             }
           }
@@ -406,7 +430,11 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
           }
         }
         ownedBuffers.clear();
+        ownedBufferLengths.clear();
         pooledBuffers.clear();
+        if (scrub && argUsed > 0) {
+          frame.scrubArgPrefix(argUsed);
+        }
         if (tempThis != null) {
           jsFreeValue(ctx, tempThis);
           tempThis = null;
@@ -423,7 +451,11 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
         rethrow;
       } finally {
         ownedBuffers.clear();
+        ownedBufferLengths.clear();
         pooledBuffers.clear();
+        if (scrub && argUsed > 0) {
+          frame.scrubArgPrefix(argUsed);
+        }
         if (tempThis != null) {
           jsFreeValue(ctx, tempThis);
           tempThis = null;
@@ -462,6 +494,7 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
     }
     final opaque = _opaque;
     if (opaque != null) opaque.activeCallDepth++;
+    final fnDup = jsDupValue(ctx, val);
     final jsArgs = <Pointer<JSValue>>[];
     Pointer<JSValue>? jsThis;
     try {
@@ -469,12 +502,13 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
         jsArgs.add(_dartToJs(ctx, arg));
       }
       jsThis = _dartToJs(ctx, thisVal);
-      return jsCall(ctx, val, jsThis, jsArgs);
+      return jsCall(ctx, fnDup, jsThis, jsArgs);
     } finally {
       if (jsThis != null) jsFreeValue(ctx, jsThis);
       for (final jsArg in jsArgs) {
         jsFreeValue(ctx, jsArg);
       }
+      jsFreeValue(ctx, fnDup);
       if (opaque != null) opaque.activeCallDepth--;
     }
   }

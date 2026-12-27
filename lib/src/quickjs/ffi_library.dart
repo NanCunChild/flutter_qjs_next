@@ -262,7 +262,7 @@ final class _IsolateNativeScratch {
   static const int _totalBytes = _evalScratchOff + _kEvalScratchBytes;
 
   final _ManagedNativeBuf _buf;
-  late final Pointer<IntPtr> freedDrainBuf;
+  late final Pointer<UintPtr> freedDrainBuf;
   late final Pointer<Int64> jsObjectInfoOut;
   late final Int64List jsObjectInfoView;
   late final Pointer<Int64> resourceUsageOut;
@@ -280,7 +280,7 @@ final class _IsolateNativeScratch {
   _IsolateNativeScratch() : _buf = _ManagedNativeBuf(_totalBytes) {
     final base = _buf.ptr.cast<Uint8>();
     base.asTypedList(_zeroedPrefixBytes).fillRange(0, _zeroedPrefixBytes, 0);
-    freedDrainBuf = (base + _freedDrainOff).cast<IntPtr>();
+    freedDrainBuf = (base + _freedDrainOff).cast<UintPtr>();
     jsObjectInfoOut = (base + _objectInfoOff).cast<Int64>();
     jsObjectInfoView = jsObjectInfoOut.asTypedList(8);
     resourceUsageOut = (base + _resourceUsageOff).cast<Int64>();

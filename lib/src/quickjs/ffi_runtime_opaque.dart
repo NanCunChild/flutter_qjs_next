@@ -9,10 +9,10 @@ final Pointer<Int32> Function(Pointer<JSRuntime>) _jsRuntimeFreedCountPtr =
         .asFunction(isLeaf: true);
 
 /// size_t jsDrainFreedDartObjects(JSRuntime *rt, uintptr_t *out, size_t cap)
-final int Function(Pointer<JSRuntime>, Pointer<IntPtr>, int)
+final int Function(Pointer<JSRuntime>, Pointer<UintPtr>, int)
 _jsDrainFreedDartObjects = _qjsLib
     .lookup<
-      NativeFunction<Size Function(Pointer<JSRuntime>, Pointer<IntPtr>, Size)>
+      NativeFunction<Size Function(Pointer<JSRuntime>, Pointer<UintPtr>, Size)>
     >('jsDrainFreedDartObjects')
     .asFunction(isLeaf: true);
 
@@ -27,15 +27,15 @@ void drainFreedDartObjects(Pointer<JSRuntime> rt, [RuntimeOpaque? opaque]) {
   if (op == null || op.drainingFreedDartObjects) return;
   final countPtr = op.freedCountPtr;
   if (countPtr.address == 0 || countPtr.value == 0) return;
-  op.drainingFreedDartObjects = true;
   final useSharedBuf = !_freedDrainBufInUse;
-  final Pointer<IntPtr> drainBuf;
+  final Pointer<UintPtr> drainBuf;
   if (useSharedBuf) {
-    _freedDrainBufInUse = true;
     drainBuf = _scratch.freedDrainBuf;
+    _freedDrainBufInUse = true;
   } else {
-    drainBuf = malloc<IntPtr>(_kFreedDrainCap);
+    drainBuf = malloc<UintPtr>(_kFreedDrainCap);
   }
+  op.drainingFreedDartObjects = true;
   try {
     while (countPtr.value > 0) {
       final n = _jsDrainFreedDartObjects(rt, drainBuf, _kFreedDrainCap);
@@ -69,20 +69,23 @@ typedef _JSChannelNative =
       Pointer<JSValue> argv,
     );
 
-/// JSRuntime *jsNewRuntime(JSChannel channel)
+/// JSRuntime *jsNewRuntimeEx(JSChannel channel, int64_t timeout,
+///     int32_t scrub_memory_on_free)
 final Pointer<JSRuntime> Function(
   Pointer<NativeFunction<_JSChannelNative>>,
   int,
+  int,
 )
-_jsNewRuntime = _qjsLib
+_jsNewRuntimeEx = _qjsLib
     .lookup<
       NativeFunction<
         Pointer<JSRuntime> Function(
           Pointer<NativeFunction<_JSChannelNative>>,
           Int64,
+          Int32,
         )
       >
-    >('jsNewRuntime')
+    >('jsNewRuntimeEx')
     .asFunction();
 
 class RuntimeOpaque {
@@ -99,6 +102,7 @@ class RuntimeOpaque {
   void Function(JsInterruptReason reason)? onNativeInterrupt;
   ReceivePort? port;
   final int? memoryLimit;
+  final bool scrubMemoryOnFree;
   final Pointer<Int32> freedCountPtr;
   int? _dartObjectClassId;
 
@@ -106,7 +110,13 @@ class RuntimeOpaque {
   /// user script runs), freed when the context is destroyed.
   Pointer<JSValue>? intrinsicBigInt;
 
-  RuntimeOpaque(this._channel, this.port, this.memoryLimit, this.freedCountPtr);
+  RuntimeOpaque(
+    this._channel,
+    this.port,
+    this.memoryLimit,
+    this.freedCountPtr, {
+    this.scrubMemoryOnFree = false,
+  });
 
   int? get dartObjectClassId => _dartObjectClassId;
 
@@ -180,12 +190,20 @@ Pointer<JSValue> channelDispacher(
   int type,
   Pointer<JSValue> argv,
 ) {
-  final runtimeOpaque = runtimeOpaqueForContext(ctx);
-  assert(
-    runtimeOpaque != null,
-    'The requested runtime opaque does not exist: $ctx',
-  );
-  return runtimeOpaque!._channel(ctx, type, argv);
+  try {
+    final runtimeOpaque = runtimeOpaqueForContext(ctx);
+    assert(
+      runtimeOpaque != null,
+      'The requested runtime opaque does not exist: $ctx',
+    );
+    if (runtimeOpaque == null) return nullptr;
+    return runtimeOpaque._channel(ctx, type, argv);
+  } catch (_) {
+    // Never allow a Dart exception to escape a Pointer.fromFunction callback
+    // (which aborts the Dart VM). Native js_channel / js_module_loader handle
+    // nullptr safely.
+    return nullptr;
+  }
 }
 
 Pointer<JSRuntime> jsNewRuntime(
@@ -193,8 +211,13 @@ Pointer<JSRuntime> jsNewRuntime(
   int timeout,
   ReceivePort? port, {
   int? memoryLimit,
+  bool scrubMemoryOnFree = false,
 }) {
-  final rt = _jsNewRuntime(Pointer.fromFunction(channelDispacher), timeout);
+  final rt = _jsNewRuntimeEx(
+    Pointer.fromFunction(channelDispacher),
+    timeout,
+    scrubMemoryOnFree ? 1 : 0,
+  );
   if (rt.address == 0) {
     throw StateError('Out of memory allocating JSRuntime');
   }
@@ -203,6 +226,7 @@ Pointer<JSRuntime> jsNewRuntime(
     port,
     memoryLimit,
     _jsRuntimeFreedCountPtr(rt),
+    scrubMemoryOnFree: scrubMemoryOnFree,
   );
   return rt;
 }

@@ -29,8 +29,9 @@ void _releaseUnreadWireExternalTokens(
   Uint8List buf,
   ByteData data,
   int startPos,
-  int wireLen,
-) {
+  int wireLen, {
+  bool scrub = false,
+}) {
   var p = startPos;
   while (p < wireLen) {
     final tag = buf[p++];
@@ -105,20 +106,34 @@ void _releaseUnreadWireExternalTokens(
         break;
       case QjsWireTag.typedArrayExternal:
         if (wireLen - p < 29) return;
+        final byteLen = data.getUint64(p + 4, Endian.host);
         final tokenPtr = Pointer<Void>.fromAddress(
           data.getUint64(p + 20, Endian.host),
         );
         final finalizerKind = buf[p + 28];
         p += 29;
+        if (scrub &&
+            finalizerKind == 0 &&
+            tokenPtr.address != 0 &&
+            byteLen > 0) {
+          jsSecureZero(tokenPtr, byteLen);
+        }
         _releaseExternalToken(tokenPtr, finalizerKind);
         break;
       case QjsWireTag.arrayBufferExternal:
         if (wireLen - p < 25) return;
+        final byteLen = data.getUint64(p, Endian.host);
         final tokenPtr = Pointer<Void>.fromAddress(
           data.getUint64(p + 16, Endian.host),
         );
         final finalizerKind = buf[p + 24];
         p += 25;
+        if (scrub &&
+            finalizerKind == 0 &&
+            tokenPtr.address != 0 &&
+            byteLen > 0) {
+          jsSecureZero(tokenPtr, byteLen);
+        }
         _releaseExternalToken(tokenPtr, finalizerKind);
         break;
       default:
@@ -145,8 +160,9 @@ dynamic _decodeWireStream(
   ByteData data,
   int wireLen,
   RuntimeOpaque? opaque,
-  List<_DeferredWireHandle>? deferredHandles,
-) {
+  List<_DeferredWireHandle>? deferredHandles, {
+  List<JsRef>? retainedRefs,
+}) {
   if (wireLen == 0) return null;
   if (wireLen < 0 || wireLen > buf.length) {
     throw JsError('InternalError: invalid wire stream length');
@@ -195,6 +211,7 @@ dynamic _decodeWireStream(
   // scan forward for unread external tokens; truncated records and unknown
   // tags leave `pos` inside unaligned payload bytes and must not be scanned.
   var posAligned = false;
+  final localRetained = retainedRefs ?? <JsRef>[];
   try {
     dynamic rootResult;
     Object? parent;
@@ -417,7 +434,12 @@ dynamic _decodeWireStream(
           pos += 8;
           posAligned = true;
           final ref = opaque?.refById(opaqueId);
-          val = ref is _DartObject ? ref._obj : null;
+          if (ref is _DartObject) {
+            val = _unwrapDartObject(ref);
+            if (val is JsRef) localRetained.add(val);
+          } else {
+            val = null;
+          }
           break;
         case QjsWireTag.typedArrayInline:
           if (wireLen - pos < 8) {
@@ -640,8 +662,19 @@ dynamic _decodeWireStream(
       }
     }
   } catch (_) {
+    if (retainedRefs == null) {
+      for (var i = localRetained.length - 1; i >= 0; i--) {
+        localRetained[i].free();
+      }
+    }
     if (posAligned) {
-      _releaseUnreadWireExternalTokens(buf, data, pos, wireLen);
+      _releaseUnreadWireExternalTokens(
+        buf,
+        data,
+        pos,
+        wireLen,
+        scrub: opaque?.scrubMemoryOnFree ?? false,
+      );
     }
     rethrow;
   } finally {
@@ -662,12 +695,17 @@ dynamic _resolveDeferredWireHandles(
   dynamic root,
   int handleCount,
   int handlesAddr,
-  List<_DeferredWireHandle> deferred,
-) {
+  List<_DeferredWireHandle> deferred, {
+  List<JsRef>? preRetainedRefs,
+}) {
   final handlesBase = handlesAddr;
-  final resolved = <dynamic>[];
+  final createdRefs = preRetainedRefs ?? <JsRef>[];
   try {
     final cache = <int, dynamic>{};
+    // Share one `pinned` list across ALL deferred slots so handles cached in
+    // earlier slots remain pinned while later slots invoke getters (preventing
+    // LIFO ABA pointer reuse across slots).
+    final sharedPinned = <Pointer<JSValue>>[];
     final op = runtimeOpaqueForContext(ctx);
     if (op != null) op.activeCallDepth++;
     jsBeginCall(ctx);
@@ -676,8 +714,13 @@ dynamic _resolveDeferredWireHandles(
         final hPtr = Pointer<JSValue>.fromAddress(
           handlesBase + slot.handleIndex * sizeOfJSValue,
         );
-        final v = _jsToDart(ctx, hPtr, cache: cache);
-        resolved.add(v);
+        final v = _jsToDart(
+          ctx,
+          hPtr,
+          cache: cache,
+          pinned: sharedPinned,
+          createdRefs: createdRefs,
+        );
         final c = slot.container;
         if (c == null) {
           root = v;
@@ -688,13 +731,16 @@ dynamic _resolveDeferredWireHandles(
         }
       }
     } finally {
+      for (final handle in sharedPinned) {
+        jsFreeValue(ctx, handle);
+      }
       jsEndCall(ctx);
       if (op != null) op.activeCallDepth--;
     }
     return root;
   } catch (e) {
-    for (final v in resolved) {
-      JsRef.freeRecursive(v);
+    for (var i = createdRefs.length - 1; i >= 0; i--) {
+      createdRefs[i].free();
     }
     throw e is JsError ? e : JsError(e);
   } finally {
@@ -760,6 +806,9 @@ dynamic _unpackFastResult(
         final s = len == 0
             ? ''
             : String.fromCharCodes(frame.resPayloadBytes, 0, len);
+        if ((opaque?.scrubMemoryOnFree ?? false) && len > 0) {
+          frame.scrubResPayloadPrefix(len);
+        }
         frameReleased = true;
         releaseFastBridgeFrame();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
@@ -769,6 +818,9 @@ dynamic _unpackFastResult(
         final s = len == 0
             ? ''
             : String.fromCharCodes(frame.resPayloadU16, 0, len);
+        if ((opaque?.scrubMemoryOnFree ?? false) && len > 0) {
+          frame.scrubResPayloadPrefix(len * 2);
+        }
         frameReleased = true;
         releaseFastBridgeFrame();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
@@ -800,6 +852,9 @@ dynamic _unpackFastResult(
         final copy = Uint8List(byteLen);
         if (byteLen > 0) {
           copy.setRange(0, byteLen, frame.resPayloadBytes);
+          if (opaque?.scrubMemoryOnFree ?? false) {
+            frame.scrubResPayloadPrefix(byteLen);
+          }
         }
         frameReleased = true;
         releaseFastBridgeFrame();
@@ -831,7 +886,7 @@ dynamic _unpackFastResult(
         // Read before draining deferred destructors in case JS just released
         // the wrapper's last reference.
         final ref = opaque?.refById(opaqueId);
-        final obj = ref is _DartObject ? ref._obj : null;
+        final obj = ref is _DartObject ? _unwrapDartObject(ref) : null;
         frameReleased = true;
         releaseFastBridgeFrame();
         if ((flags & 2) != 0) drainFreedDartObjects(rt, opaque);
@@ -840,7 +895,9 @@ dynamic _unpackFastResult(
         final wireLen = hdr[1];
         final handleCount = hdr[2];
         final handlesAddr = hdr[3];
+        final scrub = opaque?.scrubMemoryOnFree ?? false;
         final deferred = handleCount > 0 ? <_DeferredWireHandle>[] : null;
+        final wireRefs = handleCount > 0 ? <JsRef>[] : null;
         dynamic root;
         try {
           root = _decodeWireStream(
@@ -849,8 +906,15 @@ dynamic _unpackFastResult(
             wireLen,
             opaque,
             deferred,
+            retainedRefs: wireRefs,
           );
         } catch (_) {
+          if (wireRefs != null) {
+            for (var i = wireRefs.length - 1; i >= 0; i--) {
+              wireRefs[i].free();
+            }
+          }
+          if (scrub && wireLen > 0) frame.scrubResPayloadPrefix(wireLen);
           frameReleased = true;
           releaseFastBridgeFrame();
           if (handleCount > 0) {
@@ -868,6 +932,7 @@ dynamic _unpackFastResult(
           }
           rethrow;
         }
+        if (scrub && wireLen > 0) frame.scrubResPayloadPrefix(wireLen);
         frameReleased = true;
         releaseFastBridgeFrame();
         if (handleCount > 0) {
@@ -877,6 +942,7 @@ dynamic _unpackFastResult(
             handleCount,
             handlesAddr,
             deferred!,
+            preRetainedRefs: wireRefs,
           );
         }
         if ((flags & 2) != 0 || handleCount > 0) {
@@ -888,9 +954,11 @@ dynamic _unpackFastResult(
         final handleCount = hdr[2];
         final handlesAddr = hdr[3];
         final wirePtr = Pointer<Uint8>.fromAddress(hdr[4]);
+        final scrub = opaque?.scrubMemoryOnFree ?? false;
         frameReleased = true;
         releaseFastBridgeFrame();
         final deferred = handleCount > 0 ? <_DeferredWireHandle>[] : null;
+        final wireRefs = handleCount > 0 ? <JsRef>[] : null;
         dynamic root;
         try {
           final wireBytes = wirePtr.asTypedList(wireLen);
@@ -900,8 +968,14 @@ dynamic _unpackFastResult(
             wireLen,
             opaque,
             deferred,
+            retainedRefs: wireRefs,
           );
         } catch (_) {
+          if (wireRefs != null) {
+            for (var i = wireRefs.length - 1; i >= 0; i--) {
+              wireRefs[i].free();
+            }
+          }
           if (handleCount > 0) {
             for (var i = 0; i < handleCount; i++) {
               jsFreeValue(
@@ -917,6 +991,9 @@ dynamic _unpackFastResult(
           }
           rethrow;
         } finally {
+          if (scrub && wireLen > 0) {
+            jsSecureZero(wirePtr.cast<Void>(), wireLen);
+          }
           jsLibcFree(wirePtr.cast<Void>());
         }
         if (handleCount > 0) {
@@ -926,6 +1003,7 @@ dynamic _unpackFastResult(
             handleCount,
             handlesAddr,
             deferred!,
+            preRetainedRefs: wireRefs,
           );
         }
         if ((flags & 2) != 0 || handleCount > 0) {

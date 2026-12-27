@@ -1116,7 +1116,265 @@ void main() {
         expect(js.debugReferenceCount, baselineRefs);
       },
     );
+
+    test(
+      'C4: host callback throwing unconvertible error does not abort Dart VM',
+      () {
+        final rt1 = QuickJsRuntime(
+          memoryLimit: 1024 * 1024,
+          webApis: const JsWebApis.none(),
+        );
+        final rt2 = QuickJsRuntime(webApis: const JsWebApis.none());
+        addTearDown(rt1.dispose);
+        addTearDown(rt2.dispose);
+
+        final disposedFn = rt1.eval('() => 1') as JsInvokable;
+        disposedFn.dispose();
+        final foreignFn = rt2.eval('() => 2') as JsInvokable;
+        addTearDown(foreignFn.dispose);
+
+        rt1.onMessage('throwDisposed', (_) => throw disposedFn);
+        rt1.onMessage('throwForeign', (_) => throw foreignFn);
+        rt1.onMessage('throwHuge', (_) => throw Uint8List(2 * 1024 * 1024));
+        rt1.onMessage('throwBadToString', (_) => throw _ThrowingError());
+
+        for (final name in [
+          'throwDisposed',
+          'throwForeign',
+          'throwHuge',
+          'throwBadToString',
+        ]) {
+          final caught = rt1.eval('''
+            (() => {
+              try {
+                sendMessage("$name", null);
+                return "no-throw";
+              } catch (e) {
+                return "caught:" + (typeof e === "string" ? e : String(e.message || e));
+              }
+            })()
+          ''');
+          expect(caught, startsWith('caught:'), reason: 'case $name');
+        }
+        expect(rt1.eval('1 + 2'), 3);
+      },
+    );
+
+    test(
+      'C5: jsCallFast pins _JSObject args and detects mid-encode handle disposal',
+      () {
+        final rt = QuickJsRuntime(webApis: const JsWebApis.none());
+        addTearDown(rt.dispose);
+
+        late JsInvokable argFn;
+        late JsInvokable targetFn;
+        rt.onMessage('killArg', (_) {
+          argFn.dispose();
+          return null;
+        });
+        rt.onMessage('killTarget', (_) {
+          targetFn.dispose();
+          return null;
+        });
+
+        argFn = rt.eval('() => 99') as JsInvokable;
+        targetFn = rt.eval('(m, cb) => m.k + ":" + cb()') as JsInvokable;
+        final evilKey = rt.eval(
+          '(() => { const f = () => 1; f.toString = () => { sendMessage("killArg", null); return "k"; }; return f; })()',
+        ) as JsInvokable;
+        addTearDown(evilKey.dispose);
+
+        // Arg 0's Map key toString() disposes `argFn` before arg 1 is decoded.
+        // Because _encodeFastArg duped argFn into tempHandles, jsCallFast stays safe.
+        expect(
+            targetFn.invoke([
+              {evilKey: 7},
+              argFn
+            ]),
+            '7:99');
+        targetFn.dispose();
+
+        // Also verify `thisVal` conversion disposing `targetFn` before jsCallFast.
+        targetFn = rt.eval('(function() { return this.k; })') as JsInvokable;
+        final evilThisKey = rt.eval(
+          '(() => { const f = () => 1; f.toString = () => { sendMessage("killTarget", null); return "k"; }; return f; })()',
+        ) as JsInvokable;
+        addTearDown(evilThisKey.dispose);
+
+        expect(
+          () => targetFn.invoke(const [], {evilThisKey: 123}),
+          throwsA(isA<JsError>()),
+        );
+      },
+    );
+
+    test(
+      'C6: _JSObject.toString() enforces activeCallDepth against reentrant dispose',
+      () {
+        final rt = QuickJsRuntime(webApis: const JsWebApis.none());
+        addTearDown(rt.dispose);
+
+        Object? disposeErr;
+        rt.onMessage('tryDispose', (_) {
+          try {
+            rt.dispose();
+          } catch (e) {
+            disposeErr = e;
+          }
+          return null;
+        });
+
+        final fn = rt.eval(
+          '(() => { const f = () => 1; f.toString = () => { sendMessage("tryDispose", null); return "safe"; }; return f; })()',
+        ) as JsInvokable;
+        addTearDown(fn.dispose);
+
+        expect(fn.toString(), 'safe');
+        expect(disposeErr, isA<StateError>());
+        expect(rt.isDisposed, isFalse);
+        expect(rt.eval('40 + 2'), 42);
+      },
+    );
+
+    test(
+      'H6: _DartObject-wrapped JsRef is not destroyed by repeated host callbacks',
+      () {
+        final rt = QuickJsRuntime(webApis: const JsWebApis.none());
+        addTearDown(rt.dispose);
+
+        final customRef = _CountingJsRef();
+        final setter =
+            rt.eval('(v) => { globalThis._ref = v; }') as JsInvokable;
+        setter.invoke([customRef]);
+        setter.dispose();
+
+        // JS now owns 1 ref via _DartObject; passing it repeatedly to a Dart
+        // host callback (which calls JsRef.freeRecursive(pargs)) must NOT destroy it.
+        var observedCalls = 0;
+        rt.onMessage('inspectRef', (arg) {
+          expect(identical(arg, customRef), isTrue);
+          observedCalls++;
+          return observedCalls;
+        });
+        for (var i = 0; i < 5; i++) {
+          expect(rt.eval('sendMessage("inspectRef", globalThis._ref)'), i + 1);
+          expect(customRef.destroyed, isFalse);
+        }
+
+        // Also test via wire object graph and FastResKind.dartObject return.
+        final ret1 = rt.eval('globalThis._ref') as _CountingJsRef;
+        expect(identical(ret1, customRef), isTrue);
+        ret1.free();
+        expect(customRef.destroyed, isFalse);
+
+        final ret2 =
+            (rt.eval('({ r: globalThis._ref })') as Map)['r'] as _CountingJsRef;
+        expect(identical(ret2, customRef), isTrue);
+        ret2.free();
+        expect(customRef.destroyed, isFalse);
+
+        // Once JS drops the global and runs GC, only the Dart caller's original ref remains.
+        rt.eval('delete globalThis._ref; undefined');
+        rt.runGC();
+        expect(customRef.destroyed, isFalse);
+        customRef.free();
+        expect(customRef.destroyed, isTrue);
+      },
+    );
+
+    test(
+      'H7: _jsToDart and _resolveDeferredWireHandles free partial JsRefs and prevent cross-slot ABA',
+      () {
+        final rt = QuickJsRuntime(webApis: const JsWebApis.none());
+        addTearDown(rt.dispose);
+
+        final baseline = rt.debugReferenceCount;
+
+        // 1. _jsToDart mid-walk exception must not leak earlier _JSFunction refs.
+        expect(
+          () => rt.eval('''
+            ({
+              fn1: () => 1,
+              nested: [() => 2, { fn3: () => 3 }],
+              get boom() { throw new Error('mid-walk'); }
+            })
+          '''),
+          throwsA(isA<JsError>()),
+        );
+        rt.runGC();
+        expect(rt.debugReferenceCount, baseline);
+
+        // 2. _resolveDeferredWireHandles: slot 0 succeeds with shared container
+        // holding a _JSFunction, slot 1 throws -> no double-free, no leak.
+        expect(
+          () => rt.eval('''
+            (() => {
+              const shared = { f: () => 10 };
+              const holder = new Error('e');
+              return {
+                slot0: (() => {
+                  const p = new Proxy({ s: shared }, {});
+                  return p;
+                })(),
+                slot1: new Proxy({ a: 1 }, {
+                  get() { throw new Error('slot1 boom'); }
+                }),
+                h: holder,
+              };
+            })()
+          '''),
+          throwsA(isA<JsError>()),
+        );
+        rt.runGC();
+        expect(rt.debugReferenceCount, baseline);
+
+        // 3. Cross-slot ABA: slot 0 creates a fresh object via Proxy/getter,
+        // slot 1 triggers GC & returns another fresh object -> must remain distinct!
+        rt.onMessage('gc', (_) {
+          rt.runGC();
+          return null;
+        });
+        final res = rt.eval('''
+          (() => {
+            const p0 = new Proxy({ a: 1 }, {
+              get(t, k) {
+                if (k === 'a') return { tag: 'first' };
+                return t[k];
+              }
+            });
+            const p1 = new Proxy({ b: 1 }, {
+              get(t, k) {
+                if (k === 'b') {
+                  sendMessage('gc', null);
+                  return { tag: 'second' };
+                }
+                return t[k];
+              }
+            });
+            return { s0: p0, s1: p1 };
+          })()
+        ''') as Map;
+        expect((res['s0'] as Map)['a'], {'tag': 'first'});
+        expect((res['s1'] as Map)['b'], {'tag': 'second'});
+        expect(identical((res['s0'] as Map)['a'], (res['s1'] as Map)['b']),
+            isFalse);
+      },
+    );
   });
+}
+
+class _ThrowingError extends Error {
+  @override
+  String toString() => throw StateError('toString exploded');
+}
+
+class _CountingJsRef extends JsRef {
+  bool destroyed = false;
+
+  @override
+  void destroy() {
+    destroyed = true;
+  }
 }
 
 class _SampleOpaqueBox {

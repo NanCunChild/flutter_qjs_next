@@ -254,11 +254,13 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
                 // cxx/ffi.cpp): primitives / strings / DartObjects are read
                 // straight from native memory with zero FFI calls per argument.
                 final recs = (pdata + 5).value.cast<Int64>();
+                JsInvokable? ownedFunc;
                 try {
                   if (directObj != null && directObj._obj is JsInvokable) {
                     func = directObj._obj as JsInvokable;
                   } else {
                     func = _jsToDart(ctx, (pdata + 3).value) as JsInvokable;
+                    ownedFunc = func;
                   }
                   final argvBase = (pdata + 2).value.address;
                   for (var i = 0; i < argc; ++i) {
@@ -273,6 +275,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
                     thisVal = _jsToDart(ctx, (pdata + 0).value);
                   }
                 } catch (_) {
+                  ownedFunc?.free();
                   JsRef.freeRecursive(pargs);
                   JsRef.freeRecursive(thisVal);
                   rethrow;
@@ -286,15 +289,20 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
                     }
                     return _dartToJs(ctx, result);
                   } finally {
+                    ownedFunc?.free();
                     JsRef.freeRecursive(pargs);
                     JsRef.freeRecursive(thisVal);
                   }
                 }
-                final result = func.invoke(pargs, thisVal);
-                if (retSlot.address != 0 && _isFastHostReturn(result)) {
-                  return _writeFastHostReturn(ctx, retSlot, result);
+                try {
+                  final result = func.invoke(pargs, thisVal);
+                  if (retSlot.address != 0 && _isFastHostReturn(result)) {
+                    return _writeFastHostReturn(ctx, retSlot, result);
+                  }
+                  return _dartToJs(ctx, result);
+                } finally {
+                  ownedFunc?.free();
                 }
-                return _dartToJs(ctx, result);
               case JSChannelType.module:
                 if (moduleHandler == null) {
                   throw JsError(
@@ -327,11 +335,15 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
             throw JsError('call channel with wrong type');
           } catch (e) {
             if (type == JSChannelType.promiseTrack) {
-              JsLogger.error('Host promise rejection handler error', e);
+              try {
+                JsLogger.error('Host promise rejection handler error', e);
+              } catch (_) {}
               return nullptr;
             }
             if (type == JSChannelType.module) {
-              JsLogger.error('Module handler error', e);
+              try {
+                JsLogger.error('Module handler error', e);
+              } catch (_) {}
               // Throw `e` onto ctx so js_module_loader preserves structured
               // errors (code / category / interruptReason) instead of replacing
               // them with a generic ReferenceError.
@@ -343,10 +355,37 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
               } catch (_) {}
               return nullptr;
             }
-            final throwObj = _dartToJs(ctx, e);
-            final err = jsThrow(ctx, throwObj);
-            jsFreeValue(ctx, throwObj);
-            return err;
+            // Never let a marshaling failure escape Pointer.fromFunction
+            // (which aborts the Dart VM): fall back to a plain string throw,
+            // or nullptr which native js_channel turns into InternalError.
+            try {
+              final throwObj = _dartToJs(ctx, e);
+              final err = jsThrow(ctx, throwObj);
+              jsFreeValue(ctx, throwObj);
+              return err;
+            } catch (marshalError) {
+              try {
+                String msg;
+                try {
+                  msg = e.toString();
+                } catch (_) {
+                  msg = 'Host callback threw unconvertible ${e.runtimeType}';
+                }
+                final strObj = jsNewString(
+                  ctx,
+                  '$msg (error marshaling failed: $marshalError)',
+                );
+                if (jsIsException(strObj) != 0) {
+                  jsFreeValue(ctx, strObj);
+                  return nullptr;
+                }
+                final err = jsThrow(ctx, strObj);
+                jsFreeValue(ctx, strObj);
+                return err;
+              } catch (_) {
+                return nullptr;
+              }
+            }
           }
         },
         _timeoutMs ?? 0,
@@ -1032,9 +1071,15 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   void _setGlobalProperty(String name, dynamic value) {
     _ensureEngine();
     final ctx = _ctx!;
-    final jsVal = _dartToJs(ctx, value);
-    if (jsSetGlobalProperty(ctx, name, jsVal) < 0) {
-      throw _parseJSException(ctx);
+    final opaque = _opaque;
+    if (opaque != null) opaque.activeCallDepth++;
+    try {
+      final jsVal = _dartToJs(ctx, value);
+      if (jsSetGlobalProperty(ctx, name, jsVal) < 0) {
+        throw _parseJSException(ctx);
+      }
+    } finally {
+      if (opaque != null) opaque.activeCallDepth--;
     }
   }
 

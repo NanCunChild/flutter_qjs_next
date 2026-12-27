@@ -3,9 +3,14 @@ part of 'quickjs_runtime.dart';
 final Map<Object, int> _reusableArgContainerIds = Map<Object, int>.identity();
 bool _reusableArgContainerIdsInUse = false;
 
-int _encodeFastStringPayload(FastBridgeFrame frame, int offset, String val) {
+int _encodeFastStringPayload(
+  FastBridgeFrame frame,
+  int offset,
+  String val, {
+  bool scrub = false,
+}) {
   final len = val.length;
-  frame.ensureArgCapacity(offset + 5 + len, offset);
+  frame.ensureArgCapacity(offset + 5 + len, offset, scrub: scrub);
   final bytes = frame.argBytes;
   var wide = false;
   final payloadStart = offset + 5;
@@ -23,7 +28,7 @@ int _encodeFastStringPayload(FastBridgeFrame frame, int offset, String val) {
     return payloadStart + len;
   }
   final byteLen = len * 2;
-  frame.ensureArgCapacity(payloadStart + byteLen, offset);
+  frame.ensureArgCapacity(payloadStart + byteLen, offset, scrub: scrub);
   frame.argBytes[offset] = FastArgTag.str16;
   final data = frame.argData;
   data.setUint32(offset + 1, len, Endian.host);
@@ -51,28 +56,29 @@ int _encodeFastArg(
   int offset,
   dynamic val,
 ) {
+  final scrub = runtimeOpaqueForContext(ctx)?.scrubMemoryOnFree ?? false;
   if (val == null) {
-    frame.ensureArgCapacity(offset + 1, offset);
+    frame.ensureArgCapacity(offset + 1, offset, scrub: scrub);
     frame.argBytes[offset] = FastArgTag.undefined;
     return offset + 1;
   }
   if (val is int) {
-    frame.ensureArgCapacity(offset + 9, offset);
+    frame.ensureArgCapacity(offset + 9, offset, scrub: scrub);
     frame.argBytes[offset] = FastArgTag.int64;
     frame.argData.setInt64(offset + 1, val, Endian.host);
     return offset + 9;
   }
   if (val is String) {
-    return _encodeFastStringPayload(frame, offset, val);
+    return _encodeFastStringPayload(frame, offset, val, scrub: scrub);
   }
   if (val is double) {
-    frame.ensureArgCapacity(offset + 9, offset);
+    frame.ensureArgCapacity(offset + 9, offset, scrub: scrub);
     frame.argBytes[offset] = FastArgTag.float64;
     frame.argData.setFloat64(offset + 1, val, Endian.host);
     return offset + 9;
   }
   if (val is bool) {
-    frame.ensureArgCapacity(offset + 1, offset);
+    frame.ensureArgCapacity(offset + 1, offset, scrub: scrub);
     frame.argBytes[offset] = val ? FastArgTag.boolTrue : FastArgTag.boolFalse;
     return offset + 1;
   }
@@ -82,9 +88,14 @@ int _encodeFastArg(
     if (val._ctx != ctx) {
       throw JsError('TypeError: JsRef belongs to a different QuickJsRuntime');
     }
-    frame.ensureArgCapacity(offset + 9, offset);
+    // Pin via jsDupValue into tempHandles so a preceding Map key's toString()
+    // running in jsCallFast cannot UAF this handle by calling dispose().
+    final dupHandle = jsDupValue(ctx, handle);
+    if (dupHandle.address == 0) throw JsError('Out of memory');
+    frame.tempHandles.add(dupHandle);
+    frame.ensureArgCapacity(offset + 9, offset, scrub: scrub);
     frame.argBytes[offset] = FastArgTag.jsValueHandle;
-    frame.argData.setUint64(offset + 1, handle.address, Endian.host);
+    frame.argData.setUint64(offset + 1, dupHandle.address, Endian.host);
     return offset + 9;
   }
   // Check TypedData BEFORE List because TypedData lists implement List<num>.
@@ -94,7 +105,7 @@ int _encodeFastArg(
       final byteLength = val.lengthInBytes;
       _checkBridgeBufferLimit(ctx, byteLength);
       if (byteLength <= _kFastArgInlineBinaryThreshold) {
-        frame.ensureArgCapacity(offset + 9 + byteLength, offset);
+        frame.ensureArgCapacity(offset + 9 + byteLength, offset, scrub: scrub);
         final argBytes = frame.argBytes;
         argBytes[offset] = FastArgTag.typedArrayInline;
         final data = frame.argData;
@@ -112,7 +123,7 @@ int _encodeFastArg(
         }
         return offset + 9 + byteLength;
       }
-      final usePool = byteLength <= _kFastArgPoolMaxBytes;
+      final usePool = !scrub && byteLength <= _kFastArgPoolMaxBytes;
       final ptr = usePool
           ? jsAllocPooledBuffer(byteLength)
           : jsAllocBuffer(byteLength);
@@ -121,6 +132,7 @@ int _encodeFastArg(
         frame.pooledBuffers.add(ptr);
       } else {
         frame.ownedBuffers.add(ptr);
+        frame.ownedBufferLengths.add(byteLength);
       }
       if (byteLength > 0) {
         final Uint8List bytes = val is Uint8List
@@ -128,7 +140,7 @@ int _encodeFastArg(
             : val.buffer.asUint8List(val.offsetInBytes, byteLength);
         ptr.asTypedList(byteLength).setRange(0, byteLength, bytes);
       }
-      frame.ensureArgCapacity(offset + 21, offset);
+      frame.ensureArgCapacity(offset + 21, offset, scrub: scrub);
       frame.argBytes[offset] = usePool
           ? FastArgTag.typedArrayPooled
           : FastArgTag.typedArrayOwned;
@@ -143,7 +155,8 @@ int _encodeFastArg(
     _checkBridgeBufferLimit(ctx, val.byteLength);
     final ptr = val.takeOwnership();
     frame.ownedBuffers.add(ptr);
-    frame.ensureArgCapacity(offset + 21, offset);
+    frame.ownedBufferLengths.add(val.byteLength);
+    frame.ensureArgCapacity(offset + 21, offset, scrub: scrub);
     frame.argBytes[offset] = FastArgTag.typedArrayTransfer;
     final data = frame.argData;
     data.setInt32(offset + 1, jsTypedArrayTransferNativeType(val), Endian.host);
@@ -156,7 +169,7 @@ int _encodeFastArg(
     final byteLength = bytes.length;
     _checkBridgeBufferLimit(ctx, byteLength);
     if (byteLength <= _kFastArgInlineBinaryThreshold) {
-      frame.ensureArgCapacity(offset + 5 + byteLength, offset);
+      frame.ensureArgCapacity(offset + 5 + byteLength, offset, scrub: scrub);
       final argBytes = frame.argBytes;
       argBytes[offset] = FastArgTag.arrayBufferInline;
       frame.argData.setUint32(offset + 1, byteLength, Endian.host);
@@ -165,7 +178,7 @@ int _encodeFastArg(
       }
       return offset + 5 + byteLength;
     }
-    final usePool = byteLength <= _kFastArgPoolMaxBytes;
+    final usePool = !scrub && byteLength <= _kFastArgPoolMaxBytes;
     final ptr = usePool
         ? jsAllocPooledBuffer(byteLength)
         : jsAllocBuffer(byteLength);
@@ -174,11 +187,12 @@ int _encodeFastArg(
       frame.pooledBuffers.add(ptr);
     } else {
       frame.ownedBuffers.add(ptr);
+      frame.ownedBufferLengths.add(byteLength);
     }
     if (byteLength > 0) {
       ptr.asTypedList(byteLength).setRange(0, byteLength, bytes);
     }
-    frame.ensureArgCapacity(offset + 17, offset);
+    frame.ensureArgCapacity(offset + 17, offset, scrub: scrub);
     frame.argBytes[offset] = usePool
         ? FastArgTag.arrayBufferPooled
         : FastArgTag.arrayBufferOwned;
@@ -188,7 +202,7 @@ int _encodeFastArg(
     return offset + 17;
   }
   if (val is BigInt && val.bitLength <= 63) {
-    frame.ensureArgCapacity(offset + 9, offset);
+    frame.ensureArgCapacity(offset + 9, offset, scrub: scrub);
     frame.argBytes[offset] = FastArgTag.bigInt64;
     frame.argData.setInt64(offset + 1, val.toInt(), Endian.host);
     return offset + 9;
@@ -213,7 +227,7 @@ int _encodeFastArg(
   }
   final jsVal = _dartToJs(ctx, val);
   frame.tempHandles.add(jsVal);
-  frame.ensureArgCapacity(offset + 9, offset);
+  frame.ensureArgCapacity(offset + 9, offset, scrub: scrub);
   frame.argBytes[offset] = FastArgTag.jsValueHandle;
   frame.argData.setUint64(offset + 1, jsVal.address, Endian.host);
   return offset + 9;
@@ -242,9 +256,10 @@ int _encodeFastGraph(
     return _encodeFastArg(ctx, frame, offset, val);
   }
   if (val is List) {
+    final scrub = runtimeOpaqueForContext(ctx)?.scrubMemoryOnFree ?? false;
     final existing = seen[val];
     if (existing != null) {
-      frame.ensureArgCapacity(offset + 5, offset);
+      frame.ensureArgCapacity(offset + 5, offset, scrub: scrub);
       frame.argBytes[offset] = FastArgTag.backref;
       frame.argData.setUint32(offset + 1, existing, Endian.host);
       return offset + 5;
@@ -254,7 +269,7 @@ int _encodeFastGraph(
     }
     seen[val] = seen.length;
     final len = val.length;
-    frame.ensureArgCapacity(offset + 5, offset);
+    frame.ensureArgCapacity(offset + 5, offset, scrub: scrub);
     frame.argBytes[offset] = FastArgTag.list;
     frame.argData.setUint32(offset + 1, len, Endian.host);
     offset += 5;
@@ -264,9 +279,10 @@ int _encodeFastGraph(
     return offset;
   }
   if (val is Map) {
+    final scrub = runtimeOpaqueForContext(ctx)?.scrubMemoryOnFree ?? false;
     final existing = seen[val];
     if (existing != null) {
-      frame.ensureArgCapacity(offset + 5, offset);
+      frame.ensureArgCapacity(offset + 5, offset, scrub: scrub);
       frame.argBytes[offset] = FastArgTag.backref;
       frame.argData.setUint32(offset + 1, existing, Endian.host);
       return offset + 5;
@@ -276,13 +292,13 @@ int _encodeFastGraph(
     }
     seen[val] = seen.length;
     final len = val.length;
-    frame.ensureArgCapacity(offset + 5, offset);
+    frame.ensureArgCapacity(offset + 5, offset, scrub: scrub);
     frame.argBytes[offset] = FastArgTag.map;
     frame.argData.setUint32(offset + 1, len, Endian.host);
     offset += 5;
     val.forEach((k, v) {
       if (k is String) {
-        offset = _encodeFastStringPayload(frame, offset, k);
+        offset = _encodeFastStringPayload(frame, offset, k, scrub: scrub);
       } else {
         offset = _encodeFastGraph(ctx, frame, offset, k, seen, depth + 1);
       }
@@ -290,9 +306,10 @@ int _encodeFastGraph(
     });
     return offset;
   }
+  final scrub = runtimeOpaqueForContext(ctx)?.scrubMemoryOnFree ?? false;
   final jsVal = _dartToJs(ctx, val);
   frame.tempHandles.add(jsVal);
-  frame.ensureArgCapacity(offset + 9, offset);
+  frame.ensureArgCapacity(offset + 9, offset, scrub: scrub);
   frame.argBytes[offset] = FastArgTag.jsValueHandle;
   frame.argData.setUint64(offset + 1, jsVal.address, Endian.host);
   return offset + 9;
@@ -306,6 +323,7 @@ int _encodeFastGraphIterative(
   Object root,
   Map<Object, int> seen,
 ) {
+  final scrub = runtimeOpaqueForContext(ctx)?.scrubMemoryOnFree ?? false;
   final work = <dynamic>[root];
   while (work.isNotEmpty) {
     final val = work.removeLast();
@@ -323,14 +341,14 @@ int _encodeFastGraphIterative(
     } else if (val is List) {
       final existing = seen[val];
       if (existing != null) {
-        frame.ensureArgCapacity(offset + 5, offset);
+        frame.ensureArgCapacity(offset + 5, offset, scrub: scrub);
         frame.argBytes[offset] = FastArgTag.backref;
         frame.argData.setUint32(offset + 1, existing, Endian.host);
         offset += 5;
       } else {
         seen[val] = seen.length;
         final len = val.length;
-        frame.ensureArgCapacity(offset + 5, offset);
+        frame.ensureArgCapacity(offset + 5, offset, scrub: scrub);
         frame.argBytes[offset] = FastArgTag.list;
         frame.argData.setUint32(offset + 1, len, Endian.host);
         offset += 5;
@@ -341,14 +359,14 @@ int _encodeFastGraphIterative(
     } else if (val is Map) {
       final existing = seen[val];
       if (existing != null) {
-        frame.ensureArgCapacity(offset + 5, offset);
+        frame.ensureArgCapacity(offset + 5, offset, scrub: scrub);
         frame.argBytes[offset] = FastArgTag.backref;
         frame.argData.setUint32(offset + 1, existing, Endian.host);
         offset += 5;
       } else {
         seen[val] = seen.length;
         final entries = val.entries.toList(growable: false);
-        frame.ensureArgCapacity(offset + 5, offset);
+        frame.ensureArgCapacity(offset + 5, offset, scrub: scrub);
         frame.argBytes[offset] = FastArgTag.map;
         frame.argData.setUint32(offset + 1, entries.length, Endian.host);
         offset += 5;
@@ -360,7 +378,7 @@ int _encodeFastGraphIterative(
     } else {
       final jsVal = _dartToJs(ctx, val);
       frame.tempHandles.add(jsVal);
-      frame.ensureArgCapacity(offset + 9, offset);
+      frame.ensureArgCapacity(offset + 9, offset, scrub: scrub);
       frame.argBytes[offset] = FastArgTag.jsValueHandle;
       frame.argData.setUint64(offset + 1, jsVal.address, Endian.host);
       offset += 9;

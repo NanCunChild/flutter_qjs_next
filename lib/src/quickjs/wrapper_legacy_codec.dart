@@ -361,11 +361,18 @@ Pointer<JSValue> _dartToJs(
 /// cleanup block.
 const int _kMaxJsToDartDepth = 512;
 
+Object? _unwrapDartObject(_DartObject dartObject) {
+  final obj = dartObject._obj;
+  if (obj is JsRef) obj.dup();
+  return obj;
+}
+
 dynamic _jsToDart(
   Pointer<JSContext> ctx,
   Pointer<JSValue> val, {
   Map<int, dynamic>? cache,
   List<Pointer<JSValue>>? pinned,
+  List<JsRef>? createdRefs,
   int depth = 0,
 }) {
   if (depth > _kMaxJsToDartDepth) {
@@ -399,6 +406,7 @@ dynamic _jsToDart(
         // getters returning fresh objects cannot trigger LIFO ABA reuse.
         final op = runtimeOpaqueForContext(ctx);
         final topPinned = <Pointer<JSValue>>[];
+        final ownedCreatedRefs = createdRefs ?? <JsRef>[];
         if (op != null) op.activeCallDepth++;
         jsBeginCall(ctx);
         try {
@@ -407,8 +415,16 @@ dynamic _jsToDart(
             val,
             cache: {},
             pinned: topPinned,
+            createdRefs: ownedCreatedRefs,
             depth: depth,
           );
+        } catch (_) {
+          if (createdRefs == null) {
+            for (var i = ownedCreatedRefs.length - 1; i >= 0; i--) {
+              ownedCreatedRefs[i].free();
+            }
+          }
+          rethrow;
         } finally {
           for (final handle in topPinned) {
             jsFreeValue(ctx, handle);
@@ -419,14 +435,23 @@ dynamic _jsToDart(
       }
       if (pinned == null) {
         final localPinned = <Pointer<JSValue>>[];
+        final ownedCreatedRefs = createdRefs ?? <JsRef>[];
         try {
           return _jsToDart(
             ctx,
             val,
             cache: cache,
             pinned: localPinned,
+            createdRefs: ownedCreatedRefs,
             depth: depth,
           );
+        } catch (_) {
+          if (createdRefs == null) {
+            for (var i = ownedCreatedRefs.length - 1; i >= 0; i--) {
+              ownedCreatedRefs[i].free();
+            }
+          }
+          rethrow;
         } finally {
           for (final handle in localPinned) {
             jsFreeValue(ctx, handle);
@@ -453,7 +478,11 @@ dynamic _jsToDart(
         final dartObject = opaque != null
             ? _dartObjectById(opaque, opaqueId)
             : _DartObject.fromAddress(jsGetRuntime(ctx), opaqueId);
-        if (dartObject != null) return dartObject._obj;
+        if (dartObject != null) {
+          final unwrapped = _unwrapDartObject(dartObject);
+          if (unwrapped is JsRef) createdRefs?.add(unwrapped);
+          return unwrapped;
+        }
       } else if (kind == QjsObjKind.arrayBuffer) {
         return byteLength == 0 || dataAddr == 0
             ? Uint8List(0)
@@ -475,7 +504,9 @@ dynamic _jsToDart(
         return cache[valptr];
       }
       if (kind == QjsObjKind.function) {
-        return _JSFunction(ctx, val);
+        final fn = _JSFunction(ctx, val);
+        createdRefs?.add(fn);
+        return fn;
       } else if (kind == QjsObjKind.error) {
         final err = jsToCString(ctx, val);
         final pstack = _jsGetPropertyValue(ctx, val, 'stack');
@@ -506,6 +537,7 @@ dynamic _jsToDart(
         return JsError(err, stack, code, category, reason);
       } else if (kind == QjsObjKind.promise) {
         final jsPromiseThen = _jsGetPropertyValue(ctx, val, 'then');
+        final thenCreatedRefs = <JsRef>[];
         final dynamic thenObj;
         try {
           thenObj = _jsToDart(
@@ -513,13 +545,21 @@ dynamic _jsToDart(
             jsPromiseThen,
             cache: cache,
             pinned: pinned,
+            createdRefs: thenCreatedRefs,
             depth: depth + 1,
           );
+        } catch (_) {
+          for (var i = thenCreatedRefs.length - 1; i >= 0; i--) {
+            thenCreatedRefs[i].free();
+          }
+          rethrow;
         } finally {
           jsFreeValue(ctx, jsPromiseThen);
         }
         if (thenObj is! _JSFunction) {
-          JsRef.freeRecursive(thenObj);
+          for (var i = thenCreatedRefs.length - 1; i >= 0; i--) {
+            thenCreatedRefs[i].free();
+          }
           throw JsError('TypeError: Promise.then is not a function');
         }
         final promiseThen = thenObj;
@@ -577,6 +617,7 @@ dynamic _jsToDart(
               jsProp,
               cache: cache,
               pinned: pinned,
+              createdRefs: createdRefs,
               depth: depth + 1,
             );
           } finally {
@@ -616,6 +657,7 @@ dynamic _jsToDart(
                 jsProp,
                 cache: cache,
                 pinned: pinned,
+                createdRefs: createdRefs,
                 depth: depth + 1,
               );
             } finally {
@@ -705,7 +747,7 @@ dynamic _readHostArg(
       case _HostArgKind.dartObject:
         if (opaque != null) {
           final obj = _dartObjectById(opaque, recs[base + 1]);
-          if (obj != null) return obj._obj;
+          if (obj != null) return _unwrapDartObject(obj);
         }
       case _HostArgKind.wire:
         // Native-owned wire stream (valid for the duration of the host

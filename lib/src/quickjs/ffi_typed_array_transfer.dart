@@ -1,7 +1,7 @@
 part of 'ffi.dart';
 
 final Pointer<Uint8> Function(int len) _jsAllocBuffer = _qjsLib
-    .lookup<NativeFunction<Pointer<Uint8> Function(IntPtr)>>('jsAllocBuffer')
+    .lookup<NativeFunction<Pointer<Uint8> Function(Size)>>('jsAllocBuffer')
     .asFunction(isLeaf: true);
 
 final void Function(Pointer<Uint8> buf) _jsFreeBuffer = _qjsLib
@@ -9,13 +9,17 @@ final void Function(Pointer<Uint8> buf) _jsFreeBuffer = _qjsLib
     .asFunction(isLeaf: true);
 
 final Pointer<Uint8> Function(int len) jsAllocPooledBuffer = _qjsLib
-    .lookup<NativeFunction<Pointer<Uint8> Function(IntPtr)>>(
+    .lookup<NativeFunction<Pointer<Uint8> Function(Size)>>(
       'jsAllocPooledBuffer',
     )
     .asFunction(isLeaf: true);
 
 final void Function(Pointer<Uint8> buf) jsFreePooledBuffer = _qjsLib
     .lookup<NativeFunction<Void Function(Pointer<Uint8>)>>('jsFreePooledBuffer')
+    .asFunction(isLeaf: true);
+
+final void Function(Pointer<Void> ptr, int len) jsSecureZero = _qjsLib
+    .lookup<NativeFunction<Void Function(Pointer<Void>, Size)>>('jsSecureZero')
     .asFunction(isLeaf: true);
 
 final Pointer<NativeFinalizerFunction> jsFreeBufferFinalizer = _qjsLib
@@ -44,7 +48,7 @@ final void Function(Pointer<Void> ptr) jsReleaseRawBuffer = _qjsLib
 
 final void Function(Pointer<Uint8>, Pointer<Uint8>, int) _jsMemcpy = _qjsLib
     .lookup<
-      NativeFunction<Void Function(Pointer<Uint8>, Pointer<Uint8>, IntPtr)>
+      NativeFunction<Void Function(Pointer<Uint8>, Pointer<Uint8>, Size)>
     >('jsMemcpy')
     .asFunction(isLeaf: true);
 
@@ -137,10 +141,12 @@ final class JsTypedArrayTransfer {
     if (elementCount < 0) {
       throw ArgumentError.value(elementCount, 'elementCount');
     }
-    // Guard against signed 64-bit integer overflow when multiplying
-    // `elementCount * kind.bytesPerElement`.
-    const maxInt64 = 0x7fffffffffffffff;
-    final maxElements = maxInt64 ~/ kind.bytesPerElement;
+    // Guard against integer overflow and 32-bit `size_t` truncation when
+    // multiplying `elementCount * kind.bytesPerElement`.
+    final maxNativeBytes = sizeOf<IntPtr>() >= 8
+        ? 0x7fffffffffffffff
+        : 0x7fffffff;
+    final maxElements = maxNativeBytes ~/ kind.bytesPerElement;
     if (elementCount > maxElements) {
       throw ArgumentError.value(
         elementCount,
