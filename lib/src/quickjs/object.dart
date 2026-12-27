@@ -369,6 +369,7 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
       Pointer<JSValue>? tempThis;
       var calledNative = false;
       var argUsed = 0;
+      frame.encodedBinaryBytes = 0;
       try {
         var offset = 0;
         final argc = args.length;
@@ -450,6 +451,7 @@ class _JSFunction extends _JSObject implements JsInvokable, _IsolateEncodable {
         releaseFastBridgeFrame();
         rethrow;
       } finally {
+        frame.encodedBinaryBytes = 0;
         ownedBuffers.clear();
         ownedBufferLengths.clear();
         pooledBuffers.clear();

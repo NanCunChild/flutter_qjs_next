@@ -1360,6 +1360,125 @@ void main() {
             isFalse);
       },
     );
+
+    test(
+      'jsCallFast accumulates binary bytes across multiple/nested TypedData args for memoryLimit',
+      () {
+        final js = QuickJsRuntime(
+          memoryLimit: 1024 * 1024, // 1 MiB
+          webApis: const JsWebApis.none(),
+        );
+        addTearDown(js.dispose);
+
+        final fn = js.eval('(a, b) => a.length + b.length') as JsInvokable;
+        addTearDown(fn.dispose);
+
+        final chunkA = Uint8List(600 * 1024);
+        final chunkB = Uint8List(600 * 1024);
+        // Each chunk alone is < 1 MiB, but together 1.2 MiB > 1 MiB limit.
+        expect(
+          () => fn.invoke([chunkA, chunkB]),
+          throwsA(
+            isA<JsError>().having(
+              (e) => e.interruptReason,
+              'interruptReason',
+              JsInterruptReason.memoryLimit,
+            ),
+          ),
+        );
+        // Nested inside a List must also accumulate and fail cleanly.
+        expect(
+          () => fn.invoke([
+            [chunkA, chunkB],
+            Uint8List(0),
+          ]),
+          throwsA(
+            isA<JsError>().having(
+              (e) => e.interruptReason,
+              'interruptReason',
+              JsInterruptReason.memoryLimit,
+            ),
+          ),
+        );
+        // After failure, encodedBinaryBytes is reset so a small call succeeds.
+        expect(fn.invoke([Uint8List(16), Uint8List(32)]), 48);
+      },
+    );
+
+    test(
+      'Error with throwing stack/property getters leaves no stale pending exception',
+      () {
+        final js = QuickJsRuntime(webApis: const JsWebApis.none());
+        addTearDown(js.dispose);
+
+        expect(
+          () => js.eval('''
+            const e = new Error('outer boom');
+            Object.defineProperty(e, 'stack', { get() { throw new Error('stack exploded'); } });
+            Object.defineProperty(e, 'code', { get() { throw new Error('code exploded'); } });
+            Object.defineProperty(e, 'category', { get() { throw new Error('cat exploded'); } });
+            throw e;
+          '''),
+          throwsA(
+            isA<JsError>()
+                .having((e) => e.message, 'message', contains('outer boom'))
+                .having(
+                    (e) => e.stack, 'stack', isNot(contains('stack exploded')))
+                .having((e) => e.code, 'code', isNull),
+          ),
+        );
+        // Context must remain clean with no stale exception pending.
+        expect(js.eval('1 + 2'), 3);
+      },
+    );
+
+    test(
+      'Proxy array with non-numeric/throwing length fails cleanly without stale exception',
+      () {
+        final js = QuickJsRuntime(webApis: const JsWebApis.none());
+        addTearDown(js.dispose);
+
+        for (final expr in <String>[
+          'new Proxy([], { get(t, k) { return k === "length" ? Symbol("x") : t[k]; } })',
+          'new Proxy([], { get(t, k) { return k === "length" ? 10n : t[k]; } })',
+          'new Proxy([], { get(t, k) { return k === "length" ? -3 : t[k]; } })',
+          'new Proxy([], { get(t, k) { return k === "length" ? { valueOf() { throw new Error("len boom"); } } : t[k]; } })',
+        ]) {
+          expect(() => js.eval(expr), throwsA(isA<JsError>()));
+          expect(js.eval('40 + 2'), 42);
+        }
+      },
+    );
+
+    test(
+      'evalBytecode wakes active dispatch() event loop when autoExecutePendingJobs is false',
+      () async {
+        final js = QuickJsRuntime(
+          autoExecutePendingJobs: false,
+          webApis: const JsWebApis.none(),
+        );
+        addTearDown(js.dispose);
+
+        final done = Completer<int>();
+        js.onMessage('bcDone', (arg) {
+          if (!done.isCompleted) done.complete(arg as int);
+          return null;
+        });
+
+        final bytecode = js.compile(
+          'Promise.resolve(99).then((v) => sendMessage("bcDone", v));',
+          'wake.js',
+        );
+        final dispatchFuture = js.dispatch();
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+
+        js.evalBytecode(bytecode);
+        expect(await done.future.timeout(const Duration(seconds: 2)), 99);
+
+        js.close();
+        await dispatchFuture.timeout(const Duration(seconds: 2));
+      },
+    );
   });
 }
 

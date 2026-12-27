@@ -107,12 +107,14 @@ TypedData _wrapCopiedBytesAsTypedData(Uint8List copy, int type) {
 
 void _checkBridgeBufferLimit(
   Pointer<JSContext> ctx,
-  int byteLength, [
+  int byteLength, {
   RuntimeOpaque? opaque,
-]) {
+  int pendingBytes = 0,
+}) {
   final limit = (opaque ?? runtimeOpaqueForContext(ctx))?.memoryLimit;
   if (limit == null || limit <= 0) return;
-  if (byteLength > limit) {
+  final totalRequested = pendingBytes + byteLength;
+  if (totalRequested > limit) {
     throw JsError(
       'Bridge buffer exceeds the runtime memory limit',
       null,
@@ -121,11 +123,11 @@ void _checkBridgeBufferLimit(
       JsInterruptReason.memoryLimit,
     );
   }
-  if (byteLength > 0) {
+  if (totalRequested > 0) {
     final rt = jsGetRuntime(ctx);
-    if (jsRuntimeTrackedBytes(rt) + byteLength > limit) {
+    if (jsRuntimeTrackedBytes(rt) + totalRequested > limit) {
       jsRunGC(rt);
-      if (jsRuntimeTrackedBytes(rt) + byteLength > limit) {
+      if (jsRuntimeTrackedBytes(rt) + totalRequested > limit) {
         throw JsError(
           'Bridge buffer exceeds the runtime memory limit',
           null,

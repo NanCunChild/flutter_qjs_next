@@ -50,7 +50,7 @@ final void Function(Pointer<Uint8>, Pointer<Uint8>, int) _jsMemcpy = _qjsLib
     .lookup<
       NativeFunction<Void Function(Pointer<Uint8>, Pointer<Uint8>, Size)>
     >('jsMemcpy')
-    .asFunction(isLeaf: true);
+    .asFunction();
 
 /// Allocates [byteLength] bytes on the native C heap tracked by bridge stats.
 ///

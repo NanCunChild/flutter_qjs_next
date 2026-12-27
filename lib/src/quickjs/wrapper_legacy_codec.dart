@@ -65,6 +65,11 @@ String? _readOptionalStringProperty(
 ) {
   final prop = _jsGetPropertyValue(ctx, obj, name);
   try {
+    if (jsIsException(prop) != 0) {
+      final exc = jsGetException(ctx);
+      if (exc.address != 0) jsFreeValue(ctx, exc);
+      return null;
+    }
     final tag = jsValueGetTag(prop);
     if (tag == JSTag.undefined || tag == JSTag.nullTag) return null;
     if (tag != JSTag.string && tag != JSTag.stringRope) return null;
@@ -86,8 +91,11 @@ void _definePropertyValue(
   var jsAtom = 0;
   try {
     jsAtom = jsValueToAtom(ctx, jsAtomVal);
+    if (jsAtom == 0) throw _parseJSException(ctx);
     final jsVal = _dartToJs(ctx, val, cache: cache, depth: depth);
-    jsDefinePropertyValue(ctx, obj, jsAtom, jsVal, JSProp.cWE);
+    if (jsDefinePropertyValue(ctx, obj, jsAtom, jsVal, JSProp.cWE) < 0) {
+      throw _parseJSException(ctx);
+    }
   } finally {
     if (jsAtom != 0) jsFreeAtom(ctx, jsAtom);
     jsFreeValue(ctx, jsAtomVal);
@@ -102,6 +110,10 @@ Pointer<JSValue> _jsGetPropertyValue(
 }) {
   final jsAtomVal = _dartToJs(ctx, key, cache: cache);
   final jsAtom = jsValueToAtom(ctx, jsAtomVal);
+  if (jsAtom == 0) {
+    jsFreeValue(ctx, jsAtomVal);
+    return jsEXCEPTION();
+  }
   final jsProp = jsGetProperty(ctx, obj, jsAtom);
   jsFreeAtom(ctx, jsAtom);
   jsFreeValue(ctx, jsAtomVal);
@@ -304,11 +316,22 @@ Pointer<JSValue> _dartToJs(
   }
   if (val is List) {
     final ret = jsNewArray(ctx);
-    cache[val] = jsDupValue(ctx, ret);
+    if (ret.address == 0 || jsIsException(ret) != 0) {
+      if (ret.address != 0) jsFreeValue(ctx, ret);
+      throw _parseJSException(ctx);
+    }
+    final dup = jsDupValue(ctx, ret);
+    if (dup.address == 0) {
+      jsFreeValue(ctx, ret);
+      throw _parseJSException(ctx);
+    }
+    cache[val] = dup;
     try {
       for (int i = 0; i < val.length; ++i) {
         final jsItem = _dartToJs(ctx, val[i], cache: cache, depth: depth + 1);
-        jsDefinePropertyValueUint32(ctx, ret, i, jsItem, JSProp.cWE);
+        if (jsDefinePropertyValueUint32(ctx, ret, i, jsItem, JSProp.cWE) < 0) {
+          throw _parseJSException(ctx);
+        }
       }
       return ret;
     } catch (_) {
@@ -318,7 +341,16 @@ Pointer<JSValue> _dartToJs(
   }
   if (val is Map) {
     final ret = jsNewObject(ctx);
-    cache[val] = jsDupValue(ctx, ret);
+    if (ret.address == 0 || jsIsException(ret) != 0) {
+      if (ret.address != 0) jsFreeValue(ctx, ret);
+      throw _parseJSException(ctx);
+    }
+    final dup = jsDupValue(ctx, ret);
+    if (dup.address == 0) {
+      jsFreeValue(ctx, ret);
+      throw _parseJSException(ctx);
+    }
+    cache[val] = dup;
     try {
       for (MapEntry<dynamic, dynamic> entry in val.entries) {
         _definePropertyValue(
@@ -347,9 +379,18 @@ Pointer<JSValue> _dartToJs(
     dartObjectClassId,
     jsRefRuntimeId(dartObjectRef)!,
   );
+  if (dartObject.address == 0 || jsIsException(dartObject) != 0) {
+    if (dartObject.address != 0) jsFreeValue(ctx, dartObject);
+    dartObjectRef.free();
+    throw _parseJSException(ctx);
+  }
   if (valWrap is JsInvokable) {
     final ret = jsNewCFunction(ctx, dartObject);
     jsFreeValue(ctx, dartObject);
+    if (ret.address == 0 || jsIsException(ret) != 0) {
+      if (ret.address != 0) jsFreeValue(ctx, ret);
+      throw _parseJSException(ctx);
+    }
     return ret;
   }
   return dartObject;
@@ -508,11 +549,31 @@ dynamic _jsToDart(
         createdRefs?.add(fn);
         return fn;
       } else if (kind == QjsObjKind.error) {
-        final err = jsToCString(ctx, val);
-        final pstack = _jsGetPropertyValue(ctx, val, 'stack');
-        final String? stack;
+        String err;
         try {
-          stack = jsToBool(ctx, pstack) != 0 ? jsToCString(ctx, pstack) : null;
+          err = jsToCString(ctx, val);
+        } catch (_) {
+          err = 'Error';
+        }
+        final pstack = _jsGetPropertyValue(ctx, val, 'stack');
+        String? stack;
+        try {
+          if (jsIsException(pstack) != 0) {
+            final exc = jsGetException(ctx);
+            if (exc.address != 0) jsFreeValue(ctx, exc);
+          } else {
+            final truthy = jsToBool(ctx, pstack);
+            if (truthy < 0) {
+              final exc = jsGetException(ctx);
+              if (exc.address != 0) jsFreeValue(ctx, exc);
+            } else if (truthy != 0) {
+              try {
+                stack = jsToCString(ctx, pstack);
+              } catch (_) {
+                stack = null;
+              }
+            }
+          }
         } finally {
           jsFreeValue(ctx, pstack);
         }
@@ -600,7 +661,28 @@ dynamic _jsToDart(
           final jslength = _jsGetPropertyValue(ctx, val, 'length');
           try {
             if (jsIsException(jslength) != 0) throw _parseJSException(ctx);
+            final lenTag = jsValueGetTag(jslength);
+            if (lenTag == JSTag.symbol ||
+                lenTag == JSTag.bigInt ||
+                lenTag == JSTag.shortBigInt) {
+              throw JsError('TypeError: Array length is not a valid number');
+            }
             length = jsToInt64(ctx, jslength);
+            if (lenTag == JSTag.object) {
+              final pending = jsGetException(ctx);
+              if (pending.address != 0) {
+                try {
+                  if (jsValueGetTag(pending) != JSTag.undefined) {
+                    throw _parseJSException(ctx, pending);
+                  }
+                } finally {
+                  jsFreeValue(ctx, pending);
+                }
+              }
+            }
+            if (length < 0) {
+              throw JsError('RangeError: Invalid array length: $length');
+            }
           } finally {
             jsFreeValue(ctx, jslength);
           }

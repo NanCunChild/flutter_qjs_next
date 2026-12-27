@@ -884,6 +884,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   dynamic evalBytecode(Uint8List bytecode) {
     _ensureEngine();
     final ctx = _ctx!;
+    final rt = _rt!;
     final opaque = _opaque;
     if (opaque != null) opaque.activeCallDepth++;
     try {
@@ -894,7 +895,13 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
       }
       return _unwrapEvalValue(ctx, value);
     } finally {
-      if (opaque != null) opaque.activeCallDepth--;
+      try {
+        if (opaque != null && opaque.eventLoopActive && !_disposed) {
+          wakeEventLoop(opaque, hasNativeWork(rt, opaque));
+        }
+      } finally {
+        if (opaque != null) opaque.activeCallDepth--;
+      }
     }
   }
 

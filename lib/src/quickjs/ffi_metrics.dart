@@ -156,7 +156,7 @@ int jsRuntimeTrackedBytes(Pointer<JSRuntime> rt) {
 
 final int Function() _jsTrimNativeHeap = _qjsLib
     .lookup<NativeFunction<Int32 Function()>>('jsTrimNativeHeap')
-    .asFunction(isLeaf: true);
+    .asFunction();
 
 /// Ask the C allocator to return free pages to the OS, and report whether it
 /// released anything. Unsupported allocators return `false`.
@@ -236,7 +236,7 @@ _jsComputeMemoryUsage = _qjsLib
     .lookup<
       NativeFunction<Void Function(Pointer<JSRuntime>, Pointer<Int64>, Int32)>
     >('jsComputeMemoryUsage')
-    .asFunction(isLeaf: true);
+    .asFunction();
 
 /// Snapshot of QuickJS `JSMemoryUsage` fields used for monitoring.
 final class JsMemoryUsage {

@@ -10,7 +10,12 @@ jsThrow = _qjsLib
     >('jsThrow')
     .asFunction(isLeaf: true);
 
-/// JSValue *jsUNDEFINED()
+/// JSValue *jsEXCEPTION(void)
+final Pointer<JSValue> Function() jsEXCEPTION = _qjsLib
+    .lookup<NativeFunction<Pointer<JSValue> Function()>>('jsEXCEPTION')
+    .asFunction(isLeaf: true);
+
+/// JSValue *jsUNDEFINED(void)
 final Pointer<JSValue> Function() jsUNDEFINED = _qjsLib
     .lookup<NativeFunction<Pointer<JSValue> Function()>>('jsUNDEFINED')
     .asFunction(isLeaf: true);
@@ -86,7 +91,7 @@ final int Function(Pointer<JSRuntime>) jsIsJobPending = _qjsLib
 /// DLLEXPORT void jsRunGC(JSRuntime *rt)
 final void Function(Pointer<JSRuntime>) jsRunGC = _qjsLib
     .lookup<NativeFunction<Void Function(Pointer<JSRuntime>)>>('jsRunGC')
-    .asFunction(isLeaf: true);
+    .asFunction();
 
 /// JSValue *jsNewCFunction(JSContext *ctx, JSValue *funcData)
 final Pointer<JSValue> Function(
@@ -648,7 +653,7 @@ jsDefinePropertyValue = _qjsLib
         )
       >
     >('jsDefinePropertyValue')
-    .asFunction(isLeaf: true);
+    .asFunction();
 
 /// void jsFreeAtom(JSContext *ctx, JSAtom v)
 final void Function(Pointer<JSContext> ctx, int v) jsFreeAtom = _qjsLib
@@ -692,7 +697,7 @@ jsDefinePropertyValueUint32 = _qjsLib
         )
       >
     >('jsDefinePropertyValueUint32')
-    .asFunction(isLeaf: true);
+    .asFunction();
 
 /// JSAtom jsValueToAtom(JSContext *ctx, JSValueConst *val)
 final int Function(Pointer<JSContext> ctx, Pointer<JSValue> val) jsValueToAtom =

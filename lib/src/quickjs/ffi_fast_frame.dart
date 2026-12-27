@@ -101,6 +101,7 @@ final class FastBridgeFrame {
   final List<Pointer<Uint8>> ownedBuffers = <Pointer<Uint8>>[];
   final List<int> ownedBufferLengths = <int>[];
   final List<Pointer<Uint8>> pooledBuffers = <Pointer<Uint8>>[];
+  int encodedBinaryBytes = 0;
 
   FastBridgeFrame._(
     this._argBuf,

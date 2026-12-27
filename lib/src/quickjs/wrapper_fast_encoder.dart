@@ -103,7 +103,11 @@ int _encodeFastArg(
     final kind = _typedDataKind(val);
     if (kind != null) {
       final byteLength = val.lengthInBytes;
-      _checkBridgeBufferLimit(ctx, byteLength);
+      _checkBridgeBufferLimit(
+        ctx,
+        byteLength,
+        pendingBytes: frame.encodedBinaryBytes,
+      );
       if (byteLength <= _kFastArgInlineBinaryThreshold) {
         frame.ensureArgCapacity(offset + 9 + byteLength, offset, scrub: scrub);
         final argBytes = frame.argBytes;
@@ -121,6 +125,7 @@ int _encodeFastArg(
               : val.buffer.asUint8List(val.offsetInBytes, byteLength);
           argBytes.setRange(offset + 9, offset + 9 + byteLength, bytes);
         }
+        frame.encodedBinaryBytes += byteLength;
         return offset + 9 + byteLength;
       }
       final usePool = !scrub && byteLength <= _kFastArgPoolMaxBytes;
@@ -148,11 +153,16 @@ int _encodeFastArg(
       data.setInt32(offset + 1, jsTypedArrayKindNativeValue(kind), Endian.host);
       data.setUint64(offset + 5, byteLength, Endian.host);
       data.setUint64(offset + 13, ptr.address, Endian.host);
+      frame.encodedBinaryBytes += byteLength;
       return offset + 21;
     }
   }
   if (val is JsTypedArrayTransfer) {
-    _checkBridgeBufferLimit(ctx, val.byteLength);
+    _checkBridgeBufferLimit(
+      ctx,
+      val.byteLength,
+      pendingBytes: frame.encodedBinaryBytes,
+    );
     final ptr = val.takeOwnership();
     frame.ownedBuffers.add(ptr);
     frame.ownedBufferLengths.add(val.byteLength);
@@ -162,12 +172,17 @@ int _encodeFastArg(
     data.setInt32(offset + 1, jsTypedArrayTransferNativeType(val), Endian.host);
     data.setUint64(offset + 5, val.byteLength, Endian.host);
     data.setUint64(offset + 13, ptr.address, Endian.host);
+    frame.encodedBinaryBytes += val.byteLength;
     return offset + 21;
   }
   if (val is ByteBuffer) {
     final bytes = val.asUint8List();
     final byteLength = bytes.length;
-    _checkBridgeBufferLimit(ctx, byteLength);
+    _checkBridgeBufferLimit(
+      ctx,
+      byteLength,
+      pendingBytes: frame.encodedBinaryBytes,
+    );
     if (byteLength <= _kFastArgInlineBinaryThreshold) {
       frame.ensureArgCapacity(offset + 5 + byteLength, offset, scrub: scrub);
       final argBytes = frame.argBytes;
@@ -176,6 +191,7 @@ int _encodeFastArg(
       if (byteLength > 0) {
         argBytes.setRange(offset + 5, offset + 5 + byteLength, bytes);
       }
+      frame.encodedBinaryBytes += byteLength;
       return offset + 5 + byteLength;
     }
     final usePool = !scrub && byteLength <= _kFastArgPoolMaxBytes;
@@ -199,6 +215,7 @@ int _encodeFastArg(
     final data = frame.argData;
     data.setUint64(offset + 1, byteLength, Endian.host);
     data.setUint64(offset + 9, ptr.address, Endian.host);
+    frame.encodedBinaryBytes += byteLength;
     return offset + 17;
   }
   if (val is BigInt && val.bitLength <= 63) {
