@@ -916,7 +916,10 @@ const String _jsUrl = r'''
     }
     static {
       createSearchParams = (url, query) => {
-        const params = new URLSearchParams(query === null ? '' : query);
+        const params = new URLSearchParams();
+        if (query !== null && query !== '') {
+          params.#pairs = parseFormUrlencoded(query);
+        }
         params.#url = url;
         return params;
       };

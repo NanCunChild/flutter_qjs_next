@@ -650,7 +650,7 @@ const String _jsHttp = r'''
       return createResponse({
         url: this.#state.url, status: this.#state.status, statusText: this.#state.statusText,
         headers: createHeaders(headersList(this.#state.headers).map((e) => [e[0], e[1]]),
-          this.#state.type === 'error' ? 'immutable' : 'response'),
+          headersGuard(this.#state.headers)),
         body, bodyUsed: false, type: this.#state.type, redirected: this.#state.redirected,
       });
     }

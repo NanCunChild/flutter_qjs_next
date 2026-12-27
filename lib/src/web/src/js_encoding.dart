@@ -80,38 +80,48 @@ const String _jsEncoding = r'''
           throw new TypeError("Failed to execute 'decode' on 'TextDecoder': parameter 1 is not of type 'BufferSource'.");
         }
       }
+      let nextPending = null;
+      let nextBomSeen = this.#bomSeen;
       if (this.#pending !== null) {
         const merged = new Uint8Array(this.#pending.length + bytes.length);
         merged.set(this.#pending);
         merged.set(bytes, this.#pending.length);
         bytes = merged;
-        this.#pending = null;
       }
-      if (!this.#ignoreBOM && !this.#bomSeen) {
+      if (!this.#ignoreBOM && !nextBomSeen) {
         if (bytes.length >= 3) {
           if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) bytes = bytes.subarray(3);
-          this.#bomSeen = true;
+          nextBomSeen = true;
         } else if (stream && bytes.length > 0 &&
           (bytes[0] === 0xef && (bytes.length < 2 || bytes[1] === 0xbb))) {
           this.#pending = bytes.slice();
           return '';
         } else if (bytes.length > 0) {
-          this.#bomSeen = true;
+          nextBomSeen = true;
         }
       }
       if (stream) {
         const tail = incompleteTail(bytes);
         if (tail > 0) {
-          this.#pending = bytes.slice(bytes.length - tail);
+          nextPending = bytes.slice(bytes.length - tail);
           bytes = bytes.subarray(0, bytes.length - tail);
         }
       }
-      const text = natives.utf8Decode(bytes, this.#fatal);
-      if (!stream) {
+      try {
+        const text = natives.utf8Decode(bytes, this.#fatal);
+        if (stream) {
+          this.#pending = nextPending;
+          this.#bomSeen = nextBomSeen;
+        } else {
+          this.#pending = null;
+          this.#bomSeen = false;
+        }
+        return text;
+      } catch (error) {
         this.#pending = null;
         this.#bomSeen = false;
+        throw error;
       }
-      return text;
     }
   }
   Object.defineProperty(TextDecoder.prototype, Symbol.toStringTag, { value: 'TextDecoder', configurable: true });

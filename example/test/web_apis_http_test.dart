@@ -198,4 +198,21 @@ void main() {
       '["POST",true,false,"GET",true,"GET",true,"payload"]',
     );
   });
+
+  test('M6: Response.clone preserves immutable headers guard', () async {
+    expect(
+      await run(r"""
+        const redir = Response.redirect('https://example.com/next', 302);
+        const cloned = redir.clone();
+        let errName = 'ok';
+        try {
+          cloned.headers.set('x-mutate', '1');
+        } catch (e) {
+          errName = e.constructor.name;
+        }
+        return [cloned.status, cloned.headers.get('location'), errName];
+      """),
+      '[302,"https://example.com/next","TypeError"]',
+    );
+  });
 }

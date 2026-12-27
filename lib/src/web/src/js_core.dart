@@ -42,12 +42,25 @@ const String _jsCore = r'''
   const objectToString = Object.prototype.toString;
   const objectHasOwn = Object.prototype.hasOwnProperty;
   const functionToString = Function.prototype.toString;
+  const ArrayBufferIsView = ArrayBuffer.isView;
+  const Uint8ArrayCtor = Uint8Array;
+  const DataViewCtor = DataView;
+  const DateCtor = Date;
+  const RegExpCtor = RegExp;
+  const RegExpPrototype = RegExp.prototype;
+  const MapCtor = Map;
+  const SetCtor = Set;
+  const ObjectCtor = Object;
+  const ErrorCtor = Error;
+  const AggregateErrorCtor = typeof AggregateError === 'function' ? AggregateError : undefined;
+  const errorIsError = typeof Error.isError === 'function' ? Error.isError : null;
   const TypedArrayPrototype = ObjectGetPrototypeOf(Uint8Array.prototype);
   const taTag = getter(TypedArrayPrototype, Symbol.toStringTag);
   const taBuffer = getter(TypedArrayPrototype, 'buffer');
   const taByteOffset = getter(TypedArrayPrototype, 'byteOffset');
   const taByteLength = getter(TypedArrayPrototype, 'byteLength');
   const taLength = getter(TypedArrayPrototype, 'length');
+  const taSet = TypedArrayPrototype.set;
   const dvBuffer = getter(DataView.prototype, 'buffer');
   const dvByteOffset = getter(DataView.prototype, 'byteOffset');
   const dvByteLength = getter(DataView.prototype, 'byteLength');
@@ -66,6 +79,16 @@ const String _jsCore = r'''
   const regexpSource = getter(RegExp.prototype, 'source');
   const regexpFlags = getter(RegExp.prototype, 'flags');
   const regexpToString = RegExp.prototype.toString;
+  const booleanValueOf = Boolean.prototype.valueOf;
+  const numberValueOf = Number.prototype.valueOf;
+  const stringValueOf = String.prototype.valueOf;
+  const bigIntValueOf = BigInt.prototype.valueOf;
+  const symbolValueOf = Symbol.prototype.valueOf;
+  const weakMapHas = WeakMap.prototype.has;
+  const weakSetHas = WeakSet.prototype.has;
+  const weakRefDeref = typeof WeakRef === 'function' ? WeakRef.prototype.deref : undefined;
+  const finRegUnregister = typeof FinalizationRegistry === 'function' ? FinalizationRegistry.prototype.unregister : undefined;
+  const finRegProbeToken = {};
   const promiseThen = Promise.prototype.then;
   const resolvedPromise = Promise.resolve();
   const typedArrays = { __proto__: null };
@@ -83,19 +106,19 @@ const String _jsCore = r'''
     return typeof value === 'object' && value !== null && brand(abByteLength, value);
   }
   function typedArrayTag(value) {
-    return ArrayBuffer.isView(value) ? ReflectApply(taTag, value, []) : undefined;
+    return ArrayBufferIsView(value) ? ReflectApply(taTag, value, []) : undefined;
   }
   // Uint8Array over the bytes of a BufferSource, or null.
   function bufferSourceBytes(value) {
-    if (ArrayBuffer.isView(value)) {
+    if (ArrayBufferIsView(value)) {
       if (ReflectApply(taTag, value, []) !== undefined) {
-        return new Uint8Array(ReflectApply(taBuffer, value, []),
+        return new Uint8ArrayCtor(ReflectApply(taBuffer, value, []),
           ReflectApply(taByteOffset, value, []), ReflectApply(taByteLength, value, []));
       }
-      return new Uint8Array(ReflectApply(dvBuffer, value, []),
+      return new Uint8ArrayCtor(ReflectApply(dvBuffer, value, []),
         ReflectApply(dvByteOffset, value, []), ReflectApply(dvByteLength, value, []));
     }
-    if (isArrayBuffer(value)) return new Uint8Array(value);
+    if (isArrayBuffer(value)) return new Uint8ArrayCtor(value);
     return null;
   }
 
@@ -146,7 +169,29 @@ const String _jsCore = r'''
   ObjectDefineProperty(DOMException.prototype, Symbol.toStringTag, { value: 'DOMException', configurable: true });
 
   function isError(value) {
-    return ReflectApply(objectToString, value, []) === '[object Error]' || isDOMException(value);
+    return isDOMException(value) ||
+      (errorIsError !== null ? errorIsError(value) : ReflectApply(objectToString, value, []) === '[object Error]');
+  }
+  function isWeakMapObj(value) {
+    try { ReflectApply(weakMapHas, value, [null]); return true; } catch (e) { return false; }
+  }
+  function isWeakSetObj(value) {
+    try { ReflectApply(weakSetHas, value, [null]); return true; } catch (e) { return false; }
+  }
+  function isFinalizationRegistryObj(value) {
+    if (finRegUnregister === undefined) return false;
+    try { ReflectApply(finRegUnregister, value, [finRegProbeToken]); return true; } catch (e) { return false; }
+  }
+  function isPromiseObj(value) {
+    try {
+      const derived = ReflectApply(promiseThen, value, [() => {}, () => {}]);
+      if (derived !== undefined && derived !== null) {
+        try { ReflectApply(promiseThen, derived, [() => {}, () => {}]); } catch (e) {}
+      }
+      return true;
+    } catch (e) {
+      return false;
+    }
   }
 
   // ---- inspection / formatting (console, reportError) ----
@@ -567,14 +612,14 @@ const String _jsCore = r'''
       copyOwn(value, out, memory);
       return out;
     }
-    if (ArrayBuffer.isView(value)) {
+    if (ArrayBufferIsView(value)) {
       const taName = ReflectApply(taTag, value, []);
       if (taName !== undefined) {
         const buffer = cloneValue(ReflectApply(taBuffer, value, []), memory);
         out = new typedArrays[taName](buffer, ReflectApply(taByteOffset, value, []), ReflectApply(taLength, value, []));
       } else {
         const buffer = cloneValue(ReflectApply(dvBuffer, value, []), memory);
-        out = new DataView(buffer, ReflectApply(dvByteOffset, value, []), ReflectApply(dvByteLength, value, []));
+        out = new DataViewCtor(buffer, ReflectApply(dvByteOffset, value, []), ReflectApply(dvByteLength, value, []));
       }
       memory.set(value, out);
       return out;
@@ -587,78 +632,85 @@ const String _jsCore = r'''
       if (ReflectApply(objectHasOwn, value, ['cause'])) define(out, 'cause', cloneValue(value.cause, memory));
       return out;
     }
-    switch (ReflectApply(objectToString, value, [])) {
-      case '[object ArrayBuffer]':
-        if (!brand(abByteLength, value)) break;
-        if (abDetached !== undefined && ReflectApply(abDetached, value, [])) {
-          throw new DOMException('An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');
-        }
-        out = ReflectApply(abSlice, value, []);
-        memory.set(value, out);
-        return out;
-      case '[object Date]':
-        if (!brand(dateGetTime, value)) break;
-        out = new Date(ReflectApply(dateGetTime, value, []));
-        memory.set(value, out);
-        return out;
-      case '[object RegExp]':
-        if (!brand(regexpSource, value)) break;
-        out = new RegExp(ReflectApply(regexpSource, value, []), ReflectApply(regexpFlags, value, []));
-        memory.set(value, out);
-        return out;
-      case '[object Boolean]':
-      case '[object Number]':
-      case '[object String]':
-      case '[object BigInt]': {
-        let primitive = NOT_CLONED;
-        try { primitive = value.valueOf(); } catch (e) {}
-        if (primitive === NOT_CLONED || typeof primitive === 'object') break;
-        out = Object(primitive);
-        memory.set(value, out);
-        return out;
+    if (brand(abByteLength, value)) {
+      if (abDetached !== undefined && ReflectApply(abDetached, value, [])) {
+        throw new DOMException('An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');
       }
-      case '[object Map]': {
-        if (!brand(mapSize, value)) break;
-        out = new Map();
-        memory.set(value, out);
-        const entries = [];
-        ReflectApply(mapForEach, value, [(v, k) => { entries.push(k, v); }]);
-        for (let i = 0; i < entries.length; i += 2) {
-          ReflectApply(mapSet, out, [cloneValue(entries[i], memory), cloneValue(entries[i + 1], memory)]);
-        }
-        return out;
+      out = ReflectApply(abSlice, value, []);
+      memory.set(value, out);
+      return out;
+    }
+    if (brand(dateGetTime, value)) {
+      out = new DateCtor(ReflectApply(dateGetTime, value, []));
+      memory.set(value, out);
+      return out;
+    }
+    if (value !== RegExpPrototype && brand(regexpSource, value)) {
+      out = new RegExpCtor(ReflectApply(regexpSource, value, []), ReflectApply(regexpFlags, value, []));
+      memory.set(value, out);
+      return out;
+    }
+    if (brand(mapSize, value)) {
+      out = new MapCtor();
+      memory.set(value, out);
+      const entries = [];
+      ReflectApply(mapForEach, value, [(v, k) => { entries.push(k, v); }]);
+      for (let i = 0; i < entries.length; i += 2) {
+        ReflectApply(mapSet, out, [cloneValue(entries[i], memory), cloneValue(entries[i + 1], memory)]);
       }
-      case '[object Set]': {
-        if (!brand(setSize, value)) break;
-        out = new Set();
-        memory.set(value, out);
-        const entries = [];
-        ReflectApply(setForEach, value, [(v) => { entries.push(v); }]);
-        for (const entry of entries) ReflectApply(setAdd, out, [cloneValue(entry, memory)]);
-        return out;
+      return out;
+    }
+    if (brand(setSize, value)) {
+      out = new SetCtor();
+      memory.set(value, out);
+      const entries = [];
+      ReflectApply(setForEach, value, [(v) => { entries.push(v); }]);
+      for (const entry of entries) ReflectApply(setAdd, out, [cloneValue(entry, memory)]);
+      return out;
+    }
+    if (brand(booleanValueOf, value)) {
+      out = ObjectCtor(ReflectApply(booleanValueOf, value, []));
+      memory.set(value, out);
+      return out;
+    }
+    if (brand(numberValueOf, value)) {
+      out = ObjectCtor(ReflectApply(numberValueOf, value, []));
+      memory.set(value, out);
+      return out;
+    }
+    if (brand(stringValueOf, value)) {
+      out = ObjectCtor(ReflectApply(stringValueOf, value, []));
+      memory.set(value, out);
+      return out;
+    }
+    if (brand(bigIntValueOf, value)) {
+      out = ObjectCtor(ReflectApply(bigIntValueOf, value, []));
+      memory.set(value, out);
+      return out;
+    }
+    if (brand(symbolValueOf, value)) {
+      throw dataCloneError('#<Symbol>');
+    }
+    if (isError(value)) {
+      const name = value.name;
+      const isAggregate = name === 'AggregateError' && AggregateErrorCtor !== undefined;
+      const Ctor = typeof name === 'string' && errorConstructors[name] !== undefined ? errorConstructors[name] : ErrorCtor;
+      out = isAggregate ? new AggregateErrorCtor([]) : new Ctor();
+      memory.set(value, out);
+      const message = ObjectGetOwnPropertyDescriptor(value, 'message');
+      if (message !== undefined && 'value' in message) define(out, 'message', String(message.value));
+      const stack = ObjectGetOwnPropertyDescriptor(value, 'stack');
+      if (stack !== undefined && typeof stack.value === 'string') define(out, 'stack', stack.value);
+      if (isAggregate && ReflectApply(objectHasOwn, value, ['errors'])) {
+        define(out, 'errors', cloneValue(value.errors, memory));
       }
-      case '[object Error]': {
-        const name = value.name;
-        const isAggregate = name === 'AggregateError' && typeof AggregateError === 'function';
-        const Ctor = typeof name === 'string' && errorConstructors[name] !== undefined ? errorConstructors[name] : Error;
-        out = isAggregate ? new AggregateError([]) : new Ctor();
-        memory.set(value, out);
-        const message = ObjectGetOwnPropertyDescriptor(value, 'message');
-        if (message !== undefined && 'value' in message) define(out, 'message', String(message.value));
-        const stack = ObjectGetOwnPropertyDescriptor(value, 'stack');
-        if (stack !== undefined && typeof stack.value === 'string') define(out, 'stack', stack.value);
-        if (isAggregate && ReflectApply(objectHasOwn, value, ['errors'])) {
-          define(out, 'errors', cloneValue(value.errors, memory));
-        }
-        if (ReflectApply(objectHasOwn, value, ['cause'])) define(out, 'cause', cloneValue(value.cause, memory));
-        return out;
-      }
-      case '[object WeakMap]':
-      case '[object WeakSet]':
-      case '[object WeakRef]':
-      case '[object Promise]':
-      case '[object Symbol]':
-        throw dataCloneError('#<' + (constructorName(value) || 'Object') + '>');
+      if (ReflectApply(objectHasOwn, value, ['cause'])) define(out, 'cause', cloneValue(value.cause, memory));
+      return out;
+    }
+    if (isWeakMapObj(value) || isWeakSetObj(value) ||
+      (weakRefDeref !== undefined && brand(weakRefDeref, value)) ||
+      isFinalizationRegistryObj(value) || isPromiseObj(value)) {
+      throw dataCloneError('#<' + (constructorName(value) || 'Object') + '>');
     }
     for (const hook of cloneHooks) {
       const result = hook(value, memory, cloneValue);
@@ -766,7 +818,7 @@ const String _jsCore = r'''
       if (arguments.length === 0) {
         throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': 1 argument required, but only 0 present.");
       }
-      if (!ArrayBuffer.isView(array)) {
+      if (!ArrayBufferIsView(array)) {
         throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': parameter 1 is not of type 'ArrayBufferView'.");
       }
       const taName = ReflectApply(taTag, array, []);
@@ -780,8 +832,8 @@ const String _jsCore = r'''
           ') exceeds the number of bytes of entropy available via this API (65536).', 'QuotaExceededError');
       }
       if (byteLength > 0) {
-        new Uint8Array(ReflectApply(taBuffer, array, []), ReflectApply(taByteOffset, array, []), byteLength)
-          .set(host.randomBytes(byteLength));
+        const view = new Uint8ArrayCtor(ReflectApply(taBuffer, array, []), ReflectApply(taByteOffset, array, []), byteLength);
+        ReflectApply(taSet, view, [host.randomBytes(byteLength)]);
       }
       return array;
     }

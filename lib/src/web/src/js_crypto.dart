@@ -7,11 +7,17 @@ const String _jsCrypto = r'''
 (function (host, internal, natives) {
   'use strict';
   const g = globalThis;
-  const { define, DOMException, illegal, bufferSourceBytes, customInspect, Crypto } = internal;
+  const { define, DOMException, illegal, bufferSourceBytes, customInspect, Crypto, cloneHooks, NOT_CLONED } = internal;
   const btoa = g.btoa;
   const atob = g.atob;
   const cryptoInstance = g.crypto;
   const getRandomValues = Crypto.prototype.getRandomValues;
+  const Uint8ArrayCtor = Uint8Array;
+  const ReflectApply = Reflect.apply;
+  const abSlice = ArrayBuffer.prototype.slice;
+  const TypedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
+  const taSubarray = TypedArrayPrototype.subarray;
+  const taSlice = TypedArrayPrototype.slice;
 
   const HASHES = new Set(['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512']);
   const JWK_ALG = { __proto__: null, 'SHA-1': 'HS1', 'SHA-256': 'HS256', 'SHA-384': 'HS384', 'SHA-512': 'HS512' };
@@ -39,7 +45,7 @@ const String _jsCrypto = r'''
     return view;
   }
   function toArrayBuffer(bytes) {
-    return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length);
+    return ReflectApply(abSlice, bytes.buffer, [bytes.byteOffset, bytes.byteOffset + bytes.length]);
   }
   function base64urlEncode(bytes) {
     let binary = '';
@@ -48,7 +54,7 @@ const String _jsCrypto = r'''
   }
   function base64urlDecode(text) {
     const binary = atob(String(text).replace(/-/g, '+').replace(/_/g, '/'));
-    const bytes = new Uint8Array(binary.length);
+    const bytes = new Uint8ArrayCtor(binary.length);
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     return bytes;
   }
@@ -100,6 +106,7 @@ const String _jsCrypto = r'''
     static {
       keyRecord = (value) => (typeof value === 'object' && value !== null && #bytes in value
         ? {
+          type: value.#type,
           extractable: value.#extractable,
           algorithm: value.#algorithm,
           usages: value.#usages,
@@ -111,11 +118,25 @@ const String _jsCrypto = r'''
   }
   Object.defineProperty(CryptoKey.prototype, Symbol.toStringTag, { value: 'CryptoKey', configurable: true });
 
+  cloneHooks.push((value, memory) => {
+    const record = keyRecord(value);
+    if (record === null) return NOT_CLONED;
+    const out = createKey({
+      type: record.type,
+      extractable: record.extractable,
+      algorithm: cloneAlgorithm(record.algorithm),
+      usages: record.usages.slice(),
+      bytes: ReflectApply(taSlice, record.bytes, []),
+    });
+    memory.set(value, out);
+    return out;
+  });
+
   function hmacKeyFromBytes(bytes, hash, extractable, usages) {
     return createKey({
       type: 'secret', extractable: Boolean(extractable), usages: usages.slice(),
       algorithm: { name: 'HMAC', hash: { name: hash }, length: bytes.length * 8 },
-      bytes: bytes.slice(),
+      bytes: ReflectApply(taSlice, bytes, []),
     });
   }
   function requireHmacKey(key, usage, method) {
@@ -205,10 +226,23 @@ const String _jsCrypto = r'''
         const hash = normalizeHash(algorithm.hash);
         if (hash === null) throw notSupported('HMAC hash ' + String(algorithm.hash));
         const usages = checkUsages(keyUsages, ['sign', 'verify']);
-        const bits = algorithm.length === undefined ? BLOCK_BYTES[hash] * 8 : Math.trunc(Number(algorithm.length));
+        let bits;
+        if (algorithm.length === undefined) {
+          bits = BLOCK_BYTES[hash] * 8;
+        } else {
+          const rawLength = Number(algorithm.length);
+          if (!Number.isFinite(rawLength)) {
+            throw new DOMException('Invalid key length', 'OperationError');
+          }
+          bits = Math.trunc(rawLength);
+        }
         if (!(bits > 0)) throw new DOMException('Invalid key length', 'OperationError');
-        const bytes = new Uint8Array(Math.ceil(bits / 8));
-        getRandomValues.call(cryptoInstance, bytes);
+        const byteLength = Math.ceil(bits / 8);
+        const bytes = new Uint8ArrayCtor(byteLength);
+        for (let offset = 0; offset < byteLength; offset += 65536) {
+          const end = offset + 65536 < byteLength ? offset + 65536 : byteLength;
+          getRandomValues.call(cryptoInstance, ReflectApply(taSubarray, bytes, [offset, end]));
+        }
         resolve(hmacKeyFromBytes(bytes, hash, extractable, usages));
       });
     }

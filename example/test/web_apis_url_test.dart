@@ -1330,6 +1330,16 @@ void main() {
       [false, false, true, 'https://example.com/path?a=2'],
     );
   });
+
+  test('M6: URL.searchParams does not double-strip leading question mark', () {
+    expect(
+      js.eval(r"""
+        const u = new URL('http://example.com/??a=1&b=2');
+        [u.search, u.searchParams.get('?a'), u.searchParams.get('a'), u.searchParams.get('b')]
+      """),
+      ['??a=1&b=2', '1', null, '2'],
+    );
+  });
 }
 
 bool _listEquals(List<String> a, List<String>? b) {

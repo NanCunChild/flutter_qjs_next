@@ -18,10 +18,17 @@ const String _jsStreams = r'''
   function deferred() {
     let resolve;
     let reject;
+    const d = {
+      promise: null,
+      settled: false,
+      resolve(value) { d.settled = true; resolve(value); },
+      reject(error) { d.settled = true; reject(error); },
+    };
     const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
     // Rejections are always observed by the stream that owns the deferred.
     promise.catch(() => {});
-    return { promise, resolve, reject };
+    d.promise = promise;
+    return d;
   }
   const rejected = (error) => {
     const promise = Promise.reject(error);
@@ -241,7 +248,11 @@ const String _jsStreams = r'''
     const error = new TypeError('Reader was released');
     for (const request of reader.readRequests) request.reject(error);
     reader.readRequests = [];
-    reader.closed.reject(error);
+    if (reader.closed.settled) {
+      reader.closed = { promise: rejected(error), settled: true, resolve: () => {}, reject: () => {} };
+    } else {
+      reader.closed.reject(error);
+    }
     stream.reader = undefined;
     reader.stream = undefined;
   }
@@ -387,13 +398,18 @@ const String _jsStreams = r'''
     if (stream.state === 'closed' || writableCloseQueuedOrInFlight(stream)) {
       return rejected(new TypeError('The stream is closing or closed'));
     }
-    const promise = writableAddWriteRequest(stream);
+    let chunkSize;
     try {
-      enqueueValueWithSize(controller, { chunk }, size);
+      chunkSize = Number(size);
+      if (!Number.isFinite(chunkSize) || chunkSize < 0) {
+        throw new RangeError('Stream chunk size must be a finite, non-negative number');
+      }
     } catch (error) {
       writableErrorIfNeeded(stream, error);
       return rejected(error);
     }
+    const promise = writableAddWriteRequest(stream);
+    enqueueValueWithSize(controller, { chunk }, chunkSize);
     writableUpdateBackpressure(stream, controllerWritableDesiredSize(controller) <= 0);
     writableAdvanceQueueIfNeeded(controller);
     return promise;
@@ -518,7 +534,11 @@ const String _jsStreams = r'''
     if (stream === undefined) return;
     const error = new TypeError('Writer was released');
     writableWriterEnsureReadyRejected(writer, error);
-    writer.closed.reject(error);
+    if (writer.closed.settled) {
+      writer.closed = { promise: rejected(error), settled: true, resolve: () => {}, reject: () => {} };
+    } else {
+      writer.closed.reject(error);
+    }
     stream.writer = undefined;
     writer.stream = undefined;
   }
@@ -659,6 +679,13 @@ const String _jsStreams = r'''
       };
       branch1 = createReadableStream(() => undefined, pull, (reason) => cancel(1, reason));
       branch2 = createReadableStream(() => undefined, pull, (reason) => cancel(2, reason));
+      reader.closed.promise.catch((error) => {
+        if (closed) return;
+        closed = true;
+        controllerError(branch1.controller, error);
+        controllerError(branch2.controller, error);
+        if (!canceled1 || !canceled2) cancelResult.resolve(undefined);
+      });
       return [makeReadable(branch1), makeReadable(branch2)];
     }
     values(options = undefined) {
@@ -707,7 +734,17 @@ const String _jsStreams = r'''
       if (writable === null || readable === null) {
         throw new TypeError("Failed to execute 'pipeThrough' on 'ReadableStream': invalid transform.");
       }
-      const result = this.pipeTo(transform.writable, options);
+      if (readableLocked(this.#impl)) {
+        throw new TypeError('ReadableStream is locked');
+      }
+      if (writableLocked(writable)) {
+        throw new TypeError('WritableStream is locked');
+      }
+      const opts = options === undefined || options === null ? {} : options;
+      if (opts.signal !== undefined && opts.signal !== null && !isAbortSignal(opts.signal)) {
+        throw new TypeError("Failed to execute 'pipeThrough' on 'ReadableStream': member signal is not of type AbortSignal.");
+      }
+      const result = pipeToImpl(this.#impl, writable, opts);
       result.catch(() => {});
       return transform.readable;
     }
@@ -993,10 +1030,48 @@ const String _jsStreams = r'''
         return finish(abortReason);
       }
       if (hasWriteError) return await handleStopped();
+      const awaitUntilAborted = (promise) => {
+        if (aborted) return Promise.resolve(STOP);
+        return new Promise((resolve, reject) => {
+          let settled = false;
+          const stop = () => {
+            if (settled || !aborted) return;
+            settled = true;
+            resolve(STOP);
+          };
+          wakeWaiter = stop;
+          promise.then(
+            (value) => {
+              if (settled) return;
+              settled = true;
+              if (wakeWaiter === stop) wakeWaiter = null;
+              resolve(value);
+            },
+            (error) => {
+              if (settled) return;
+              settled = true;
+              if (wakeWaiter === stop) wakeWaiter = null;
+              reject(error);
+            },
+          );
+        });
+      };
       if (!preventClose) {
-        await writableClose(destination);
+        const closeOutcome = await awaitUntilAborted(writableClose(destination));
+        if (closeOutcome === STOP || aborted) {
+          await abortBoth(abortReason);
+          return finish(abortReason);
+        }
       } else if (lastWrite !== undefined) {
-        await lastWrite;
+        const writeOutcome = await awaitUntilAborted(lastWrite);
+        if (writeOutcome === STOP || aborted) {
+          await abortBoth(abortReason);
+          return finish(abortReason);
+        }
+      }
+      if (aborted) {
+        await abortBoth(abortReason);
+        return finish(abortReason);
       }
       return finish(undefined);
     } catch (error) {

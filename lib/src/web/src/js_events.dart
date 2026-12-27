@@ -9,6 +9,9 @@ const String _jsEvents = r'''
   const { define, DOMException, illegal, customInspect, reportError, cloneHooks, NOT_CLONED } = internal;
   const perf = g.performance;
   const setTimeout = g.setTimeout;
+  const clearTimeout = g.clearTimeout;
+  const WeakRefCtor = g.WeakRef;
+  const FinalizationRegistryCtor = g.FinalizationRegistry;
 
   const NONE = 0;
   const AT_TARGET = 2;
@@ -79,6 +82,8 @@ const String _jsEvents = r'''
           event.#currentTarget = null;
           event.#phase = NONE;
           event.#dispatching = false;
+          event.#stopPropagation = false;
+          event.#stopImmediate = false;
         },
         stopImmediate: (event) => event.#stopImmediate,
         defaultPrevented: (event) => event.#defaultPrevented,
@@ -107,6 +112,8 @@ const String _jsEvents = r'''
 
   let dispatchTrusted;
   let isEventTarget;
+  let hasAbortListeners;
+  let onAbortListenersChanged;
   class EventTarget {
     #listeners = new Map();
 
@@ -143,6 +150,9 @@ const String _jsEvents = r'''
       }
       const entry = { callback, capture, once, removed: false, signal: null, onAbort: null };
       list.push(entry);
+      if (key === 'abort' && list.length === 1 && isAbortSignal(this)) {
+        onAbortListenersChanged(this);
+      }
       if (signal !== undefined && signal !== null) {
         const onAbort = () => { this.#remove(key, entry); };
         entry.signal = signal;
@@ -192,7 +202,12 @@ const String _jsEvents = r'''
       const index = list.indexOf(entry);
       if (index >= 0) {
         list.splice(index, 1);
-        if (list.length === 0) this.#listeners.delete(key);
+        if (list.length === 0) {
+          this.#listeners.delete(key);
+          if (key === 'abort' && isAbortSignal(this)) {
+            onAbortListenersChanged(this);
+          }
+        }
       }
     }
 
@@ -222,19 +237,61 @@ const String _jsEvents = r'''
     static {
       isEventTarget = (value) => typeof value === 'object' && value !== null && #listeners in value;
       dispatchTrusted = (target, event) => target.#dispatch(event, true);
+      hasAbortListeners = (target) => {
+        const list = target.#listeners.get('abort');
+        return list !== undefined && list.length > 0;
+      };
     }
   }
   Object.defineProperty(EventTarget.prototype, Symbol.toStringTag, { value: 'EventTarget', configurable: true });
   const addListener = EventTarget.prototype.addEventListener;
   const removeListener = EventTarget.prototype.removeEventListener;
 
+  const dependentCleanup = typeof FinalizationRegistryCtor === 'function'
+    ? new FinalizationRegistryCtor((held) => {
+      for (const pair of held) {
+        pair[0](pair[1]);
+      }
+    })
+    : null;
+  const timeoutCleanup = typeof FinalizationRegistryCtor === 'function'
+    ? new FinalizationRegistryCtor((state) => {
+      if (state.id !== null) {
+        clearTimeout(state.id);
+        state.id = null;
+      }
+      state.strong = null;
+    })
+    : null;
+
   let createSignal;
   let signalAbort;
   let isAbortSignal;
+  let clearSignalTimeoutState;
+  function armTimeoutSignal(state, signalRef, remaining) {
+    if (remaining > 2147483647) {
+      state.id = setTimeout(() => armTimeoutSignal(state, signalRef, remaining - 2147483647), 2147483647);
+    } else {
+      state.id = setTimeout(() => {
+        const target = signalRef !== null ? signalRef.deref() : state.strong;
+        state.id = null;
+        state.strong = null;
+        if (timeoutCleanup !== null) timeoutCleanup.unregister(state);
+        if (target !== undefined && target !== null) {
+          clearSignalTimeoutState(target);
+          signalAbort(target, new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+        }
+      }, remaining);
+    }
+  }
   class AbortSignal extends EventTarget {
     #aborted = false;
     #reason = undefined;
     #onabort = null;
+    #dependents = null;
+    #sources = null;
+    #depCleanupToken = null;
+    #timeoutState = null;
 
     constructor(key = undefined) {
       if (key !== illegal) throw new TypeError('Illegal constructor');
@@ -248,6 +305,49 @@ const String _jsEvents = r'''
       if (this.#onabort !== null) this.removeEventListener('abort', this.#onabort);
       this.#onabort = typeof value === 'function' ? value : null;
       if (this.#onabort !== null) this.addEventListener('abort', this.#onabort);
+    }
+    #isObserved() {
+      if (this.#aborted) return false;
+      if (hasAbortListeners(this)) return true;
+      if (this.#dependents !== null) {
+        for (const entry of this.#dependents) {
+          const dep = entry.ref !== null ? entry.ref.deref() : entry.strong;
+          if (dep !== undefined && dep !== null && dep.#isObserved()) return true;
+        }
+      }
+      return false;
+    }
+    #syncKeepAlive() {
+      const observed = this.#isObserved();
+      if (this.#timeoutState !== null) {
+        this.#timeoutState.strong = observed && this.#timeoutState.id !== null ? this : null;
+      }
+      if (this.#sources !== null) {
+        for (const pair of this.#sources) {
+          pair[1].strong = observed ? this : null;
+          pair[0].#syncKeepAlive();
+        }
+      }
+    }
+    #detachFromSources() {
+      if (this.#sources === null) return;
+      const sources = this.#sources;
+      this.#sources = null;
+      if (dependentCleanup !== null && this.#depCleanupToken !== null) {
+        dependentCleanup.unregister(this.#depCleanupToken);
+        this.#depCleanupToken = null;
+      }
+      for (const pair of sources) {
+        const parent = pair[0];
+        const entry = pair[1];
+        entry.strong = null;
+        if (parent.#dependents !== null) {
+          const idx = parent.#dependents.indexOf(entry);
+          if (idx >= 0) parent.#dependents.splice(idx, 1);
+          if (parent.#dependents.length === 0) parent.#dependents = null;
+        }
+        parent.#syncKeepAlive();
+      }
     }
     static abort(reason = undefined) {
       const signal = new AbortSignal(illegal);
@@ -267,16 +367,14 @@ const String _jsEvents = r'''
         throw new TypeError("Failed to execute 'timeout' on 'AbortSignal': Value is outside the 'unsigned long long' value range.");
       }
       const signal = new AbortSignal(illegal);
-      const arm = (remaining) => {
-        if (remaining > 2147483647) {
-          setTimeout(() => arm(remaining - 2147483647), 2147483647);
-        } else {
-          setTimeout(() => {
-            signalAbort(signal, new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
-          }, remaining);
-        }
-      };
-      arm(delay);
+      const state = { id: null, strong: null };
+      signal.#timeoutState = state;
+      const signalRef = typeof WeakRefCtor === 'function' ? new WeakRefCtor(signal) : null;
+      if (signalRef === null) state.strong = signal;
+      if (timeoutCleanup !== null) {
+        timeoutCleanup.register(signal, state, state);
+      }
+      armTimeoutSignal(state, signalRef, delay);
       return signal;
     }
     static any(signals) {
@@ -294,17 +392,34 @@ const String _jsEvents = r'''
         }
       }
       const unique = new Set(list);
-      const subscriptions = [];
-      for (const signal of unique) {
-        const onSourceAbort = () => {
-          for (const sub of subscriptions) {
-            removeListener.call(sub[0], 'abort', sub[1]);
-          }
-          subscriptions.length = 0;
-          signalAbort(result, signal.reason);
+      const sources = [];
+      const cleanupHeld = [];
+      const hasWeak = typeof WeakRefCtor === 'function';
+      for (const parent of unique) {
+        const entry = {
+          ref: hasWeak ? new WeakRefCtor(result) : null,
+          strong: hasWeak ? null : result,
         };
-        subscriptions.push([signal, onSourceAbort]);
-        addListener.call(signal, 'abort', onSourceAbort, { once: true });
+        if (parent.#dependents === null) parent.#dependents = [];
+        parent.#dependents.push(entry);
+        sources.push([parent, entry]);
+        if (dependentCleanup !== null) {
+          const removeFromParent = (e) => {
+            if (parent.#dependents !== null) {
+              const idx = parent.#dependents.indexOf(e);
+              if (idx >= 0) parent.#dependents.splice(idx, 1);
+              if (parent.#dependents.length === 0) parent.#dependents = null;
+            }
+            parent.#syncKeepAlive();
+          };
+          cleanupHeld.push([removeFromParent, entry]);
+        }
+      }
+      result.#sources = sources;
+      if (dependentCleanup !== null && cleanupHeld.length > 0) {
+        const token = {};
+        result.#depCleanupToken = token;
+        dependentCleanup.register(result, cleanupHeld, token);
       }
       return result;
     }
@@ -314,13 +429,46 @@ const String _jsEvents = r'''
     static {
       isAbortSignal = (value) => typeof value === 'object' && value !== null && #aborted in value;
       createSignal = () => new AbortSignal(illegal);
+      clearSignalTimeoutState = (signal) => { signal.#timeoutState = null; };
+      onAbortListenersChanged = (signal) => { signal.#syncKeepAlive(); };
       signalAbort = (signal, reason) => {
         if (signal.#aborted) return;
-        signal.#aborted = true;
-        signal.#reason = reason === undefined
+        const resolvedReason = reason === undefined
           ? new DOMException('signal is aborted without reason', 'AbortError')
           : reason;
-        dispatchTrusted(signal, new Event('abort'));
+        const toNotify = [];
+        const mark = (target) => {
+          if (target.#aborted) return;
+          target.#aborted = true;
+          target.#reason = resolvedReason;
+          if (target.#timeoutState !== null) {
+            const st = target.#timeoutState;
+            target.#timeoutState = null;
+            if (st.id !== null) {
+              clearTimeout(st.id);
+              st.id = null;
+            }
+            st.strong = null;
+            if (timeoutCleanup !== null) timeoutCleanup.unregister(st);
+          }
+          target.#detachFromSources();
+          const deps = target.#dependents;
+          target.#dependents = null;
+          toNotify.push(target);
+          if (deps !== null) {
+            for (const entry of deps) {
+              const dep = entry.ref !== null ? entry.ref.deref() : entry.strong;
+              entry.strong = null;
+              if (dep !== undefined && dep !== null && !dep.#aborted) {
+                mark(dep);
+              }
+            }
+          }
+        };
+        mark(signal);
+        for (const target of toNotify) {
+          dispatchTrusted(target, new Event('abort'));
+        }
       };
     }
   }

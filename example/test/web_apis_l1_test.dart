@@ -379,6 +379,84 @@ void main() {
         List.filled(3, 'RangeError'),
       );
     });
+
+    test(
+        'M6: Event resets propagation flags on redispatch, AbortSignal.any preserves spec order, and fatal TextDecoder resets state',
+        () {
+      expect(
+        eval(r'''
+          // 1. Event propagation flags reset after dispatchEvent completes.
+          const target = new EventTarget();
+          let secondListenerRuns = 0;
+          target.addEventListener('ping', (e) => {
+            if (e.detail === 'stop') e.stopImmediatePropagation();
+          });
+          target.addEventListener('ping', () => { secondListenerRuns++; });
+          const ev = new CustomEvent('ping', { detail: 'stop' });
+          target.dispatchEvent(ev);
+          const afterFirst = [ev.cancelBubble, secondListenerRuns];
+          const target2 = new EventTarget();
+          let t2Calls = 0;
+          target2.addEventListener('ping', () => { t2Calls++; });
+          target2.addEventListener('ping', () => { t2Calls++; });
+          target2.dispatchEvent(ev);
+
+          // 2. AbortSignal.any: parent listener fires BEFORE composite listener and sees combined.aborted === true.
+          const order = [];
+          const parent = new AbortController();
+          const combined = AbortSignal.any([parent.signal]);
+          parent.signal.addEventListener('abort', () => order.push('parent:' + combined.aborted + ':' + combined.reason));
+          combined.addEventListener('abort', () => order.push('combined:' + combined.reason));
+          parent.abort('why');
+
+          // 3. Fatal TextDecoder resets #bomSeen / #pending on error (both non-stream and stream).
+          const dec1 = new TextDecoder('utf-8', { fatal: true });
+          let threw1 = false;
+          try { dec1.decode(new Uint8Array([0xff])); } catch (_) { threw1 = true; }
+          const afterFatalNonStream = dec1.decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x41]));
+
+          const dec2 = new TextDecoder('utf-8', { fatal: true });
+          let threw2 = false;
+          try { dec2.decode(new Uint8Array([0xff, 0xc2]), { stream: true }); } catch (_) { threw2 = true; }
+          const afterFatalStream = dec2.decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x42]));
+
+          [afterFirst, t2Calls, order, threw1, afterFatalNonStream, threw2, afterFatalStream]
+        '''),
+        [
+          [false, 0],
+          2,
+          ['parent:true:why', 'combined:why'],
+          true,
+          'A',
+          true,
+          'B',
+        ],
+      );
+    });
+
+    test(
+        'M6: unreferenced AbortSignal.any and AbortSignal.timeout can be GCd without leaking timers',
+        () async {
+      eval(r'''
+        globalThis._longParent = new AbortController();
+        globalThis._weakAny = (() => {
+          const a = AbortSignal.any([globalThis._longParent.signal]);
+          return new WeakRef(a);
+        })();
+        globalThis._weakTimeout = (() => {
+          const t = AbortSignal.timeout(60000);
+          return new WeakRef(t);
+        })();
+      ''');
+      js.runGC();
+      await wait(10);
+      js.runGC();
+      expect(
+        eval(
+            '[globalThis._weakAny.deref() === undefined, globalThis._weakTimeout.deref() === undefined]'),
+        [true, true],
+      );
+    });
   });
 
   test('L1 is off unless requested', () {

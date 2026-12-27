@@ -154,4 +154,79 @@ void main() {
       '[true,true,["SyntaxError","SyntaxError","DataError","DataError","DataError","DataError","DataError","DataError","DataError","DataError"],true]',
     );
   });
+
+  test(
+    'M6: structuredClone clones CryptoKey, resists Symbol.toStringTag spoofing, and generateKey handles >64KiB & non-finite lengths',
+    () async {
+      expect(
+        await run(r"""
+          // 1. structuredClone(cryptoKey) produces an independent working CryptoKey.
+          const key = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, true, ['sign', 'verify']);
+          const clonedKey = structuredClone(key);
+          const msg = new Uint8Array([1, 2, 3, 4]);
+          const sig = await crypto.subtle.sign('HMAC', key, msg);
+          const verified = await crypto.subtle.verify('HMAC', clonedKey, sig, msg);
+
+          // 2. structuredClone resists Symbol.toStringTag spoofing in both directions.
+          const spoofedMap = new Map([['a', 1]]);
+          spoofedMap[Symbol.toStringTag] = 'Plain';
+          const clonedMap = structuredClone(spoofedMap);
+          const spoofedPromise = Promise.resolve(1);
+          spoofedPromise[Symbol.toStringTag] = 'Plain';
+          let promiseErr = 'cloned';
+          try { structuredClone(spoofedPromise); } catch (e) { promiseErr = e.name; }
+          const fakePromise = { [Symbol.toStringTag]: 'Promise', ok: 7 };
+          const clonedFake = structuredClone(fakePromise);
+
+          // 3. generateKey supports > 64 KiB keys and rejects Infinity/NaN with OperationError.
+          const bigKey = await crypto.subtle.generateKey(
+            { name: 'HMAC', hash: 'SHA-256', length: 65537 * 8 },
+            true,
+            ['sign'],
+          );
+          const bigRaw = await crypto.subtle.exportKey('raw', bigKey);
+          const badLengths = [];
+          for (const len of [Infinity, -Infinity, NaN, 0, -8]) {
+            try {
+              await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256', length: len }, true, ['sign']);
+              badLengths.push('ok');
+            } catch (e) {
+              badLengths.push(e.name);
+            }
+          }
+
+          // 4. getRandomValues & digest resist ArrayBuffer.isView / Uint8Array tampering.
+          const savedIsView = ArrayBuffer.isView;
+          const savedU8 = globalThis.Uint8Array;
+          let tamperOk = false;
+          try {
+            ArrayBuffer.isView = () => false;
+            globalThis.Uint8Array = function Fake() { throw new Error('hijacked'); };
+            const buf = new savedU8(16);
+            crypto.getRandomValues(buf);
+            const hash = await crypto.subtle.digest('SHA-256', buf);
+            tamperOk = hash.byteLength === 32;
+          } finally {
+            ArrayBuffer.isView = savedIsView;
+            globalThis.Uint8Array = savedU8;
+          }
+
+          return [
+            clonedKey instanceof CryptoKey,
+            clonedKey !== key,
+            clonedKey.extractable,
+            clonedKey.type,
+            verified,
+            clonedMap instanceof Map && clonedMap.get('a') === 1,
+            promiseErr,
+            clonedFake.ok,
+            bigRaw.byteLength,
+            badLengths,
+            tamperOk,
+          ];
+        """),
+        '[true,true,true,"secret",true,true,"DataCloneError",7,65537,["OperationError","OperationError","OperationError","OperationError","OperationError"],true]',
+      );
+    },
+  );
 }

@@ -368,4 +368,106 @@ void main() {
       );
     },
   );
+
+  test(
+    'M6: tee observes reader.closed, writableWrite validates size first, releaseLock rejects closed, pipeThrough validates sync, and pipeTo aborts final close',
+    () async {
+      expect(
+        await run(r"""
+          // 1. tee() propagates source error to both branches even before any read().
+          let errCtrl;
+          const errSrc = new ReadableStream({ start(c) { errCtrl = c; } });
+          const [tb1, tb2] = errSrc.tee();
+          errCtrl.error(new Error('source-died'));
+          const [tb1Err, tb2Err] = await Promise.all([
+            tb1.getReader().closed.then(() => 'ok', (e) => e.message),
+            tb2.getReader().closed.then(() => 'ok', (e) => e.message),
+          ]);
+
+          // 2. writableWrite rejects invalid chunk size without corrupting writeRequests queue.
+          let resolveFirstWrite;
+          let markFirstStarted;
+          const firstStarted = new Promise((r) => { markFirstStarted = r; });
+          const sizeWs = new WritableStream(
+            {
+              write(chunk) {
+                if (chunk === 'first') {
+                  markFirstStarted();
+                  return new Promise((r) => { resolveFirstWrite = r; });
+                }
+              },
+            },
+            { size(chunk) { return chunk === 'bad' ? -5 : 1; } },
+          );
+          const sizeWr = sizeWs.getWriter();
+          const firstP = sizeWr.write('first').then(() => 'first-ok', (e) => 'first-err:' + e.message);
+          await firstStarted;
+          const badP = sizeWr.write('bad').then(() => 'bad-ok', (e) => e.constructor.name);
+          resolveFirstWrite();
+          const [firstRes, badRes] = await Promise.all([firstP, badP]);
+
+          // 3. releaseLock after stream already closed replaces reader/writer .closed with rejected TypeError.
+          const closedRs = new ReadableStream({ start(c) { c.close(); } });
+          const rdr = closedRs.getReader();
+          const beforeReleaseR = rdr.closed;
+          await beforeReleaseR;
+          rdr.releaseLock();
+          const afterReleaseR = await rdr.closed.then(() => 'ok', (e) => e.constructor.name);
+
+          const closedWs = new WritableStream();
+          const wrt = closedWs.getWriter();
+          await wrt.close();
+          const beforeReleaseW = wrt.closed;
+          await beforeReleaseW;
+          wrt.releaseLock();
+          const afterReleaseW = await wrt.closed.then(() => 'ok', (e) => e.constructor.name);
+
+          // 4. pipeThrough throws TypeError synchronously on locked streams or invalid signal.
+          const lockedSrc = new ReadableStream();
+          const lockHolder = lockedSrc.getReader();
+          const pipeThroughErrs = [];
+          try {
+            lockedSrc.pipeThrough(new TransformStream());
+            pipeThroughErrs.push('ok');
+          } catch (e) {
+            pipeThroughErrs.push(e.constructor.name);
+          }
+          lockHolder.releaseLock();
+          try {
+            lockedSrc.pipeThrough(new TransformStream(), { signal: {} });
+            pipeThroughErrs.push('ok');
+          } catch (e) {
+            pipeThroughErrs.push(e.constructor.name);
+          }
+
+          // 5a. pipeTo aborts immediately during never-settling close() when preventAbort is true.
+          const fastSrc = new ReadableStream({ start(c) { c.enqueue('v'); c.close(); } });
+          const hungCloseDst = new WritableStream({
+            close() { return new Promise(() => {}); },
+          });
+          const ac = new AbortController();
+          setTimeout(() => ac.abort('abort-close'), 15);
+          const abortCloseRes = await fastSrc.pipeTo(hungCloseDst, { signal: ac.signal, preventAbort: true })
+            .then(() => 'ok', (e) => 'err:' + e);
+
+          // 5b. pipeTo rejects with abort reason when signal aborts mid-close (preventAbort: false).
+          const fastSrc2 = new ReadableStream({ start(c) { c.enqueue('v'); c.close(); } });
+          let closeResolve;
+          const slowCloseDst = new WritableStream({
+            close() { return new Promise((r) => { closeResolve = r; }); },
+          });
+          const ac2 = new AbortController();
+          setTimeout(() => {
+            ac2.abort('abort-mid-close');
+            setTimeout(() => closeResolve(), 10);
+          }, 10);
+          const abortMidCloseRes = await fastSrc2.pipeTo(slowCloseDst, { signal: ac2.signal })
+            .then(() => 'ok', (e) => 'err:' + e);
+
+          return [tb1Err, tb2Err, firstRes, badRes, afterReleaseR, afterReleaseW, pipeThroughErrs, abortCloseRes, abortMidCloseRes];
+        """),
+        '["source-died","source-died","first-ok","RangeError","TypeError","TypeError",["TypeError","TypeError"],"err:abort-close","err:abort-mid-close"]',
+      );
+    },
+  );
 }
