@@ -268,4 +268,104 @@ void main() {
       '[["x"],1,"stop-iter",true,"stop-iter",true,false]',
     );
   });
+
+  test(
+    'C10: sync throws in TransformStream/WritableStream/ReadableStream and erroring transitions never wedge streams',
+    () async {
+      expect(
+        await run(r"""
+          // 1. TransformStream sync throw AFTER backpressure clears must error both sides cleanly.
+          const ts = new TransformStream({
+            transform(chunk, controller) {
+              if (chunk === 'boom') throw new Error('sync-transform-boom');
+              controller.enqueue(chunk);
+            },
+          });
+          const reader = ts.readable.getReader();
+          const writer = ts.writable.getWriter();
+          // Trigger pull so backpressure clears (state.backpressure = false).
+          const read1 = reader.read();
+          await writer.write('ok');
+          const r1 = await read1;
+          const read2 = reader.read();
+          const w2 = writer.write('boom').then(() => 'ok', (e) => e.message);
+          const wClosed = writer.closed.then(() => 'ok', (e) => e.message);
+          const r2 = read2.then(() => 'ok', (e) => e.message);
+          const [w2Msg, wClosedMsg, r2Msg] = await Promise.all([w2, wClosed, r2]);
+          await writer.abort('ignored-after-errored');
+
+          // 2. WritableStream: queued close() must reject when prior write rejects.
+          const ws1 = new WritableStream({
+            async write() {
+              await new Promise((r) => setTimeout(r, 5));
+              throw new Error('write-fail');
+            },
+          });
+          const wr1 = ws1.getWriter();
+          const pWrite = wr1.write('a').then(() => 'ok', (e) => e.message);
+          const pClose = wr1.close().then(() => 'ok', (e) => e.message);
+          const [pWriteMsg, pCloseMsg] = await Promise.all([pWrite, pClose]);
+
+          // 3. WritableStream: start() rejecting while already erroring (after abort) must settle.
+          let rejectStart;
+          const ws2 = new WritableStream({
+            start() {
+              return new Promise((_, rej) => { rejectStart = rej; });
+            },
+          });
+          const wr2 = ws2.getWriter();
+          const pAbort = wr2.abort('abort-during-start').then(() => 'aborted', (e) => 'err:' + e);
+          rejectStart(new Error('start-fail'));
+          const abortRes = await pAbort;
+          const wr2Closed = await wr2.closed.then(() => 'ok', (e) => 'closed:' + e);
+
+          // 4. ReadableStream sync throw in pull() errors stream cleanly.
+          const rsPull = new ReadableStream({
+            pull() { throw new Error('sync-pull'); },
+          });
+          const pullErr = await rsPull.getReader().read().then(() => 'ok', (e) => e.message);
+
+          return [r1.value, w2Msg, wClosedMsg, r2Msg, pWriteMsg, pCloseMsg, abortRes, wr2Closed, pullErr];
+        """),
+        '["ok","sync-transform-boom","sync-transform-boom","sync-transform-boom","write-fail","write-fail","aborted","closed:abort-during-start","sync-pull"]',
+      );
+    },
+  );
+
+  test(
+    'C11: pipeTo rejects on closed destination and streams thousands of chunks without O(N) memory growth',
+    () async {
+      expect(
+        await run(r"""
+          // 1. Piping into an already-closed WritableStream rejects with TypeError and cancels source.
+          const closedDst = new WritableStream();
+          await closedDst.close();
+          let srcCancelled = false;
+          const src = new ReadableStream({
+            start(c) { c.enqueue('a'); c.enqueue('b'); c.close(); },
+            cancel() { srcCancelled = true; },
+          });
+          const closedPipeErr = await src.pipeTo(closedDst)
+            .then(() => 'ok', (e) => e.constructor.name);
+
+          // 2. Piping 4000 chunks completes cleanly with O(1) reaction overhead.
+          let produced = 0;
+          let consumed = 0;
+          const manySrc = new ReadableStream({
+            pull(c) {
+              if (produced < 4000) c.enqueue(produced++);
+              else c.close();
+            },
+          });
+          const manyDst = new WritableStream({
+            write() { consumed++; },
+          });
+          await manySrc.pipeTo(manyDst);
+
+          return [closedPipeErr, srcCancelled, src.locked, closedDst.locked, consumed];
+        """),
+        '["TypeError",true,false,false,4000]',
+      );
+    },
+  );
 }

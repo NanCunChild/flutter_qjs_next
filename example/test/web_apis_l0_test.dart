@@ -161,6 +161,29 @@ void main() {
       expect(errorLogsAfterCancel, 1);
       expect(errorLogsLater, 1);
     });
+
+    test(
+      'C7: setInterval whose Promise microtask hits callTimeout stops repeating',
+      () async {
+        final timed = QuickJsRuntime(
+          callTimeout: const Duration(milliseconds: 15),
+        );
+        addTearDown(timed.dispose);
+        timed.eval(r'''
+          globalThis.intervalTicks = 0;
+          setInterval(() => {
+            intervalTicks++;
+            Promise.resolve().then(() => { while (true) {} });
+          }, 5);
+        ''');
+        await wait(60);
+        final ticksAfterFirst = timed.eval('intervalTicks') as int;
+        await wait(60);
+        final ticksLater = timed.eval('intervalTicks') as int;
+        expect(ticksAfterFirst, 1);
+        expect(ticksLater, 1);
+      },
+    );
   });
 
   test('queueMicrotask runs in FIFO order with promise jobs', () {

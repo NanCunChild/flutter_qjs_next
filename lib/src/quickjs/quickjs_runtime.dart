@@ -112,6 +112,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   bool _closing = false;
   bool _needsInitialization = false;
   bool _initializing = false;
+  JsError? _lastPendingJobError;
   void Function(JsInterruptReason reason)? _onNativeInterrupt;
 
   @override
@@ -325,6 +326,11 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
                 return buf.cast();
               case JSChannelType.promiseTrack:
                 final err = _parseJSException(ctx, ptr);
+                if (err is JsError &&
+                    err.interruptReason != null &&
+                    err.interruptReason != JsInterruptReason.none) {
+                  _lastPendingJobError = err;
+                }
                 if (hostPromiseRejectionHandler != null) {
                   hostPromiseRejectionHandler!(err);
                 } else {
@@ -1024,6 +1030,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   /// that completed.
   @override
   int executePendingJobs({int maxJobs = 10000}) {
+    _lastPendingJobError = null;
     final rt = _rt;
     if (rt == null || maxJobs <= 0) return 0;
     final opaque = _opaque;
@@ -1031,10 +1038,11 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     try {
       final (n, failed) = jsExecutePendingJobsBatch(rt, maxJobs);
       if (failed && _ctx != null) {
-        JsLogger.error(
-          'Pending JavaScript job failed',
-          _parseJSException(_ctx!),
-        );
+        final err = _parseJSException(_ctx!);
+        if (err is JsError) {
+          _lastPendingJobError = err;
+        }
+        JsLogger.error('Pending JavaScript job failed', err);
       }
       drainFreedDartObjects(rt, opaque);
       return n;
@@ -1056,6 +1064,16 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
     if (rt == null || _disposed) return JsInterruptReason.none;
     return jsTakeRuntimeInterruptReason(rt);
   }
+
+  JsError? _consumeLastPendingJobError() {
+    final err = _lastPendingJobError;
+    _lastPendingJobError = null;
+    return err;
+  }
+
+  /// Internal helper exposed to `lib/src/web` (not exported by the package root).
+  static JsError? consumeLastPendingJobError(QuickJsRuntime runtime) =>
+      runtime._consumeLastPendingJobError();
 
   @override
   String get engineInstanceId => _engineInstanceId;

@@ -175,4 +175,27 @@ void main() {
       '["val","f\\"n\\n.txt",["actual"],"before.txt","application/json","application/problem+json; charset=utf-8","TypeError","TypeError",[true,"payload"],"TypeError",false,"locked-check"]',
     );
   });
+
+  test('H11: Request(postReq, { body: null }) clears body and allows GET',
+      () async {
+    expect(
+      await run(r"""
+        const postReq = new Request('http://example.com/p', { method: 'POST', body: 'payload' });
+        const cleared = new Request(postReq, { body: null });
+        const asGet = new Request(postReq, { method: 'GET', body: null });
+        const directGet = new Request('http://example.com/g', { method: 'GET', body: null });
+        return [
+          cleared.method,
+          cleared.body === null,
+          postReq.bodyUsed,
+          asGet.method,
+          asGet.body === null,
+          directGet.method,
+          directGet.body === null,
+          await postReq.text(),
+        ];
+      """),
+      '["POST",true,false,"GET",true,"GET",true,"payload"]',
+    );
+  });
 }

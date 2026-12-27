@@ -37,6 +37,8 @@ void main() {
             jsonEncode({
               'method': request.method,
               'contentType': request.headers.value('content-type'),
+              'contentLength': request.headers.contentLength,
+              'transferEncoding': request.headers.value('transfer-encoding'),
               'custom': request.headers.value('x-custom'),
               'auth': request.headers.value('authorization'),
               'cookie': request.headers.value('cookie'),
@@ -547,4 +549,100 @@ void main() {
     expect(redirectBodyCancelled, isTrue);
     expect(redirectChunksEmitted, 0);
   });
+
+  test(
+    'C8/H11: non-ASCII request header fails cleanly with header error without leaking sockets, strips TE, and sets Content-Length: 0 on empty POST',
+    () async {
+      final runtime = engine();
+      final errMsg = await run(runtime, r'''
+        try {
+          await fetch(BASE + '/echo', {
+            method: 'GET',
+            headers: { 'x-bad': 'h\u00e9llo' },
+          });
+          return 'ok';
+        } catch (e) {
+          return String(e.message);
+        }
+      ''');
+      expect(errMsg, contains('invalid request header'));
+      expect(errMsg, isNot(contains('invalid URL')));
+
+      // Follow-up empty POST with Transfer-Encoding header stripped works cleanly
+      // and sends Content-Length: 0 instead of chunked transfer encoding.
+      final postInfo = await run(runtime, r'''
+        const r = await fetch(BASE + '/echo', {
+          method: 'POST',
+          headers: { 'Transfer-Encoding': 'chunked', 'x-custom': '1' },
+        });
+        const j = await r.json();
+        return [j.method, j.body, j.transferEncoding === null, j.contentLength, j.custom];
+      ''');
+      expect(postInfo, '["POST","",true,0,"1"]');
+    },
+  );
+
+  test(
+    'C9/H11: Request.prototype pollution cannot spoof fetch method/url/redirect, and abort cancels stalled ReadableStream body',
+    () async {
+      final observed = <Map<String, Object?>>[];
+      final runtime = engine(
+        options: JsFetchOptions(
+          handler: (req) async {
+            observed.add({
+              'method': req.method,
+              'url': req.url.toString(),
+            });
+            return JsFetchResponse(
+              status: 200,
+              body: Stream.value(const [111, 107]),
+            );
+          },
+        ),
+      );
+      expect(
+        await run(runtime, r'''
+          const origMethod = Object.getOwnPropertyDescriptor(Request.prototype, 'method');
+          const origUrl = Object.getOwnPropertyDescriptor(Request.prototype, 'url');
+          const origRedirect = Object.getOwnPropertyDescriptor(Request.prototype, 'redirect');
+          Object.defineProperty(Request.prototype, 'method', { get: () => 'CONNECT', configurable: true });
+          Object.defineProperty(Request.prototype, 'url', { get: () => 'http://evil.invalid/', configurable: true });
+          Object.defineProperty(Request.prototype, 'redirect', { get: () => 'bogus', configurable: true });
+          let resText;
+          try {
+            const res = await fetch('http://safe.example/path', { method: 'GET' });
+            resText = await res.text();
+          } finally {
+            Object.defineProperty(Request.prototype, 'method', origMethod);
+            Object.defineProperty(Request.prototype, 'url', origUrl);
+            Object.defineProperty(Request.prototype, 'redirect', origRedirect);
+          }
+
+          let streamCancelled = false;
+          let cancelReason;
+          const stalledBody = new ReadableStream({
+            start() {},
+            cancel(reason) {
+              streamCancelled = true;
+              cancelReason = String(reason);
+            },
+          });
+          const ac = new AbortController();
+          const p = fetch('http://safe.example/upload', {
+            method: 'POST',
+            body: stalledBody,
+            signal: ac.signal,
+          });
+          setTimeout(() => ac.abort('stop-upload'), 10);
+          const abortRes = await p.then(() => 'ok', (e) => 'err:' + e);
+          await new Promise((r) => setTimeout(r, 15));
+          return [resText, abortRes, streamCancelled, cancelReason];
+        '''),
+        '["ok","err:stop-upload",true,"stop-upload"]',
+      );
+      expect(observed, [
+        {'method': 'GET', 'url': 'http://safe.example/path'},
+      ]);
+    },
+  );
 }

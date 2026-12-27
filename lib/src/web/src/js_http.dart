@@ -490,12 +490,13 @@ const String _jsHttp = r'''
         const headers = new Headers(options.headers);
         headerList = headersList(headers).map((entry) => [entry[0], entry[1]]);
       }
-      const hasInitBody = options.body !== undefined && options.body !== null;
-      if ((hasInitBody || inputBody !== null) && (method === 'GET' || method === 'HEAD')) {
+      const hasExplicitBody = options.body !== undefined;
+      const effectiveHasBody = hasExplicitBody ? options.body !== null : inputBody !== null;
+      if (effectiveHasBody && (method === 'GET' || method === 'HEAD')) {
         throw new TypeError('Request with GET/HEAD method cannot have body.');
       }
-      if (hasInitBody) {
-        body = extractBody(options.body);
+      if (hasExplicitBody) {
+        body = options.body === null ? null : extractBody(options.body);
       } else if (inputBody !== null) {
         // The spec transfers the body: the source request becomes unusable.
         if (isBodyUsed(source) || isBodyLocked(source)) {

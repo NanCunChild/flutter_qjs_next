@@ -96,7 +96,11 @@ class _HttpClientFetchHandler {
   final String _userAgent;
   HttpClient? _client;
 
-  static const _skippedRequestHeaders = {'content-length', 'host'};
+  static const _skippedRequestHeaders = {
+    'content-length',
+    'host',
+    'transfer-encoding',
+  };
 
   HttpClient get _http {
     final existing = _client;
@@ -136,34 +140,49 @@ class _HttpClientFetchHandler {
       throw const _FetchFailure('request aborted');
     }
     activeRequest = httpRequest;
-    httpRequest.followRedirects = false;
-    final seenHeaders = <String>{};
-    for (final header in request.headers) {
-      final lower = header.key.toLowerCase();
-      if (_skippedRequestHeaders.contains(lower)) continue;
-      if (seenHeaders.add(lower)) {
-        httpRequest.headers.set(
-          header.key,
-          header.value,
-          preserveHeaderCase: true,
-        );
-      } else {
-        httpRequest.headers.add(
-          header.key,
-          header.value,
-          preserveHeaderCase: true,
-        );
-      }
-    }
-    final body = request.body;
-    if (body != null) {
-      httpRequest.contentLength = body.length;
-      httpRequest.add(body);
-    }
     final HttpClientResponse response;
     try {
+      httpRequest.followRedirects = false;
+      final seenHeaders = <String>{};
+      for (final header in request.headers) {
+        final lower = header.key.toLowerCase();
+        if (_skippedRequestHeaders.contains(lower)) continue;
+        try {
+          if (seenHeaders.add(lower)) {
+            httpRequest.headers.set(
+              header.key,
+              header.value,
+              preserveHeaderCase: true,
+            );
+          } else {
+            httpRequest.headers.add(
+              header.key,
+              header.value,
+              preserveHeaderCase: true,
+            );
+          }
+        } on FormatException catch (e) {
+          throw _FetchFailure('invalid request header: ${e.message}');
+        }
+      }
+      final body = request.body;
+      if (body != null) {
+        httpRequest.contentLength = body.length;
+        httpRequest.add(body);
+      } else if (request.method == 'POST' ||
+          request.method == 'PUT' ||
+          request.method == 'PATCH') {
+        httpRequest.contentLength = 0;
+      }
       response = await httpRequest.close();
       headersReceived = true;
+    } catch (_) {
+      if (!headersReceived) {
+        try {
+          httpRequest.abort();
+        } catch (_) {}
+      }
+      rethrow;
     } finally {
       activeRequest = null;
     }
@@ -265,6 +284,11 @@ class _FetchHost {
     'proxy-authorization',
     'cookie',
   };
+  static const _forbiddenMethods = {'CONNECT', 'TRACE', 'TRACK'};
+  static const _validRedirectModes = {'follow', 'error', 'manual'};
+  static final RegExp _httpTokenPattern = RegExp(
+    r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$",
+  );
   static final RegExp _digitsPattern = RegExp(r'^[0-9]+$');
   static final RegExp _octalPattern = RegExp(r'^[0-7]+$');
   static final RegExp _hexPattern = RegExp(r'^[0-9A-Fa-f]+$');
@@ -409,6 +433,15 @@ class _FetchHost {
     final parsed = Uri.tryParse(url);
     if (parsed == null) {
       _fail(id, 'invalid URL');
+      return;
+    }
+    if (!_httpTokenPattern.hasMatch(method) ||
+        _forbiddenMethods.contains(method.toUpperCase())) {
+      _fail(id, 'forbidden or invalid HTTP method');
+      return;
+    }
+    if (!_validRedirectModes.contains(redirect)) {
+      _fail(id, 'invalid redirect mode');
       return;
     }
     final operation = _FetchOperation(
@@ -556,6 +589,9 @@ class _FetchHost {
   }
 
   void _deliverResponse(_FetchOperation operation, JsFetchResponse response) {
+    // Release upload payload bytes as soon as the final response arrives so an
+    // unconsumed response body never pins the request buffer in memory.
+    operation.body = null;
     operation.subscription = response.body.listen(
       (chunk) {
         final active = _operations[operation.id];
@@ -572,10 +608,12 @@ class _FetchHost {
         }
         active.inOnData = true;
         try {
-          _web._runTask(_exports['onChunk'], [
+          if (!_web._runTask(_exports['onChunk'], [
             operation.id,
             chunk is Uint8List ? chunk : Uint8List.fromList(chunk),
-          ]);
+          ])) {
+            _cancel(operation.id);
+          }
         } finally {
           active.inOnData = false;
         }
@@ -590,7 +628,7 @@ class _FetchHost {
           _fail(operation.id, _describeFetchError(error)),
       cancelOnError: true,
     )..pause();
-    _web._runTask(_exports['onResponse'], [
+    if (!_web._runTask(_exports['onResponse'], [
       operation.id,
       response.status,
       response.statusText,
@@ -599,7 +637,9 @@ class _FetchHost {
       ],
       operation.url.toString(),
       operation.redirected,
-    ]);
+    ])) {
+      _cancel(operation.id);
+    }
   }
 
   void _pull(int id) {

@@ -225,10 +225,13 @@ class WebApiHost {
 
   /// Run one host task (timer, network event): call into JS, then perform the
   /// microtask checkpoint unless the runtime leaves job draining to the caller.
-  void _runTask(JsInvokable? callback, List<dynamic> args, {int? timerId}) {
+  ///
+  /// Returns `true` if [callback] completed without throwing, `false` if the
+  /// host is disposed, [callback] is null, or [callback] threw.
+  bool _runTask(JsInvokable? callback, List<dynamic> args, {int? timerId}) {
     if (_disposed || callback == null) {
       if (timerId != null) _cancel(timerId);
-      return;
+      return false;
     }
     try {
       callback.invoke(args);
@@ -237,21 +240,34 @@ class WebApiHost {
         if (timerId != null) _cancel(timerId);
       }
       JsLogger.error('Web API host task failed', e);
-      return;
+      return false;
     }
     final runtime = _runtime;
     if (_disposed ||
         (runtime is QuickJsRuntime &&
             (!runtime.autoExecutePendingJobs || !runtime.hasPendingJobs))) {
-      return;
+      return true;
     }
     try {
       runtime.executePendingJobs();
+      if (runtime is QuickJsRuntime) {
+        final jobErr = QuickJsRuntime.consumeLastPendingJobError(runtime);
+        final interruptReason = runtime.takeInterruptReason();
+        final shouldStop =
+            _disposed ||
+            (timerId != null &&
+                ((jobErr != null && _shouldStopTimerOnError(jobErr)) ||
+                    interruptReason != JsInterruptReason.none));
+        if (shouldStop && timerId != null) {
+          _cancel(timerId);
+        }
+      }
     } catch (e) {
       if (_disposed || (timerId != null && _shouldStopTimerOnError(e))) {
         if (timerId != null) _cancel(timerId);
       }
     }
+    return true;
   }
 
   Map<String, Function> _coreHost() => {

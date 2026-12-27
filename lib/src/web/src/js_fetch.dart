@@ -7,8 +7,9 @@ const String _jsFetch = r'''
   'use strict';
   const g = globalThis;
   const {
-    define, Request, createResponse, createHeaders, headersList,
+    define, Request, requestState, consumeBody, createResponse, createHeaders, headersList,
     createReadableStream, controllerEnqueue, controllerClose, controllerError, makeReadable,
+    getReadable, readableCancel,
   } = internal;
 
   const pending = new Map();
@@ -32,9 +33,22 @@ const String _jsFetch = r'''
     } catch (error) {
       return Promise.reject(error);
     }
-    const signal = request.signal;
+    // Read all fields from Request's private state slot rather than mutable
+    // Request.prototype getters so untrusted JS cannot spoof method/url/redirect.
+    const state = requestState(request);
+    const signal = state.signal;
+    const reqUrl = state.url;
+    const reqMethod = state.method;
+    const reqRedirect = state.redirect;
+    const reqHeaders = headersList(state.headers).map((header) => [header[0], header[1]]);
+    const reqBodyStream = state.body !== null && state.body.stream !== null
+      ? getReadable(state.body.stream)
+      : null;
     return new Promise((resolve, reject) => {
       if (signal.aborted) {
+        if (reqBodyStream !== null && reqBodyStream.state === 'readable') {
+          readableCancel(reqBodyStream, signal.reason).catch(() => {});
+        }
         reject(signal.reason);
         return;
       }
@@ -44,7 +58,11 @@ const String _jsFetch = r'''
       };
       entry.onAbort = () => {
         const reason = entry.signal.reason;
-        if (entry.started) host.abort(entry.id);
+        if (entry.started) {
+          host.abort(entry.id);
+        } else if (reqBodyStream !== null && reqBodyStream.state === 'readable') {
+          readableCancel(reqBodyStream, reason).catch(() => {});
+        }
         const pull = entry.pull;
         entry.pull = null;
         if (!entry.settled) {
@@ -68,14 +86,12 @@ const String _jsFetch = r'''
         }
         entry.started = true;
         pending.set(entry.id, entry);
-        host.start(entry.id, request.url, request.method,
-          headersList(request.headers).map((header) => [header[0], header[1]]),
-          bytes, request.redirect);
+        host.start(entry.id, reqUrl, reqMethod, reqHeaders, bytes, reqRedirect);
       };
-      const body = request.body === null
+      const body = state.body === null
         ? Promise.resolve(null)
-        : request.arrayBuffer().then((buffer) => new Uint8Array(buffer));
-      body.then(begin, (error) => {
+        : consumeBody(state, 'arrayBuffer').then((buffer) => new Uint8Array(buffer));
+      body.then(begin).catch((error) => {
         if (!entry.settled) {
           entry.settled = true;
           reject(networkError(String(error)));

@@ -28,6 +28,13 @@ const String _jsStreams = r'''
     promise.catch(() => {});
     return promise;
   };
+  function promiseCall(fn, a, b) {
+    try {
+      return Promise.resolve(fn(a, b));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
 
   // ---- queue with sizes ----
   function resetQueue(container) {
@@ -92,9 +99,9 @@ const String _jsStreams = r'''
     readableClose(stream);
     const controller = stream.controller;
     resetQueue(controller);
-    const result = controller.cancelAlgorithm(reason);
+    const cancelAlgo = controller.cancelAlgorithm;
     controllerClearAlgorithms(controller);
-    return Promise.resolve(result).then(() => undefined);
+    return promiseCall(cancelAlgo, reason).then(() => undefined);
   }
 
   function controllerClearAlgorithms(controller) {
@@ -125,7 +132,7 @@ const String _jsStreams = r'''
       return;
     }
     controller.pulling = true;
-    Promise.resolve(controller.pullAlgorithm(controller.facade)).then(() => {
+    promiseCall(controller.pullAlgorithm, controller.facade).then(() => {
       controller.pulling = false;
       if (controller.pullAgain) {
         controller.pullAgain = false;
@@ -266,9 +273,16 @@ const String _jsStreams = r'''
 
   function writableFinishErroring(stream) {
     stream.state = 'errored';
+    const controller = stream.controller;
+    resetQueue(controller);
     const error = stream.storedError;
     for (const request of stream.writeRequests) request.reject(error);
     stream.writeRequests = [];
+    if (stream.closeRequest !== undefined) {
+      const closeReq = stream.closeRequest;
+      stream.closeRequest = undefined;
+      closeReq.reject(error);
+    }
     const abortRequest = stream.pendingAbortRequest;
     stream.pendingAbortRequest = undefined;
     if (abortRequest === undefined) {
@@ -280,7 +294,7 @@ const String _jsStreams = r'''
       writableRejectClosedPromiseIfNeeded(stream);
       return;
     }
-    Promise.resolve(stream.controller.abortAlgorithm(abortRequest.reason)).then(() => {
+    promiseCall(controller.abortAlgorithm, abortRequest.reason).then(() => {
       abortRequest.resolve(undefined);
       writableRejectClosedPromiseIfNeeded(stream);
     }, (reason) => {
@@ -406,7 +420,7 @@ const String _jsStreams = r'''
     dequeueValue(controller);
     stream.inFlightCloseRequest = stream.closeRequest;
     stream.closeRequest = undefined;
-    Promise.resolve(controller.closeAlgorithm()).then(() => {
+    promiseCall(controller.closeAlgorithm).then(() => {
       const request = stream.inFlightCloseRequest;
       stream.inFlightCloseRequest = undefined;
       request.resolve(undefined);
@@ -435,7 +449,7 @@ const String _jsStreams = r'''
   function writableProcessWrite(controller, chunk) {
     const stream = controller.stream;
     stream.inFlightWriteRequest = stream.writeRequests.shift();
-    Promise.resolve(controller.writeAlgorithm(chunk, controller.facade)).then(() => {
+    promiseCall(controller.writeAlgorithm, chunk, controller.facade).then(() => {
       const request = stream.inFlightWriteRequest;
       stream.inFlightWriteRequest = undefined;
       request.resolve(undefined);
@@ -467,7 +481,11 @@ const String _jsStreams = r'''
       writableAdvanceQueueIfNeeded(controller);
     }, (error) => {
       controller.started = true;
-      writableErrorIfNeeded(stream, error);
+      if (stream.state === 'writable') {
+        writableStartErroring(stream, error);
+      } else if (stream.state === 'erroring' && !writableHasOperations(stream)) {
+        writableFinishErroring(stream);
+      }
     });
     return controller;
   }
@@ -701,7 +719,7 @@ const String _jsStreams = r'''
       const iterator = iteratorFactory.call(asyncIterable);
       let impl;
       impl = createReadableStream(() => undefined, () =>
-        Promise.resolve(iterator.next()).then((result) => {
+        promiseCall(() => iterator.next()).then((result) => {
           if (result.done) controllerClose(impl.controller);
           else controllerEnqueue(impl.controller, result.value);
         }), (reason) => (typeof iterator.return === 'function' ? iterator.return(reason) : undefined));
@@ -852,44 +870,129 @@ const String _jsStreams = r'''
       await abortBoth(signal.reason);
       return finish(signal.reason);
     }
-    const ABORTED = Symbol('aborted');
+    const STOP = Symbol('stop');
     let aborted = false;
     let abortReason;
-    const abortDeferred = deferred();
+    let destClosed = false;
+    let destClosedErrored = false;
+    let destClosedError;
+    let hasWriteError = false;
+    let writeError;
+    let wakeWaiter = null;
+    const notifyWaiter = () => {
+      const w = wakeWaiter;
+      if (w !== null) {
+        wakeWaiter = null;
+        w();
+      }
+    };
     const onAbort = () => {
       aborted = true;
       abortReason = signal.reason;
-      abortDeferred.resolve(ABORTED);
+      notifyWaiter();
     };
     if (signal !== undefined && signal !== null) signal.addEventListener('abort', onAbort, { once: true });
-    const destErrored = writer.closed.promise.then(() => new Promise(() => {}));
-    destErrored.catch(() => {});
+    // Attach ONCE to writer.closed (O(1) reactions for the whole pipeTo lifetime).
+    writer.closed.promise.then(
+      () => {
+        destClosed = true;
+        notifyWaiter();
+      },
+      (reason) => {
+        destClosed = true;
+        destClosedErrored = true;
+        destClosedError = reason;
+        notifyWaiter();
+      },
+    );
+    const shouldStop = () =>
+      aborted ||
+      hasWriteError ||
+      destClosed ||
+      destination.state !== 'writable' ||
+      writableCloseQueuedOrInFlight(destination);
+    const awaitStep = (promise) => {
+      if (shouldStop()) return Promise.resolve(STOP);
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const stop = () => {
+          if (settled) return;
+          settled = true;
+          resolve(STOP);
+        };
+        wakeWaiter = stop;
+        promise.then(
+          (value) => {
+            if (settled) return;
+            settled = true;
+            if (wakeWaiter === stop) wakeWaiter = null;
+            resolve(value);
+          },
+          (error) => {
+            if (settled) return;
+            settled = true;
+            if (wakeWaiter === stop) wakeWaiter = null;
+            reject(error);
+          },
+        );
+      });
+    };
+    const handleStopped = async () => {
+      if (aborted) {
+        await abortBoth(abortReason);
+        return finish(abortReason);
+      }
+      if (source.state === 'errored') {
+        if (!preventAbort) await abortBoth(source.storedError);
+        return finish(source.storedError);
+      }
+      if (destination.state === 'errored' || destination.state === 'erroring' || destClosedErrored || hasWriteError) {
+        const reason = (destination.state === 'errored' || destination.state === 'erroring')
+          ? destination.storedError
+          : (destClosedErrored ? destClosedError : writeError);
+        if (!preventCancel && source.state === 'readable') {
+          try {
+            await readableCancel(source, reason);
+          } catch (e) {}
+        }
+        return finish(reason);
+      }
+      const closeErr = new TypeError('Cannot pipe to a closing or closed WritableStream');
+      if (!preventCancel && source.state === 'readable') {
+        try {
+          await readableCancel(source, closeErr);
+        } catch (e) {}
+      }
+      return finish(closeErr);
+    };
 
     let lastWrite;
     try {
       while (true) {
-        if (aborted) {
-          await abortBoth(abortReason);
-          return finish(abortReason);
+        if (shouldStop()) return await handleStopped();
+        if (source.state === 'errored') {
+          if (!preventAbort) await abortBoth(source.storedError);
+          return finish(source.storedError);
         }
-        const readyOutcome = await Promise.race([writer.ready.promise, abortDeferred.promise]);
-        if (readyOutcome === ABORTED || aborted) {
-          await abortBoth(abortReason);
-          return finish(abortReason);
-        }
-        const result = await Promise.race([readerRead(reader), abortDeferred.promise, destErrored]);
-        if (result === ABORTED || aborted) {
-          await abortBoth(abortReason);
-          return finish(abortReason);
-        }
+        const readyOutcome = await awaitStep(writer.ready.promise);
+        if (readyOutcome === STOP || shouldStop()) return await handleStopped();
+        const result = await awaitStep(readerRead(reader));
+        if (result === STOP || shouldStop()) return await handleStopped();
         if (result.done) break;
         lastWrite = writableWrite(destination, result.value);
-        lastWrite.catch(() => {});
+        lastWrite.catch((err) => {
+          if (!hasWriteError) {
+            hasWriteError = true;
+            writeError = err;
+          }
+          notifyWaiter();
+        });
       }
       if (aborted) {
         await abortBoth(abortReason);
         return finish(abortReason);
       }
+      if (hasWriteError) return await handleStopped();
       if (!preventClose) {
         await writableClose(destination);
       } else if (lastWrite !== undefined) {
@@ -905,8 +1008,10 @@ const String _jsStreams = r'''
         if (!preventAbort) await abortBoth(source.storedError);
         return finish(source.storedError);
       }
-      if (destination.state === 'errored' || destination.state === 'erroring') {
-        const reason = destination.storedError;
+      if (destination.state === 'errored' || destination.state === 'erroring' || destClosedErrored) {
+        const reason = (destination.state === 'errored' || destination.state === 'erroring')
+          ? destination.storedError
+          : destClosedError;
         if (!preventCancel && source.state === 'readable') {
           try {
             await readableCancel(source, reason);
@@ -916,6 +1021,7 @@ const String _jsStreams = r'''
       }
       return finish(error);
     } finally {
+      wakeWaiter = null;
       if (signal !== undefined && signal !== null) signal.removeEventListener('abort', onAbort);
     }
   }
@@ -1012,7 +1118,7 @@ const String _jsStreams = r'''
             : state.controller.enqueue(chunk);
         } catch (error) {
           transformError(state, error);
-          throw error;
+          return Promise.reject(error);
         }
         return Promise.resolve(result).catch((error) => {
           transformError(state, error);
