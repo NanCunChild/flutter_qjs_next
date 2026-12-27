@@ -1117,7 +1117,8 @@ typedef struct QjsWireExternalOps {
     void *opaque;
     uint8_t *(*alloc_ext)(void *opaque, size_t size, void **out_token,
                           uint8_t *out_finalizer_kind);
-    void (*free_ext)(void *opaque, void *token, uint8_t finalizer_kind);
+    void (*free_ext)(void *opaque, void *token, size_t byte_length,
+                     uint8_t finalizer_kind);
     void (*untrack_libc)(JSMallocState *s, void *token);
     void (*sub_external)(void *opaque, size_t len);
     JSFreeArrayBufferDataFunc *owned_free_func;
@@ -1127,6 +1128,9 @@ typedef struct QjsWireExternalOps {
     /* When non-zero, abort early with QJS_WIRE_BAILOUT before emitting any
        deferred handle or invoking any getter / Proxy / exotic property trap. */
     int disallow_handles;
+    /* Optional secure-wipe hook used on failure/bailout paths when the runtime
+       scrubs memory before free. */
+    void (*scrub_zero)(void *ptr, size_t len);
 } QjsWireExternalOps;
 
 #if defined(__GNUC__) || defined(__clang__)

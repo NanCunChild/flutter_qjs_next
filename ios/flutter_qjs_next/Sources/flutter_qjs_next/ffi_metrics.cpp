@@ -216,7 +216,11 @@ extern "C"
     }
     if (op->timeout_us > 0 && op->start_us > 0 &&
         (now_us - op->start_us) > op->timeout_us) {
-      op->start_us = 0;
+      /* Only clear start_us on the outermost call depth: if a nested host
+         callback catches an inner timeout and returns to outer JS, the outer
+         call must stay expired instead of escaping callTimeout permanently. */
+      if (op->call_depth <= 1)
+        op->start_us = 0;
       op->last_interrupt_reason = JSInterruptReason_TIMEOUT;
       return 1;
     }
@@ -228,7 +232,7 @@ extern "C"
   }
 
   DLLEXPORT void jsFreeInterruptHandle(JSInterruptHandle *handle) {
-    delete handle;
+    js_interrupt_handle_release(handle);
   }
 
   DLLEXPORT void jsSetInterruptHandle(JSRuntime *rt, JSInterruptHandle *handle) {
@@ -237,32 +241,37 @@ extern "C"
     RuntimeOpaque *opaque = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
     if (!opaque || opaque->interrupt == handle)
       return;
-    if (opaque->interrupt && opaque->local_active) {
-      std::lock_guard<std::mutex> old_lock(opaque->interrupt->mu);
+    js_interrupt_handle_retain(handle);
+    JSInterruptHandle *old = opaque->interrupt;
+    if (old && opaque->local_active) {
+      std::lock_guard<std::mutex> old_lock(old->mu);
       int64_t now_us = js_monotonic_us();
       js_flush_active_metrics_locked(opaque, now_us, false);
-      opaque->interrupt->active = false;
-      opaque->interrupt->active_since_us = 0;
-      opaque->interrupt->wall_active_since_us = 0;
+      old->active = false;
+      old->active_since_us = 0;
+      old->wall_active_since_us = 0;
     }
     opaque->interrupt = handle;
-    if (!opaque->tracker)
-      return;
-    if (handle) {
-      std::lock_guard<std::mutex> lock(handle->mu);
-      int64_t now_us = js_monotonic_us();
-      opaque->tracker->attach(&handle->metrics);
-      if (opaque->local_active) {
-        handle->active = true;
-        handle->active_since_us = now_us;
-        handle->wall_active_since_us = opaque->local_active_since_us;
+    if (opaque->tracker) {
+      if (handle) {
+        std::lock_guard<std::mutex> lock(handle->mu);
+        int64_t now_us = js_monotonic_us();
+        opaque->tracker->attach(&handle->metrics);
+        if (opaque->local_active) {
+          handle->active = true;
+          handle->active_since_us = now_us;
+          handle->wall_active_since_us = opaque->local_active_since_us;
+        }
+        opaque->observed_budget_generation = handle->budget_generation;
+        if (js_interrupt_effective_reason_locked(handle, now_us, true) != 0)
+          qjs_force_interrupt_poll_rt(rt);
+      } else {
+        opaque->tracker->detach();
       }
-      opaque->observed_budget_generation = handle->budget_generation;
-      if (js_interrupt_effective_reason_locked(handle, now_us, true) != 0)
-        qjs_force_interrupt_poll_rt(rt);
-    } else {
-      opaque->tracker->detach();
     }
+    /* Release old only after tracker->attach/detach has finished reading
+       &old->metrics via tracker->active. */
+    js_interrupt_handle_release(old);
   }
 
   DLLEXPORT void jsInterruptHandleCancel(JSInterruptHandle *handle) {
@@ -511,11 +520,16 @@ extern "C"
   }
 
   void js_begin_call(JSRuntime *rt) {
-    JS_UpdateStackTop(rt);
     RuntimeOpaque *opaque = (RuntimeOpaque *)JS_GetRuntimeOpaque(rt);
-    if (!opaque)
+    if (!opaque) {
+      JS_UpdateStackTop(rt);
       return;
+    }
     if (opaque->call_depth == 0) {
+      /* Only anchor QuickJS's stack top on the outermost host entry; calling
+         JS_UpdateStackTop on reentrant JS->Dart->JS entries shifts stack_limit
+         downward each recursion and defeats native stack overflow protection. */
+      JS_UpdateStackTop(rt);
       int64_t now_us = 0;
       if (opaque->interrupt) {
         std::lock_guard<std::mutex> lock(opaque->interrupt->mu);

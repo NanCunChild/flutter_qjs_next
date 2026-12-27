@@ -142,8 +142,10 @@ extern "C"
     js_ext_buf_pool_drain_large();
     if (tracker)
       tracker->active = &tracker->local;
+    JSInterruptHandle *interrupt = opaque ? opaque->interrupt : nullptr;
     delete opaque;
     delete tracker;
+    js_interrupt_handle_release(interrupt);
   }
 
   DLLEXPORT JSValue *jsNewCFunction(JSContext *ctx, JSValue *funcData)
@@ -208,10 +210,13 @@ extern "C"
 
   DLLEXPORT int32_t jsSetGlobalProperty(JSContext *ctx, const char *name, JSValue *val)
   {
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    js_begin_call(rt);
     JSValue global = JS_GetGlobalObject(ctx);
     int32_t ret = JS_SetPropertyStr(ctx, global, name, *val);
     delete val;
     JS_FreeValue(ctx, global);
+    js_end_call(rt);
     return ret;
   }
 
@@ -560,12 +565,15 @@ extern "C"
                             int32_t argc, JSValueConst *argv)
   {
     JSRuntime *rt = JS_GetRuntime(ctx);
-    /* Keep the callee alive for the whole call even if a host callback frees
-       the caller's handle mid-call (JS_CallInternal does not own func_obj). */
+    /* Keep callee and receiver alive for the whole call even if a host
+       callback frees the caller's handles mid-call. */
     JSValue fn_dup = JS_DupValue(ctx, *func_obj);
+    JSValue this_dup = this_obj ? JS_DupValue(ctx, *this_obj) : JS_UNDEFINED;
     js_begin_call(rt);
-    JSValue val = JS_Call(ctx, fn_dup, *this_obj, argc, argv);
+    JSValue val = JS_Call(ctx, fn_dup, this_dup, argc, argv);
     js_end_call(rt);
+    if (this_obj)
+      JS_FreeValue(ctx, this_dup);
     JS_FreeValue(ctx, fn_dup);
     return js_box_value(ctx, val);
   }

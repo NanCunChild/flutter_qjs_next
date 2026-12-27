@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.10)
 
-include("${CMAKE_CURRENT_SOURCE_DIR}/../cxx/quickjs.cmake")
-target_compile_options(quickjs PRIVATE "-fPIC")
-
 set(PROJECT_NAME "flutter_qjs_next")
 project(${PROJECT_NAME} LANGUAGES CXX)
+
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cxx/quickjs.cmake")
+target_compile_options(quickjs PRIVATE "-fPIC")
 
 set(PLUGIN_NAME "${PROJECT_NAME}_plugin")
 

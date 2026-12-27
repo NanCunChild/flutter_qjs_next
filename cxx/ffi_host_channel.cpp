@@ -140,30 +140,55 @@ extern "C"
 
   /* Heap wire buffers produced for one host call; freed when the call ends
      (Dart copies everything out while decoding). */
+  struct HostWireHeapEntry {
+    uint8_t *ptr;
+    size_t len;
+  };
+
   struct HostWireHeapList {
-    uint8_t *items[8];
+    HostWireHeapEntry items[8];
     size_t count = 0;
-    std::vector<uint8_t *> overflow;
-    bool add(uint8_t *p)
+    std::vector<HostWireHeapEntry> overflow;
+    bool scrub = false;
+    bool add(uint8_t *p, size_t len)
     {
       if (count < 8) {
-        items[count++] = p;
+        items[count++] = {p, len};
         return true;
       }
       try {
-        overflow.push_back(p);
+        overflow.push_back({p, len});
         return true;
       } catch (...) {
+        if (scrub && p && len > 0)
+          jsSecureZero(p, len);
         free(p);
         return false;
       }
     }
     ~HostWireHeapList()
     {
-      for (size_t i = 0; i < count; ++i)
-        free(items[i]);
-      for (uint8_t *p : overflow)
-        free(p);
+      for (size_t i = 0; i < count; ++i) {
+        if (scrub && items[i].ptr && items[i].len > 0)
+          jsSecureZero(items[i].ptr, items[i].len);
+        free(items[i].ptr);
+      }
+      for (const HostWireHeapEntry &e : overflow) {
+        if (scrub && e.ptr && e.len > 0)
+          jsSecureZero(e.ptr, e.len);
+        free(e.ptr);
+      }
+    }
+  };
+
+  struct HostInlineScrubGuard {
+    uint8_t *buf;
+    size_t *used;
+    bool scrub;
+    ~HostInlineScrubGuard()
+    {
+      if (scrub && buf && used && *used > 0)
+        jsSecureZero(buf, *used);
     }
   };
 
@@ -186,6 +211,7 @@ extern "C"
       return 2;
     if (info.kind != QJS_OBJ_ARRAY && info.kind != QJS_OBJ_PLAIN)
       return 0;
+    const bool scrub = opaque && opaque->scrub_memory_on_free;
     QjsWireExternalOps ext_ops = {
         opaque,
         js_wire_alloc_ext,
@@ -197,6 +223,7 @@ extern "C"
         0,
         0, /* never steal: argv belongs to the JS caller */
         1, /* disallow_handles: bail out early on handles/getters/exotics */
+        scrub ? jsSecureZero : nullptr,
     };
     QjsWireOutput wout;
     /* SIZE_MAX threshold: binary payloads are copied inline into the wire
@@ -213,13 +240,15 @@ extern "C"
       for (uint32_t i = 0; i < wout.handle_count; ++i)
         JS_FreeValue(ctx, wout.handles[i]);
       free(wout.handles);
+      if (scrub && wout.data && wout.len > 0)
+        jsSecureZero(wout.data, wout.len);
       if (wout.is_heap)
         free(wout.data);
       return 0;
     }
     free(wout.handles);
     if (wout.is_heap) {
-      if (!heap->add(wout.data)) {
+      if (!heap->add(wout.data, wout.len)) {
         JS_ThrowOutOfMemory(ctx);
         return -1;
       }
@@ -264,7 +293,10 @@ extern "C"
        generic per-value path, preserving its semantics. */
     uint8_t wire_inline[1024];
     size_t wire_used = 0;
+    HostInlineScrubGuard wire_inline_guard{wire_inline, &wire_used,
+                                           opaque->scrub_memory_on_free};
     HostWireHeapList wire_heap;
+    wire_heap.scrub = opaque->scrub_memory_on_free;
     bool has_binary_candidate = false;
     for (int i = 0; i < argc; ++i) {
       if (recs[i].kind != HOST_ARG_SLOW ||

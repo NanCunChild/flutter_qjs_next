@@ -530,5 +530,270 @@ int main()
         jsFreeRuntime(rt);
     }
 
+    /* ---- Batch 1 regressions: refcounted JSInterruptHandle, ExtBufHeader alignment,
+       reentrant JS_UpdateStackTop, moduleHandler/nested callTimeout, jsCallFast UAF,
+       jsSetGlobalProperty timeout, wire & host-channel scrub-on-free ---- */
+    {
+        /* H2: ExtBufHeader must not exceed std::max_align_t (32-bit malloc alignment). */
+        static_assert(alignof(ExtBufHeader) <= alignof(std::max_align_t),
+                      "ExtBufHeader alignment exceeds malloc guarantee");
+
+        /* C1: Refcounted JSInterruptHandle survives early host jsFreeInterruptHandle
+           while attached to a running JSRuntime (including replacement & teardown). */
+        {
+            JSRuntime *rt = jsNewRuntimeEx(channel, 1000, 0);
+            JSContext *ctx = jsNewContext(rt);
+            JSInterruptHandle *h1 = jsNewInterruptHandle();
+            require(h1 != nullptr, "jsNewInterruptHandle failed");
+            jsSetInterruptHandle(rt, h1);
+            /* Host drops its reference early while runtime still holds a ref. */
+            jsFreeInterruptHandle(h1);
+            eval(ctx, "let s = 0; for (let i = 0; i < 1000; i++) s += i; s");
+            int64_t usage[11] = {};
+            jsRuntimeResourceUsage(rt, usage, 11);
+            require(usage[9] >= 1, "runtime resource usage failed after early host handle free");
+            /* Swap to a second handle and also drop host ref before jsFreeRuntime. */
+            JSInterruptHandle *h2 = jsNewInterruptHandle();
+            jsSetInterruptHandle(rt, h2);
+            jsFreeInterruptHandle(h2);
+            eval(ctx, "1 + 2");
+            jsFreeContext(ctx);
+            jsFreeRuntime(rt);
+        }
+
+        /* C5: jsCallFast must dup func_obj and this_obj before decoding Map keys
+           whose toString() calls into host and disposes both JSValue* handles. */
+        {
+            static JSValue *victim_fn = nullptr;
+            static JSValue *victim_this = nullptr;
+            JSChannel *dispose_chan = [](JSContext *c, size_t type, void *) -> void * {
+                if (type == JSChannelType_METHON) {
+                    if (victim_fn) {
+                        jsFreeValue(c, victim_fn, 1);
+                        victim_fn = nullptr;
+                    }
+                    if (victim_this) {
+                        jsFreeValue(c, victim_this, 1);
+                        victim_this = nullptr;
+                    }
+                    return jsUNDEFINED();
+                }
+                return nullptr;
+            };
+            JSRuntime *rt = jsNewRuntimeEx(dispose_chan, 1000, 0);
+            JSContext *ctx = jsNewContext(rt);
+            JSValue *fd = jsUNDEFINED();
+            JSValue *kill_fn = jsNewCFunction(ctx, fd);
+            jsFreeValue(ctx, fd, 1);
+            require(jsSetGlobalProperty(ctx, "killHandles", kill_fn) >= 0, "setGlobal killHandles failed");
+
+            victim_fn = jsEval(ctx, "(function(m) { return this.tag + ':' + m.k; })", 44, "uaf-fn.js", 0);
+            victim_this = jsEval(ctx, "({ tag: 'ok' })", 15, "uaf-this.js", 0);
+            JSValue *key_obj = jsEval(ctx, "({ toString() { killHandles(); return 'k'; } })", 47, "uaf-key.js", 0);
+            require(victim_fn && victim_this && key_obj, "setup values failed");
+
+            /* Encode 1 arg: Map { [key_obj]: 42 } */
+            std::vector<uint8_t> buf;
+            auto put_u8 = [&](uint8_t b) { buf.push_back(b); };
+            auto put_u32 = [&](uint32_t v) {
+                size_t p = buf.size();
+                buf.resize(p + 4);
+                memcpy(buf.data() + p, &v, 4);
+            };
+            auto put_u64 = [&](uint64_t v) {
+                size_t p = buf.size();
+                buf.resize(p + 8);
+                memcpy(buf.data() + p, &v, 8);
+            };
+            put_u8(FAST_ARG_MAP);
+            put_u32(1);
+            put_u8(FAST_ARG_JSVALUE_HANDLE);
+            put_u64(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(key_obj)));
+            put_u8(FAST_ARG_INT64);
+            put_u64(42);
+
+            alignas(8) uint8_t res_buf[256];
+            int64_t *hdr = reinterpret_cast<int64_t *>(res_buf);
+            jsCallFast(ctx, victim_fn, victim_this, buf.data(), buf.size(), 1, 0, res_buf, sizeof(res_buf));
+            require(victim_fn == nullptr && victim_this == nullptr, "killHandles did not run mid-decode");
+            require(hdr[0] == FAST_RES_STR8_INLINE && hdr[1] == 5 &&
+                    memcmp(res_buf + kFastResHeaderBytes, "ok:42", 5) == 0,
+                    "jsCallFast failed after mid-decode handle disposal");
+            jsFreeValue(ctx, key_obj, 1);
+            jsFreeContext(ctx);
+            jsFreeRuntime(rt);
+        }
+
+        /* C6: jsSetGlobalProperty enforces callTimeout on globalThis setter. */
+        {
+            JSRuntime *rt = jsNewRuntimeEx(channel, 30, 0);
+            JSContext *ctx = jsNewContext(rt);
+            eval(ctx, "Object.defineProperty(globalThis, 'spin', { set() { while (true) {} } });");
+            JSValue *v = jsNewInt64(ctx, 1);
+            int32_t rc = jsSetGlobalProperty(ctx, "spin", v);
+            require(rc < 0, "jsSetGlobalProperty did not enforce callTimeout on setter");
+            require(jsRuntimeTakeInterruptReason(rt) == JSInterruptReason_TIMEOUT,
+                    "jsSetGlobalProperty timeout reason missing");
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            jsFreeContext(ctx);
+            jsFreeRuntime(rt);
+        }
+
+        /* H3: Reentrant js_begin_call must NOT reset JS_UpdateStackTop and defeat stack limit. */
+        {
+            static int bounce_count = 0;
+            JSChannel *reenter_chan = [](JSContext *c, size_t type, void *argv) -> void * {
+                if (type == JSChannelType_METHON) {
+                    bounce_count++;
+                    void **data = static_cast<void **>(argv);
+                    JSValueConst *args = static_cast<JSValueConst *>(data[2]);
+                    JSValue *fn_box = new JSValue(JS_DupValue(c, args[0]));
+                    JSValue *undef = jsUNDEFINED();
+                    JSValue *ret = jsCall(c, fn_box, undef, 0, nullptr);
+                    jsFreeValue(c, fn_box, 1);
+                    jsFreeValue(c, undef, 1);
+                    return ret;
+                }
+                return nullptr;
+            };
+            JSRuntime *rt = jsNewRuntimeEx(reenter_chan, 2000, 0);
+            jsSetMaxStackSize(rt, 64 * 1024);
+            JSContext *ctx = jsNewContext(rt);
+            JSValue *fd = jsUNDEFINED();
+            JSValue *reenter = jsNewCFunction(ctx, fd);
+            jsFreeValue(ctx, fd, 1);
+            require(jsSetGlobalProperty(ctx, "reenter", reenter) >= 0, "setGlobal reenter failed");
+            bounce_count = 0;
+            const char *bomb = "function bomb() { return reenter(bomb); } bomb();";
+            JSValue *res = jsEval(ctx, bomb, strlen(bomb), "stack-bomb.js", 0);
+            require(jsIsException(res), "reentrant stack bomb did not throw stack overflow");
+            jsFreeValue(ctx, res, 1);
+            JSValue exc = JS_GetException(ctx);
+            const char *msg = JS_ToCString(ctx, exc);
+            require(msg && strstr(msg, "stack overflow") != nullptr,
+                    "reentrant stack bomb did not report stack overflow");
+            JS_FreeCString(ctx, msg);
+            JS_FreeValue(ctx, exc);
+            require(bounce_count > 0 && bounce_count < 200, "unexpected reentrancy depth");
+            jsFreeContext(ctx);
+            jsFreeRuntime(rt);
+        }
+
+        /* H4a: Reentrant JS inside moduleHandler still enforces callTimeout. */
+        {
+            static bool nested_timed_out = false;
+            JSChannel *mod_chan = [](JSContext *c, size_t type, void *) -> void * {
+                if (type == JSChannelType_MODULE) {
+                    const char *loop = "while (true) {}";
+                    JSValue *r = jsEval(c, loop, strlen(loop), "mod-loop.js", 0);
+                    nested_timed_out = jsIsException(r) != 0;
+                    jsFreeValue(c, r, 1);
+                    JS_FreeValue(c, JS_GetException(c));
+                    char *src = static_cast<char *>(malloc(24));
+                    memcpy(src, "export const x = 7;", 20);
+                    return src;
+                }
+                return nullptr;
+            };
+            JSRuntime *rt = jsNewRuntimeEx(mod_chan, 30, 0);
+            JSContext *ctx = jsNewContext(rt);
+            nested_timed_out = false;
+            const char *mod_src = "import { x } from 'dep.js'; globalThis._mx = x;";
+            JSValue *r = jsEval(ctx, mod_src, strlen(mod_src), "entry.js", JS_EVAL_TYPE_MODULE);
+            require(!jsIsException(r), "module eval unexpectedly failed after nested timeout");
+            jsFreeValue(ctx, r, 1);
+            require(nested_timed_out, "reentrant JS inside moduleHandler bypassed callTimeout");
+            jsFreeContext(ctx);
+            jsFreeRuntime(rt);
+        }
+
+        /* H4b: Nested timeout caught by host callback must NOT clear outer callTimeout. */
+        {
+            JSChannel *nest_chan = [](JSContext *c, size_t type, void *) -> void * {
+                if (type == JSChannelType_METHON) {
+                    const char *loop = "while (true) {}";
+                    JSValue *r = jsEval(c, loop, strlen(loop), "inner-loop.js", 0);
+                    require(jsIsException(r), "inner loop did not time out");
+                    jsFreeValue(c, r, 1);
+                    JS_FreeValue(c, JS_GetException(c));
+                    return jsUNDEFINED();
+                }
+                return nullptr;
+            };
+            JSRuntime *rt = jsNewRuntimeEx(nest_chan, 30, 0);
+            JSContext *ctx = jsNewContext(rt);
+            JSValue *fd = jsUNDEFINED();
+            JSValue *cfn = jsNewCFunction(ctx, fd);
+            jsFreeValue(ctx, fd, 1);
+            require(jsSetGlobalProperty(ctx, "nestTimeout", cfn) >= 0, "setGlobal nestTimeout failed");
+            const char *outer = "nestTimeout(); while (true) {}";
+            JSValue *r = jsEval(ctx, outer, strlen(outer), "outer-loop.js", 0);
+            require(jsIsException(r), "outer loop escaped callTimeout after nested timeout");
+            jsFreeValue(ctx, r, 1);
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            jsFreeContext(ctx);
+            jsFreeRuntime(rt);
+        }
+
+        /* H5: Wire failure path & HostWireHeapList must scrub secret bytes in scrub mode. */
+        {
+            JSRuntime *rt = jsNewRuntimeEx(channel, 1000, 1);
+            JSContext *ctx = jsNewContext(rt);
+            alignas(8) uint8_t res_buf[256];
+            int64_t *hdr = reinterpret_cast<int64_t *>(res_buf);
+            /* Track the 32 KiB external copy allocated inside qjs_encode_wire
+               and then freed by js_wire_free_ext when getter `b` throws. */
+            const char *fail_wire =
+                "({ a: new Uint8Array(32768).fill(0x55), get b() { throw new Error('boom'); } })";
+            /* Capture the next 32768-byte malloc isn't needed directly via watch,
+               instead verify via a dedicated scrubbing runtime + js_channel heap wire >1 KiB. */
+            jsEvalFast(ctx, fail_wire, strlen(fail_wire), "wire-fail.js", 0, 0, res_buf, sizeof(res_buf));
+            require(hdr[0] == FAST_RES_EXCEPTION, "wire-fail getter did not throw");
+            JS_FreeValue(ctx, JS_GetException(ctx));
+
+            /* Verify js_wire_free_ext wipes finalizer_kind==0 buffer in scrub mode. */
+            auto *op = static_cast<RuntimeOpaque *>(JS_GetRuntimeOpaque(rt));
+            uint8_t *secret = static_cast<uint8_t *>(malloc(64));
+            memset(secret, 0x55, 64);
+            watch(secret, 64, 0);
+            js_wire_free_ext(op, secret, 64, 0);
+            require(!watched, "js_wire_free_ext did not scrub finalizer_kind==0 buffer");
+
+            /* Verify HostWireHeapList wipes >1 KiB heap wire buffer on destruction in scrub mode. */
+            static void *observed_wire_ptr = nullptr;
+            static size_t observed_wire_len = 0;
+            JSChannel *wire_watch_chan = [](JSContext *, size_t type, void *argv) -> void * {
+                if (type == JSChannelType_METHON) {
+                    void **data = static_cast<void **>(argv);
+                    auto *recs = static_cast<HostArgRec *>(data[5]);
+                    if (recs[0].kind == HOST_ARG_WIRE) {
+                        observed_wire_ptr = reinterpret_cast<void *>(static_cast<uintptr_t>(recs[0].a));
+                        observed_wire_len = static_cast<size_t>(recs[0].b);
+                        watch(observed_wire_ptr, observed_wire_len, 0);
+                    }
+                    return jsUNDEFINED();
+                }
+                return nullptr;
+            };
+            JSRuntime *wrt = jsNewRuntimeEx(wire_watch_chan, 1000, 1);
+            JSContext *wctx = jsNewContext(wrt);
+            JSValue *wfd = jsUNDEFINED();
+            JSValue *wsink = jsNewCFunction(wctx, wfd);
+            jsFreeValue(wctx, wfd, 1);
+            require(jsSetGlobalProperty(wctx, "wsink", wsink) >= 0, "setGlobal wsink failed");
+            observed_wire_ptr = nullptr;
+            observed_wire_len = 0;
+            eval(wctx, "wsink({ s: 'S'.repeat(2048) })");
+            require(observed_wire_ptr != nullptr && observed_wire_len > 1024,
+                    "expected heap wire buffer in js_channel");
+            require(!watched, "HostWireHeapList did not scrub heap wire buffer before free");
+            jsFreeContext(wctx);
+            jsFreeRuntime(wrt);
+
+            jsFreeContext(ctx);
+            jsFreeRuntime(rt);
+        }
+    }
+
     std::puts("Scrubbing allocator checks passed");
 }

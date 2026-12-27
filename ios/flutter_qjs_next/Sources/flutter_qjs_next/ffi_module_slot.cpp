@@ -26,18 +26,25 @@ extern "C"
     int64_t elapsed_before_module = 0;
     bool had_start = false;
     bool paused = false;
+    int saved_call_depth = 0;
     if (op && op->local_active) {
       int64_t pause_us = js_flush_active_metrics(op, true);
       had_start = op->start_us > 0;
       if (had_start && pause_us > op->start_us)
         elapsed_before_module = pause_us - op->start_us;
       op->start_us = 0;
+      /* Temporarily reset call_depth so any reentrant JS run by the host
+         moduleHandler opens a real timeout/budget/metrics window instead of
+         executing unguarded with start_us == 0 and local_active == false. */
+      saved_call_depth = op->call_depth;
+      op->call_depth = 0;
       paused = true;
     }
     char *str = op && op->channel
                     ? (char *)op->channel(ctx, JSChannelType_MODULE, (void *)module_name)
                     : nullptr;
     if (paused) {
+      op->call_depth = saved_call_depth;
       int64_t resume_us = 0;
       if (op->interrupt) {
         std::lock_guard<std::mutex> lock(op->interrupt->mu);

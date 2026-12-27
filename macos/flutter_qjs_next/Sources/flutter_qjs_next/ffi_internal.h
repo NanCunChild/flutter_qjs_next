@@ -202,6 +202,7 @@ struct RuntimeAllocTracker {
 };
 
 struct JSInterruptHandle {
+  std::atomic<int32_t> ref_count{1};
   std::mutex mu;
   std::atomic<int32_t> fast_stop{0}; /* non-zero if cancel/triggered/expired */
   int32_t cancel_requested{0};
@@ -219,6 +220,16 @@ struct JSInterruptHandle {
   uint8_t cache_line_pad[64]{};
   RuntimeMetrics metrics;
 };
+
+static inline void js_interrupt_handle_retain(JSInterruptHandle *h) {
+  if (h)
+    h->ref_count.fetch_add(1, std::memory_order_relaxed);
+}
+
+static inline void js_interrupt_handle_release(JSInterruptHandle *h) {
+  if (h && h->ref_count.fetch_sub(1, std::memory_order_acq_rel) == 1)
+    delete h;
+}
 
 extern "C"
 {
@@ -257,8 +268,10 @@ extern "C"
     return ta;
   }
 
-  /* Header in front of every pooled external buffer payload. */
-  struct alignas(16) ExtBufHeader {
+  /* Header in front of every pooled external buffer payload. Match malloc()'s
+     guaranteed alignment (std::max_align_t) so 32-bit targets never cast an
+     8-byte-aligned malloc pointer to an over-aligned struct. */
+  struct alignas(std::max_align_t) ExtBufHeader {
     size_t cap;
     size_t pad;
   };
@@ -291,7 +304,7 @@ extern "C"
     int64_t start_us; /* monotonic us when outermost call began; 0 = inactive */
     int call_depth; /* nested js_begin_call / end */
     bool scrub_memory_on_free;
-    JSInterruptHandle *interrupt; /* not owned */
+    JSInterruptHandle *interrupt; /* retained reference; released on detach/free */
     int32_t last_interrupt_reason;
     RuntimeAllocTracker *tracker; /* owned; deleted after JS_FreeRuntime */
     int64_t local_active_since_us;
@@ -429,6 +442,7 @@ extern "C"
                                               void **out_token,
                                               uint8_t *out_finalizer_kind);
   QJS_FFI_INTERNAL void js_wire_free_ext(void *opaque, void *token,
+                                         size_t byte_length,
                                          uint8_t finalizer_kind);
   QJS_FFI_INTERNAL void js_wire_sub_external(void *opaque, size_t len);
 

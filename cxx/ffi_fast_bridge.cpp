@@ -196,9 +196,9 @@ extern "C"
     return dst;
   }
 
-  void js_wire_free_ext(void *opaque, void *token, uint8_t finalizer_kind)
+  void js_wire_free_ext(void *opaque, void *token, size_t byte_length,
+                        uint8_t finalizer_kind)
   {
-    (void)opaque;
     if (!token)
       return;
     if (finalizer_kind == 1) {
@@ -210,6 +210,9 @@ extern "C"
     } else if (finalizer_kind == 4) {
       jsReleaseRawBuffer(token);
     } else {
+      auto *runtime = static_cast<RuntimeOpaque *>(opaque);
+      if (runtime && runtime->scrub_memory_on_free && byte_length > 0)
+        jsSecureZero(token, byte_length);
       free(token);
     }
   }
@@ -405,6 +408,7 @@ extern "C"
       } else if (info.kind == QJS_OBJ_ARRAY || info.kind == QJS_OBJ_PLAIN) {
         JSRuntime *rt = JS_GetRuntime(ctx);
         auto *runtime = static_cast<RuntimeOpaque *>(JS_GetRuntimeOpaque(rt));
+        const bool scrub = runtime && runtime->scrub_memory_on_free;
         QjsWireExternalOps ext_ops = {
             runtime,
             js_wire_alloc_ext,
@@ -414,8 +418,9 @@ extern "C"
             js_free_owned_buffer,
             js_free_pooled_owned_buffer,
             64 * 1024,
-            !(runtime && runtime->scrub_memory_on_free) ? 1 : 0,
+            !scrub ? 1 : 0,
             0, /* allow deferred handles in fast result wire path */
+            scrub ? jsSecureZero : nullptr,
         };
         QjsWireOutput wout;
         if (qjs_encode_wire(ctx, val, dart_class_id, payload, payload_cap,
@@ -1126,6 +1131,11 @@ extern "C"
     }
 
     js_begin_call(rt);
+    /* Pin func_obj and this_obj before decoding any arguments: decoding a Map
+       key can invoke JS_ValueToAtom (user toString), which could call into
+       Dart and dispose the caller's JSValue* handles mid-decode. */
+    JSValue fn_dup = JS_DupValue(ctx, *func_obj);
+    JSValue this_dup = this_obj ? JS_DupValue(ctx, *this_obj) : JS_UNDEFINED;
     size_t pos = 0;
     int32_t decoded = 0;
     bool ok = true;
@@ -1155,6 +1165,9 @@ extern "C"
     }
 
     if (!ok) {
+      if (this_obj)
+        JS_FreeValue(ctx, this_dup);
+      JS_FreeValue(ctx, fn_dup);
       for (int32_t i = 0; i < decoded; ++i) {
         if (owned[i])
           JS_FreeValue(ctx, argv[i]);
@@ -1166,8 +1179,6 @@ extern "C"
       return;
     }
 
-    JSValue fn_dup = JS_DupValue(ctx, *func_obj);
-    JSValue this_dup = this_obj ? JS_DupValue(ctx, *this_obj) : JS_UNDEFINED;
     JSValue ret = JS_Call(ctx, fn_dup, this_dup, argc, argv);
     if (this_obj)
       JS_FreeValue(ctx, this_dup);
