@@ -76,12 +76,9 @@ final class JsModuleBundle {
       sources.forEach((name, source) {
         missing.clear();
         try {
-          modules[name] = scratch.compile(
-            source,
-            name,
-            stripSource: stripSource,
-            asModule: true,
-          );
+          modules[name] = scratch
+              .compile(source, name, stripSource: stripSource, asModule: true)
+              .asUnmodifiableView();
         } on JsError catch (error) {
           if (missing.isEmpty) rethrow;
           throw JsError(
@@ -105,6 +102,9 @@ final class JsModuleBundle {
   /// Link the import graph in a scratch engine without executing any module.
   /// Throws a [JsError] naming the specifiers that are not part of the bundle.
   void verify() {
+    if (!modules.containsKey(entry)) {
+      throw ArgumentError.value(entry, 'entry', 'entry module is missing');
+    }
     final missing = <String>[];
     final scratch = QuickJsRuntime(
       memoryLimit: 0,
@@ -116,6 +116,10 @@ final class JsModuleBundle {
     );
     try {
       install(scratch, resolveEntry: true);
+      for (final item in modules.entries) {
+        if (item.key == entry) continue;
+        scratch.registerModuleBytecode(item.value, resolve: true);
+      }
     } on JsError catch (error) {
       if (missing.isEmpty) rethrow;
       throw JsError(
@@ -138,11 +142,17 @@ final class JsModuleBundle {
     if (entryBytecode == null) {
       throw ArgumentError.value(entry, 'entry', 'entry module is missing');
     }
+    final registered = registeredBundleModulesFor(runtime);
     modules.forEach((name, bytecode) {
       if (name == entry) return;
+      if (registered != null && registered.contains(name)) return;
       runtime.registerModuleBytecode(bytecode);
+      registered?.add(name);
     });
-    runtime.registerModuleBytecode(entryBytecode, resolve: resolveEntry);
+    if (registered == null || !registered.contains(entry)) {
+      runtime.registerModuleBytecode(entryBytecode, resolve: resolveEntry);
+      registered?.add(entry);
+    }
   }
 
   /// [install] the bundle's dependencies and evaluate its entry module
@@ -151,7 +161,16 @@ final class JsModuleBundle {
   /// evaluation Promise) and throwing [JsError] on failure.
   dynamic eval(JsRuntime runtime) {
     installModuleBundleDependencies(this, runtime);
-    return runtime.evalBytecode(modules[entry]!);
+    final registered = registeredBundleModulesFor(runtime);
+    if (registered != null && registered.contains(entry)) {
+      return runtime.eval(
+        'import(${jsonEncode(entry)}).then(() => undefined)',
+        sourceUrl: '<eval-bundle-entry>',
+      );
+    }
+    final result = runtime.evalBytecode(modules[entry]!);
+    registered?.add(entry);
+    return result;
   }
 
   /// Serialize to a single blob (for an asset, a cache file, or a message to
@@ -232,9 +251,12 @@ final class JsModuleBundle {
     final modules = <String, Uint8List>{};
     for (var i = 0; i < count; i++) {
       final name = utf8.decode(takeBytes(takeUint32('name length'), 'name'));
+      if (modules.containsKey(name)) {
+        throw FormatException('JsModuleBundle: duplicate module "$name"');
+      }
       modules[name] = Uint8List.fromList(
         takeBytes(takeUint32('bytecode length'), 'bytecode'),
-      );
+      ).asUnmodifiableView();
     }
     if (offset != bytes.length) {
       throw FormatException(
@@ -266,8 +288,11 @@ void installModuleBundleDependencies(JsModuleBundle bundle, JsRuntime runtime) {
   if (entryBytecode == null) {
     throw ArgumentError.value(bundle.entry, 'entry', 'entry module is missing');
   }
+  final registered = registeredBundleModulesFor(runtime);
   bundle.modules.forEach((name, bytecode) {
     if (name == bundle.entry) return;
+    if (registered != null && registered.contains(name)) return;
     runtime.registerModuleBytecode(bytecode);
+    registered?.add(name);
   });
 }

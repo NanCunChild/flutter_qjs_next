@@ -59,6 +59,8 @@ class JsRuntimePool {
   final ListQueue<JsRuntime> _idle = ListQueue();
   final Set<JsRuntime> _all = {};
   final Set<JsRuntime> _leased = {};
+  final Set<JsRuntime> _pendingDispose = {};
+  final Expando<bool> _ownedMarker = Expando<bool>('JsRuntimePool');
   final ListQueue<Completer<JsRuntime>> _waiters = ListQueue();
   bool _disposed = false;
   int _resetCount = 0;
@@ -114,6 +116,7 @@ class JsRuntimePool {
     }
     if (_all.length < maxSize) {
       final eng = _create();
+      _ownedMarker[eng] = true;
       if (_disposed) {
         try {
           eng.dispose();
@@ -180,12 +183,23 @@ class JsRuntimePool {
   /// Return an engine to the pool. Do not use [engine] after this call.
   void release(JsRuntime engine) {
     if (_disposed) {
-      // [dispose] already disposed and counted every engine in [_all].
-      // Only ensure teardown here without inflating [_disposeCount].
-      try {
-        engine.dispose();
-      } catch (_) {}
-      return;
+      if (_pendingDispose.remove(engine)) {
+        try {
+          engine.dispose();
+        } catch (_) {
+          if (!engine.isDisposed) {
+            _pendingDispose.add(engine);
+            return;
+          }
+        }
+        _disposeCount++;
+        return;
+      }
+      if (_ownedMarker[engine] == true) {
+        // Already disposed and counted by [dispose].
+        return;
+      }
+      throw ArgumentError('Runtime not owned by this pool');
     }
     if (!_all.contains(engine)) {
       throw ArgumentError('Runtime not owned by this pool');
@@ -195,9 +209,17 @@ class JsRuntimePool {
     }
     _prepareForReuse(engine);
     if (_disposed) {
-      try {
-        engine.dispose();
-      } catch (_) {}
+      if (_pendingDispose.remove(engine)) {
+        try {
+          engine.dispose();
+        } catch (_) {
+          if (!engine.isDisposed) {
+            _pendingDispose.add(engine);
+            return;
+          }
+        }
+        _disposeCount++;
+      }
       return;
     }
     if (!_all.contains(engine)) {
@@ -240,6 +262,7 @@ class JsRuntimePool {
           }
           return;
         }
+        _ownedMarker[eng] = true;
         _all.add(eng);
         if (w.isCompleted) {
           // Hand the newly created engine directly to the next active waiter
@@ -310,10 +333,18 @@ class JsRuntimePool {
     _all.clear();
     _leased.clear();
     for (final e in engines) {
-      _disposeCount++;
       try {
         e.dispose();
-      } catch (_) {}
+        _disposeCount++;
+      } catch (_) {
+        // An engine that is mid-call rejects dispose() with StateError. Retain
+        // it so [release] completes teardown once the call unwinds.
+        if (!e.isDisposed) {
+          _pendingDispose.add(e);
+        } else {
+          _disposeCount++;
+        }
+      }
     }
   }
 }

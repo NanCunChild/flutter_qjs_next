@@ -98,6 +98,11 @@ String _newEngineInstanceId() =>
   return (inputLen, nullptr);
 }
 
+/// Package-internal set of bundle module names already registered in
+/// [runtime]'s current QuickJS context (cleared on reset/close).
+Set<String>? registeredBundleModulesFor(JsRuntime runtime) =>
+    runtime is QuickJsRuntime ? runtime._registeredBundleModules : null;
+
 /// QuickJS runtime for same-thread Dart/Flutter execution.
 class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   Pointer<JSRuntime>? _rt;
@@ -114,6 +119,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
   bool _initializing = false;
   JsError? _lastPendingJobError;
   void Function(JsInterruptReason reason)? _onNativeInterrupt;
+  final Set<String> _registeredBundleModules = <String>{};
 
   @override
   bool get isDisposed => _disposed;
@@ -467,6 +473,7 @@ class QuickJsRuntime with JsRuntimeDefaults implements JsRuntime {
 
   /// Release Dart-side refs and free the current JSContext, keeping [rt].
   void _freeContext(Pointer<JSRuntime> rt) {
+    _registeredBundleModules.clear();
     final ctx = _ctx;
     if (ctx == null) return;
     jsReleaseRuntimeRefs(rt, ctx);

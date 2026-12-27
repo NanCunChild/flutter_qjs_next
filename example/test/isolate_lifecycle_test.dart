@@ -376,6 +376,118 @@ void main() {
         expect(pool.idleCount, 1);
       },
     );
+
+    test(
+      'M5: JsLogger.log re-entrancy guard prevents stack overflow',
+      () {
+        final prevEnabled = JsLogger.enabled;
+        final prevLevel = JsLogger.level;
+        final prevHandler = JsLogger.handler;
+        addTearDown(() {
+          JsLogger.enabled = prevEnabled;
+          JsLogger.level = prevLevel;
+          JsLogger.handler = prevHandler;
+        });
+
+        var calls = 0;
+        JsLogger.enabled = true;
+        JsLogger.level = JsLogLevel.debug;
+        JsLogger.handler = (level, message, error) {
+          calls++;
+          JsLogger.info('recursive log $calls');
+        };
+        JsLogger.info('trigger');
+        expect(calls, 1);
+      },
+    );
+
+    test(
+      'M5: JsIsolateRuntime runGC concurrent with close/reopen never throws',
+      () async {
+        final qjs = JsIsolateRuntime(webApis: const JsWebApis.none());
+        addTearDown(qjs.dispose);
+
+        expect(await qjs.eval('1 + 1'), 2);
+        final gcFuture = qjs.runGC();
+        final closeFuture = qjs.close();
+        await Future.wait<void>([gcFuture, closeFuture]);
+        expect(await qjs.eval('2 + 2'), 4);
+      },
+    );
+
+    test(
+      'M5: JsIsolateRuntime worker log burst is rate-limited',
+      () async {
+        final prevEnabled = JsLogger.enabled;
+        final prevLevel = JsLogger.level;
+        final prevHandler = JsLogger.handler;
+        addTearDown(() {
+          JsLogger.enabled = prevEnabled;
+          JsLogger.level = prevLevel;
+          JsLogger.handler = prevHandler;
+        });
+
+        final received = <String>[];
+        JsLogger.enabled = true;
+        JsLogger.level = JsLogLevel.info;
+        JsLogger.handler = (level, message, error) {
+          received.add(message);
+        };
+
+        final qjs = JsIsolateRuntime(webApis: const JsWebApis.standard());
+        addTearDown(qjs.dispose);
+        await qjs.eval('for (let i = 0; i < 1200; i++) console.log("m" + i);');
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(received.length, lessThan(600));
+        expect(
+          received.any((m) => m.contains('log rate limit exceeded')),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'M5: JsRuntimePool post-dispose release rejects foreign runtime and disposes pending mid-call engine',
+      () async {
+        // 1. Foreign runtime passed after dispose() must throw ArgumentError and stay alive.
+        final pool1 = JsRuntimePool(
+          maxSize: 1,
+          config: const JsRuntimePoolConfig(webApis: JsWebApis.none()),
+        );
+        final owned = await pool1.acquire();
+        final foreign = QuickJsRuntime(webApis: const JsWebApis.none());
+        addTearDown(foreign.dispose);
+        pool1.dispose();
+        expect(owned.isDisposed, isTrue);
+        // Releasing the already-disposed owned engine is an idempotent no-op.
+        pool1.release(owned);
+        expect(pool1.disposeCount, 1);
+        // Releasing an unrelated foreign engine must NOT dispose it.
+        expect(() => pool1.release(foreign), throwsArgumentError);
+        expect(foreign.isDisposed, isFalse);
+        expect(foreign.eval('3 + 4'), 7);
+
+        // 2. Mid-call pool.dispose() retains engine in _pendingDispose until release().
+        final pool2 = JsRuntimePool(
+          maxSize: 1,
+          config: const JsRuntimePoolConfig(webApis: JsWebApis.none()),
+        );
+        late JsRuntime leased;
+        await pool2.withRuntime((rt) {
+          leased = rt;
+          rt.onMessage('disposePool', (_) {
+            pool2.dispose();
+            // Still mid-call, so native runtime could not be disposed yet.
+            expect(rt.isDisposed, isFalse);
+            return null;
+          });
+          rt.eval('sendMessage("disposePool", null)');
+        });
+        // Once withRuntime's finally called release(), teardown completed.
+        expect(leased.isDisposed, isTrue);
+        expect(pool2.disposeCount, 1);
+      },
+    );
   });
 
   group('QuickJS JSON interruption', () {

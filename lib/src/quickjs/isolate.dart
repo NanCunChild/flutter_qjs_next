@@ -4,6 +4,28 @@ void _runJsIsolate(Map<dynamic, dynamic> spawnMessage) async {
   SendPort sendPort = spawnMessage[#port];
   ReceivePort port = ReceivePort();
 
+  const int kWorkerLogWindowMs = 1000;
+  const int kWorkerLogMaxPerWindow = 500;
+  final Stopwatch logWindowClock = Stopwatch()..start();
+  var logWindowCount = 0;
+  var logWindowDropped = 0;
+
+  void sendWorkerLog(JsLogLevel lvl, String message, [Object? error]) {
+    try {
+      sendPort.send({
+        #type: #log,
+        #level: lvl.index,
+        #message: message,
+        if (error != null)
+          #error: _encodeData(
+            error is JsError || error is Error || error is Exception
+                ? error
+                : error.toString(),
+          ),
+      });
+    } catch (_) {}
+  }
+
   void applyWorkerLogConfig(bool enabled, int? rawLevel) {
     JsLogger.enabled = enabled;
     if (rawLevel != null &&
@@ -13,19 +35,32 @@ void _runJsIsolate(Map<dynamic, dynamic> spawnMessage) async {
     }
     if (enabled) {
       JsLogger.handler = (JsLogLevel lvl, String message, Object? error) {
-        try {
-          sendPort.send({
-            #type: #log,
-            #level: lvl.index,
-            #message: message,
-            if (error != null)
-              #error: _encodeData(
-                error is JsError || error is Error || error is Exception
-                    ? error
-                    : error.toString(),
-              ),
-          });
-        } catch (_) {}
+        if (logWindowClock.elapsedMilliseconds >= kWorkerLogWindowMs) {
+          if (logWindowDropped > 0) {
+            final dropped = logWindowDropped;
+            logWindowDropped = 0;
+            sendWorkerLog(
+              JsLogLevel.warning,
+              'JsIsolateRuntime: dropped $dropped log messages due to rate limit',
+            );
+          }
+          logWindowClock
+            ..reset()
+            ..start();
+          logWindowCount = 0;
+        }
+        if (logWindowCount >= kWorkerLogMaxPerWindow) {
+          if (logWindowDropped == 0) {
+            sendWorkerLog(
+              JsLogLevel.warning,
+              'JsIsolateRuntime: log rate limit exceeded; dropping further log messages in this window',
+            );
+          }
+          logWindowDropped++;
+          return;
+        }
+        logWindowCount++;
+        sendWorkerLog(lvl, message, error);
       };
     } else {
       JsLogger.handler = null;
@@ -332,9 +367,10 @@ void _runJsIsolate(Map<dynamic, dynamic> spawnMessage) async {
             localSources.addAll(perRunSources.cast<String, String>());
           }
           final rawEvalFlags = (msg[#flag] as int?) ?? kJsEvalFlagGlobal;
-          if (bundle != null &&
-              !bundleEntryRegistered &&
-              rawEvalFlags == kJsEvalFlagModule) {
+          if (bundle != null && !bundleEntryRegistered) {
+            // Register entry module before evaluating either module-mode or
+            // global-mode code so dynamic `import(entry)` works in global mode
+            // without a moduleHandler round-trip.
             qjs.registerModuleBytecode(bundle.modules[bundle.entry]!);
             bundleEntryRegistered = true;
           }
@@ -354,8 +390,19 @@ void _runJsIsolate(Map<dynamic, dynamic> spawnMessage) async {
           if (bundle == null) {
             throw JsError('JsIsolateRuntime has no module bundle');
           }
-          bundleEntryRegistered = true;
-          final raw = qjs.evalBytecode(bundle.modules[bundle.entry]!);
+          final dynamic raw;
+          if (bundleEntryRegistered) {
+            // Entry is already registered in QuickJS's loaded_modules; evaluate
+            // via dynamic import so we never register a duplicate JSModuleDef.
+            raw = qjs._evalRaw(
+              'import(${jsonEncode(bundle.entry)}).then(() => undefined)',
+              sourceUrl: '<eval-bundle-entry>',
+              rawEvalFlags: kJsEvalFlagGlobal,
+            );
+          } else {
+            bundleEntryRegistered = true;
+            raw = qjs.evalBytecode(bundle.modules[bundle.entry]!);
+          }
           data = await awaitResult(raw);
           break;
         case #evalJson:
@@ -1311,12 +1358,16 @@ class JsIsolateRuntime {
     if (sendPortFuture == null || _isStoppingOrStopped) {
       return null;
     }
+    final gen = _engineGeneration;
     try {
       final sendPort = await sendPortFuture;
-      if (_isStoppingOrStopped || _sendPort == null) {
+      if (gen != _engineGeneration ||
+          _isStoppingOrStopped ||
+          _sendPort == null) {
         return null;
       }
       final data = await _sendRequest(sendPort, {#type: #memory});
+      if (gen != _engineGeneration) return null;
       if (data is Map) return JsMemoryUsage.fromMap(data);
       return null;
     } catch (_) {
@@ -1627,14 +1678,17 @@ class JsIsolateRuntime {
     if (sendPortFuture == null || _isStoppingOrStopped) {
       return;
     }
+    final gen = _engineGeneration;
     try {
       final sendPort = await sendPortFuture;
-      if (_isStoppingOrStopped || _sendPort == null) {
+      if (gen != _engineGeneration ||
+          _isStoppingOrStopped ||
+          _sendPort == null) {
         return;
       }
       await _sendRequest(sendPort, {#type: #runGC});
     } catch (_) {
-      if (!_isStoppingOrStopped) rethrow;
+      if (gen == _engineGeneration && !_isStoppingOrStopped) rethrow;
     }
   }
 

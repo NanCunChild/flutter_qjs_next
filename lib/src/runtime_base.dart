@@ -269,7 +269,11 @@ mixin JsRuntimeDefaults implements JsRuntime {
     );
     scheduleMicrotask(() {
       if (!completed && !checkAborted()) {
-        executePendingJobs();
+        try {
+          executePendingJobs();
+        } catch (_) {
+          if (checkAborted()) return;
+        }
         if (!completed && !checkAborted()) schedulePump();
       }
     });

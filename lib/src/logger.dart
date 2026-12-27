@@ -17,6 +17,7 @@ abstract final class JsLogger {
   static JsLogLevel level = JsLogLevel.info;
 
   static JsLogHandler? handler;
+  static bool _inHandler = false;
 
   static void debug(String message, [Object? error]) {
     log(JsLogLevel.debug, message, error);
@@ -38,11 +39,15 @@ abstract final class JsLogger {
     if (!enabled || logLevel.index < level.index) return;
     final activeHandler = handler;
     if (activeHandler != null) {
+      if (_inHandler) return;
+      _inHandler = true;
       try {
         activeHandler(logLevel, message, error);
       } catch (_) {
         // Isolate user-supplied log handler errors so logging can never
         // interrupt runtime teardown or JS `console.*` execution.
+      } finally {
+        _inHandler = false;
       }
       return;
     }
